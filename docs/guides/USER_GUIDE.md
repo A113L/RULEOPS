@@ -104,15 +104,15 @@ If PowerShell blocks environment activation, you can invoke the interpreter with
 **Linux / macOS**
 
 ```bash
-./start_gui.sh
+./scripts/start_gui.sh
 ```
 
-If needed, grant the script execute permission: `chmod +x start_gui.sh`.
+If needed, grant the script execute permission: `chmod +x scripts/start_gui.sh`.
 
 **Windows**
 
 ```bat
-start_gui.bat
+scripts/start_gui.bat
 ```
 
 By default, the launcher listens on `0.0.0.0:8765` to allow access from a trusted local network. Open the local address printed in the terminal, usually `http://127.0.0.1:8765`. On first launch, set an application password of at least 12 characters.
@@ -120,20 +120,20 @@ By default, the launcher listens on `0.0.0.0:8765` to allow access from a truste
 To bind only to the current computer:
 
 ```bash
-RULEST_HOST=127.0.0.1 ./start_gui.sh
+RULEST_HOST=127.0.0.1 ./scripts/start_gui.sh
 ```
 
-On Windows, set the variable before running `start_gui.bat`:
+On Windows, set the variable before running `scripts/start_gui.bat`:
 
 ```bat
 set RULEST_HOST=127.0.0.1
-start_gui.bat
+scripts/start_gui.bat
 ```
 
 You can also start the server without the launcher and specify the host and port:
 
 ```bash
-python app.py --host 127.0.0.1 --port 8765
+python programs/app.py --host 127.0.0.1 --port 8765
 ```
 
 ### Access security
@@ -281,13 +281,13 @@ Each rule is validated, filtered against the maximum-depth limit, deduplicated, 
 Basic syntax:
 
 ```bash
-python run_rulest.py BASE.txt TARGET.txt --output candidates.rule
+python programs/cli/run_rulest.py BASE.txt TARGET.txt --output candidates.rule
 ```
 
 To write the same operator-spaced layout as Concentrator's Expanded mode:
 
 ```bash
-python run_rulest.py BASE.txt TARGET.txt --output candidates-expanded.rule --output-format expanded
+python programs/cli/run_rulest.py BASE.txt TARGET.txt --output candidates-expanded.rule --output-format expanded
 ```
 
 The default `line` format keeps each rule compact. `expanded` inserts spaces between individual operator+argument tokens in every output rule, including custom CELF candidates that make it into the selected output.
@@ -295,7 +295,7 @@ The default `line` format keeps each rule compact. `expanded` inserts spaces bet
 Example with greater depth, a longer budget, and a deterministic seed:
 
 ```bash
-python run_rulest.py BASE.txt TARGET.txt \
+python programs/cli/run_rulest.py BASE.txt TARGET.txt \
   --output candidates.rule \
   --max-depth 3 \
   --target-hours 1.0 \
@@ -305,7 +305,7 @@ python run_rulest.py BASE.txt TARGET.txt \
 Example enabling Stage 0 and the genetic algorithm:
 
 ```bash
-python run_rulest.py BASE.txt TARGET.txt \
+python programs/cli/run_rulest.py BASE.txt TARGET.txt \
   --token-strip \
   --genetic --genetic-generations 50 --genetic-pop 200 --genetic-elite 0.15 \
   --max-depth 3 \
@@ -315,7 +315,7 @@ python run_rulest.py BASE.txt TARGET.txt \
 Example of Greedy selection with an external CELF rule file:
 
 ```bash
-python run_rulest.py BASE.txt TARGET.txt \
+python programs/cli/run_rulest.py BASE.txt TARGET.txt \
   --select-mode greedy \
   --select-budget 5000 \
   --celf-seed-rules curated.rule \
@@ -329,10 +329,10 @@ The difference between the two seed inputs:
 
 ```bash
 # The file feeds the Stage S seed path
-python run_rulest.py BASE.txt TARGET.txt --seed-rules seeds.rule
+python programs/cli/run_rulest.py BASE.txt TARGET.txt --seed-rules seeds.rule
 
 # The file provides additional CELF candidates (requires greedy)
-python run_rulest.py BASE.txt TARGET.txt -M greedy --celf-seed-rules curated.rule
+python programs/cli/run_rulest.py BASE.txt TARGET.txt -M greedy --celf-seed-rules curated.rule
 ```
 
 Common CLI options:
@@ -367,7 +367,7 @@ Common CLI options:
 `--depth2-chains` through `--depth10-chains` let you override limits for individual depths. The full option list is available with:
 
 ```bash
-python run_rulest.py --help
+python programs/cli/run_rulest.py --help
 ```
 
 ---
@@ -400,7 +400,7 @@ MAB parameters: `Exploration factor`, `Screening trials`, `Final trials`, `Sampl
 **CLI:**
 
 ```bash
-python run_ranker.py rank \
+python programs/cli/run_ranker.py rank \
   --wordlist wordlist.txt \
   --rules candidates.rule \
   --cracked cracked.txt \
@@ -412,7 +412,7 @@ python run_ranker.py rank \
 Legacy mode:
 
 ```bash
-python run_ranker.py rank --legacy \
+python programs/cli/run_ranker.py rank --legacy \
   -w wordlist.txt -r candidates.rule -c cracked.txt \
   -o ranking_legacy.csv
 ```
@@ -420,8 +420,8 @@ python run_ranker.py rank --legacy \
 List devices and view all options:
 
 ```bash
-python run_ranker.py rank --list-devices
-python run_ranker.py rank --help
+python programs/cli/run_ranker.py rank --list-devices
+python programs/cli/run_ranker.py rank --help
 ```
 
 ### 5.2 Optimize ruleset — GPU CELF
@@ -451,7 +451,7 @@ Main settings:
 CLI example using a CSV source:
 
 ```bash
-python run_ranker.py postprocess \
+python programs/cli/run_ranker.py postprocess \
   --ranking-csv ranking.csv \
   --wordlist wordlist.txt \
   --cracked cracked.txt \
@@ -463,7 +463,7 @@ python run_ranker.py postprocess \
 Example using a `.rule` source and multiple budgets:
 
 ```bash
-python run_ranker.py postprocess \
+python programs/cli/run_ranker.py postprocess \
   --rules-file candidates.rule \
   --wordlist wordlist.txt \
   --cracked cracked.txt \
@@ -472,7 +472,7 @@ python run_ranker.py postprocess \
   --budgets 64,250,5000
 ```
 
-Exactly one source is required per invocation: `--ranking-csv` or `--rules-file`. See `python run_ranker.py postprocess --help` for the other options.
+Exactly one source is required per invocation: `--ranking-csv` or `--rules-file`. See `python programs/cli/run_ranker.py postprocess --help` for the other options.
 
 Rule Ranker CELF uses exact GPU recompute scoring and CPU-side selection coordination; do not confuse it with the RULEST CELF implementation.
 
@@ -490,7 +490,7 @@ In the UI, add **Ranking data**, set the output names, and choose the required s
 **CLI:**
 
 ```bash
-python run_ranker.py handler \
+python programs/cli/run_ranker.py handler \
   --input ranking.csv \
   --output summary.txt \
   --rules-output clean_rules.rule \
@@ -500,18 +500,18 @@ python run_ranker.py handler \
 Analyze multiple files:
 
 ```bash
-python run_ranker.py handler -i rank_a.csv rank_b.csv \
+python programs/cli/run_ranker.py handler -i rank_a.csv rank_b.csv \
   -o combined_summary.txt --parallel
 ```
 
 RAM-saving mode, rules only:
 
 ```bash
-python run_ranker.py handler -i ranking.csv \
+python programs/cli/run_ranker.py handler -i ranking.csv \
   --rules-output clean_rules.rule --rules-only --no-stats
 ```
 
-Full option list: `python run_ranker.py handler --help`.
+Full option list: `python programs/cli/run_ranker.py handler --help`.
 
 ---
 
@@ -570,19 +570,19 @@ The syntax requires paths to files/directories and one operating mode.
 
 ```bash
 # Extract the 5,000 most frequent rules
-python concentrator.py -e -t 5000 rules/*.rule
+python programs/concentrator.py -e -t 5000 rules/*.rule
 
 # Extract using statistical ranking
-python concentrator.py -e -t 5000 -s rules/
+python programs/concentrator.py -e -t 5000 -s rules/
 
 # Generate combinations with 2–4 tokens
-python concentrator.py -g -n 50000 -l 2 4 rules/
+python programs/concentrator.py -g -n 50000 -l 2 4 rules/
 
 # Generate Markov rules
-python concentrator.py -gm -gt 10000 -ml 1 3 rules/
+python programs/concentrator.py -gm -gt 10000 -ml 1 3 rules/
 
 # Process with non-interactive filters
-python concentrator.py -p --filter-min-occ 2 \
+python programs/concentrator.py -p --filter-min-occ 2 \
   --filter-max-rules 20000 --filter-hashcat-cleanup cpu rules/
 ```
 
@@ -593,10 +593,10 @@ Common CLI options: `-ob/--output_base_name`, `-f/--output-format`, `-m/--max_le
 Running without arguments opens Concentrator's interactive mode:
 
 ```bash
-python concentrator.py
+python programs/concentrator.py
 ```
 
-Full option list: `python concentrator.py --help`.
+Full option list: `python programs/concentrator.py --help`.
 
 ---
 
@@ -627,7 +627,7 @@ When the job completes, download the output `.rule` file from the results panel.
 ### 7.2 CLI
 
 ```bash
-python run_rulestripper.py BASE.txt TARGET.txt \
+python programs/cli/run_rulestripper.py BASE.txt TARGET.txt \
   --output extracted.rule \
   --max-depth 2 \
   --min-stem 4 \
@@ -647,7 +647,7 @@ Useful options:
 - `--debug` — diagnostic mode;
 - `--no-color` — disables terminal color codes.
 
-Full option list: `python run_rulestripper.py --help`.
+Full option list: `python programs/cli/run_rulestripper.py --help`.
 
 ---
 
@@ -669,27 +669,27 @@ Rule Minimizer compares rule signatures: for each rule, it computes transformati
 ### 8.2 CLI
 
 ```bash
-python minimizer.py candidates.rule --output minimized.rule
+python programs/minimizer.py candidates.rule --output minimized.rule
 ```
 
 Additional probe words:
 
 ```bash
-python minimizer.py candidates.rule -o minimized.rule \
+python programs/minimizer.py candidates.rule -o minimized.rule \
   --extra-probes password admin letmein
 ```
 
 Probe words sampled from a file:
 
 ```bash
-python minimizer.py candidates.rule -o minimized.rule \
+python programs/minimizer.py candidates.rule -o minimized.rule \
   --probe-file audit_words.txt --probe-words 200 --seed 42
 ```
 
 UTF-8 byte mode:
 
 ```bash
-python minimizer.py candidates.rule -o minimized_utf8.rule --multibyte
+python programs/minimizer.py candidates.rule -o minimized_utf8.rule --multibyte
 ```
 
 Useful options:
@@ -702,7 +702,7 @@ Useful options:
 - `--debug-rule RULE` — traces one rule;
 - `--debug-file FILE` — traces every rule in a file.
 
-Full option list: `python minimizer.py --help`.
+Full option list: `python programs/minimizer.py --help`.
 
 ---
 
@@ -739,7 +739,7 @@ After launch, find the results in **Benchmark gallery**. The HTML report lets yo
 ### 9.2 CLI
 
 ```bash
-python aether.py --rules candidates.rule \
+python programs/aether.py --rules candidates.rule \
   --output benchmark_results \
   --visualize \
   --iterations 50 \
@@ -750,21 +750,21 @@ python aether.py --rules candidates.rule \
 Multiple input files:
 
 ```bash
-python aether.py --rules set_a.rule set_b.rule \
+python programs/aether.py --rules set_a.rule set_b.rule \
   --output benchmark_results --visualize
 ```
 
 Optional optimization:
 
 ```bash
-python aether.py --rules candidates.rule \
+python programs/aether.py --rules candidates.rule \
   --output benchmark_results --visualize \
   --optimize --max-optimize-rules 500 --max-time 30
 ```
 
 `--max-time` in the CLI is specified in seconds. The corresponding UI field is in microseconds. Other important options include `--iterations`, `--test-runs`, `--max-words`, `--max-test-rules`, `--dpi`, `--visualization-output`, `--platform`, `--device`, and `--identical-dicts`.
 
-Aether requires a working OpenCL environment. If the `pyopencl` module or runtime is unavailable, the benchmark job will not start. Full option list: `python aether.py --help`.
+Aether requires a working OpenCL environment. If the `pyopencl` module or runtime is unavailable, the benchmark job will not start. Full option list: `python programs/aether.py --help`.
 
 ---
 
@@ -806,7 +806,7 @@ These tools do not have separate entries in the main Control Center menu. Top-N 
 The generator analyzes a selected number of TARGET entries, detects common affix/year patterns, and combines them with a bounded set of transformations. It generates a `.rule` file independently of a RULEST run.
 
 ```bash
-python run_topn_seedgen.py TARGET.txt \
+python programs/cli/run_topn_seedgen.py TARGET.txt \
   --output topn_seeds.rule \
   --top-n 400000 \
   --max-seeds 150000 \
@@ -816,7 +816,7 @@ python run_topn_seedgen.py TARGET.txt \
 Optional PCFG profile:
 
 ```bash
-python run_topn_seedgen.py TARGET.txt \
+python programs/cli/run_topn_seedgen.py TARGET.txt \
   -o topn_seeds.rule \
   --pcfg-profile reports/target_profile.json
 ```
@@ -831,21 +831,21 @@ Options:
 - `-w/--workers` — number of CPU workers;
 - `--pcfg-profile` — optional JSON file with schema `ruleops.pcfg-profile.v1`.
 
-Full option list: `python run_topn_seedgen.py --help`.
+Full option list: `python programs/cli/run_topn_seedgen.py --help`.
 
 ### 11.2 PCFG Corpus Profiler
 
 The profiler creates an aggregate report of corpus length and character composition. The report does not store or print raw values, passwords, substrings, prefixes, suffixes, or rule proposals.
 
 ```bash
-python run_pcfg_profile.py TARGET.txt \
+python programs/cli/run_pcfg_profile.py TARGET.txt \
   --output reports/target-profile.json
 ```
 
 Compare with an earlier profile:
 
 ```bash
-python run_pcfg_profile.py MEDIUM.txt \
+python programs/cli/run_pcfg_profile.py MEDIUM.txt \
   --compare reports/small-profile.json \
   --output reports/medium-profile.json
 ```
@@ -854,24 +854,24 @@ You can specify the input format explicitly:
 
 ```bash
 # Each non-empty line is a value; do not parse a leading count.
-python run_pcfg_profile.py TARGET.txt --input-format plain -o profile.json
+python programs/cli/run_pcfg_profile.py TARGET.txt --input-format plain -o profile.json
 
 # Each line has the form COUNT VALUE.
-python run_pcfg_profile.py COUNTS.txt --input-format count-value -o weighted.json
+python programs/cli/run_pcfg_profile.py COUNTS.txt --input-format count-value -o weighted.json
 ```
 
 `auto` (the default) preserves the existing detection of lines beginning with a number followed by a space/tab. `plain` always treats the entire line as a value. `count-value` requires a COUNT prefix; malformed records are reported and skipped.
 
 The report can be used as an optional source of priors for Top-N (`--pcfg-profile` / UI) or as a cost profile for RULEST CELF (`--select-cost-profile`). It is not full PCFG grammar training and is not a password generator.
 
-Full option list: `python run_pcfg_profile.py --help`. Details of the JSON fields are in [PCFG Profile](PCFG_PROFILE.md).
+Full option list: `python programs/cli/run_pcfg_profile.py --help`. Details of the JSON fields are in [PCFG Profile](PCFG_PROFILE.md).
 
 ### 11.3 GPU Diagnostics
 
 Run this with the same Python interpreter used to start the Control Center:
 
 ```bash
-python gpu_diagnostics.py
+python utilities/gpu_diagnostics.py
 ```
 
 The report shows the Python version, PyOpenCL availability, detected OpenCL platforms and devices, and the availability of system tools such as `clinfo`, `nvidia-smi`, and `rocminfo`. The exit code is `0` when a GPU is detected and `2` when a GPU is unavailable.
@@ -961,13 +961,13 @@ The PCFG profile describes aggregates of lengths and character classes; it shoul
 
 ### The UI does not open
 
-- Check whether `app.py` is running and whether port 8765 is already in use.
+- Check whether `programs/app.py` is running and whether port 8765 is already in use.
 - Open the address printed by the server; on the same computer, try `http://127.0.0.1:8765`.
 - If you are connecting from another device, check the LAN address, system firewall, and `RULEST_HOST` setting.
 
 ### PyOpenCL is unavailable or no OpenCL platforms are detected
 
-- Run `python gpu_diagnostics.py` with the same Python interpreter used by the UI.
+- Run `python utilities/gpu_diagnostics.py` with the same Python interpreter used by the UI.
 - Missing PyOpenCL indicates a package issue in the Python environment.
 - PyOpenCL without detected platforms usually indicates a missing or faulty GPU vendor OpenCL driver/runtime.
 - Installing PyOpenCL alone does not install the GPU driver.
@@ -1011,19 +1011,19 @@ Run commands from the repository root, inside the active Python environment with
 
 | Task | Help command |
 |---|---|
-| Start Control Center | `python app.py --help` |
-| RULEST | `python run_rulest.py --help` |
-| Rule Ranker — dispatcher | `python run_ranker.py --help` |
-| Rule Ranker — ranking | `python run_ranker.py rank --help` |
-| Rule Ranker — CSV analysis | `python run_ranker.py handler --help` |
-| Rule Ranker — CELF | `python run_ranker.py postprocess --help` |
-| Concentrator | `python concentrator.py --help` |
-| Rulestripper | `python run_rulestripper.py --help` |
-| Rule Minimizer | `python minimizer.py --help` |
-| Aether | `python aether.py --help` |
-| Top-N Seed Generator | `python run_topn_seedgen.py --help` |
-| PCFG Profiler | `python run_pcfg_profile.py --help` |
-| GPU Diagnostics | `python gpu_diagnostics.py` |
+| Start Control Center | `python programs/app.py --help` |
+| RULEST | `python programs/cli/run_rulest.py --help` |
+| Rule Ranker — dispatcher | `python programs/cli/run_ranker.py --help` |
+| Rule Ranker — ranking | `python programs/cli/run_ranker.py rank --help` |
+| Rule Ranker — CSV analysis | `python programs/cli/run_ranker.py handler --help` |
+| Rule Ranker — CELF | `python programs/cli/run_ranker.py postprocess --help` |
+| Concentrator | `python programs/concentrator.py --help` |
+| Rulestripper | `python programs/cli/run_rulestripper.py --help` |
+| Rule Minimizer | `python programs/minimizer.py --help` |
+| Aether | `python programs/aether.py --help` |
+| Top-N Seed Generator | `python programs/cli/run_topn_seedgen.py --help` |
+| PCFG Profiler | `python programs/cli/run_pcfg_profile.py --help` |
+| GPU Diagnostics | `python utilities/gpu_diagnostics.py` |
 
 Not all `--help` commands are available without GPU dependencies: RULEST, Rule Ranker `rank`, and Aether import PyOpenCL. `handler`, PCFG Profiler, and Top-N Seed Generator do not require an OpenCL device for basic operation.
 

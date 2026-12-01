@@ -6,7 +6,7 @@ import string
 import subprocess
 import pytest
 
-from hashcat_rule_validation import RULEST_GPU_OPERATORS
+from utilities.hashcat_rule_validation import RULEST_GPU_OPERATORS
 from rulest.common import _py_apply_single_rule
 from rulest.kernel_source import GPU_KERNEL_TEMPLATE
 

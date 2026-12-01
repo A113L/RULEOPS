@@ -30,8 +30,12 @@ from http.cookies import SimpleCookie
 from pathlib import Path, PurePosixPath
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from gpu_diagnostics import collect_gpu_diagnostics
-ROOT = Path(__file__).resolve().parent
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from utilities.gpu_diagnostics import collect_gpu_diagnostics
+ROOT = _PROJECT_ROOT
 WEB = ROOT / "web"
 DATA = ROOT / "runs"
 UPLOADS = DATA / "uploads"
@@ -3150,7 +3154,7 @@ def build_command(options: dict, run_dir: Path):
     if output_name.lower() == "control.txt":
         raise ValueError("The output filename 'control.txt' is reserved for run controls.")
     output_path = run_dir / output_name
-    cmd = [sys.executable, "-u", str(ROOT / "run_rulest.py"), str(base["path"]), str(target["path"]), "--output", str(output_path)]
+    cmd = [sys.executable, "-u", str(ROOT / "programs" / "cli" / "run_rulest.py"), str(base["path"]), str(target["path"]), "--output", str(output_path)]
     for key, flag in BOOL_OPTIONS.items():
         if options.get(key):
             cmd.append(flag)
@@ -3288,7 +3292,7 @@ def build_ranker_command(mode: str, options: dict, run_dir: Path):
     """Build a validated command for the bundled Rule Ranker dispatcher."""
     if mode not in {"rank", "optimize", "analyze"}:
         raise ValueError("Unsupported Rule Ranker workflow.")
-    cmd = [sys.executable, "-u", str(ROOT / "run_ranker.py")]
+    cmd = [sys.executable, "-u", str(ROOT / "programs" / "cli" / "run_ranker.py")]
 
     if mode == "rank":
         wordlist = _uploaded_path("ranker_wordlist", "base wordlist")
@@ -3423,7 +3427,7 @@ def build_concentrator_command(mode: str, options: dict, run_dir: Path):
     output_format = options.get("output_format", "line")
     if output_format not in {"line", "expanded"}:
         raise ValueError("Choose a valid Concentrator output format.")
-    cmd = [sys.executable, "-u", str(ROOT / "concentrator.py"), *[str(path) for path in paths],
+    cmd = [sys.executable, "-u", str(ROOT / "programs" / "concentrator.py"), *[str(path) for path in paths],
            "-ob", str(output_base), "-f", output_format, "-m", str(max_length)]
     cmd.append("--in-memory" if options.get("in_memory") else "-d")
     if options.get("no_gpu"):
@@ -3486,7 +3490,7 @@ def build_rulestripper_command(options: dict, run_dir: Path):
     if output_name.lower() in {"control.txt", "engine.log", "auth.json"}:
         raise ValueError("This output filename is reserved.")
     output_path = run_dir / output_name
-    cmd = [sys.executable, "-u", str(ROOT / "run_rulestripper.py"), str(base), str(target), "--output", str(output_path)]
+    cmd = [sys.executable, "-u", str(ROOT / "programs" / "cli" / "run_rulestripper.py"), str(base), str(target), "--output", str(output_path)]
     for key, flag, default, minimum, maximum in (
         ("max_depth", "--max-depth", 0, 0, 31),
         ("min_stem", "--min-stem", 4, 1, 256),
@@ -3517,7 +3521,7 @@ def build_minimizer_command(options: dict, run_dir: Path):
     workers = _int_option(options, "workers", 1, 0, 256)
     probe_words = _int_option(options, "probe_words", 50, 1, 1_000_000)
     seed = _int_option(options, "seed", 42, 0, 2_147_483_647)
-    cmd = [sys.executable, "-u", str(ROOT / "minimizer.py"), str(rules), "-o", str(output_path),
+    cmd = [sys.executable, "-u", str(ROOT / "programs" / "minimizer.py"), str(rules), "-o", str(output_path),
            "--workers", str(workers), "--probe-words", str(probe_words), "--seed", str(seed)]
     probe = UPLOADS_META.get("minimizer_probe")
     if probe:
@@ -3557,7 +3561,7 @@ def build_aether_command(options: dict, run_dir: Path):
         raise ValueError(f"Aether accepts at most {MAX_AETHER_FILES} input files.")
 
     rule_labels = [str(item.get("name") or Path(item["path"]).name).lstrip("-") for item in uploaded]
-    cmd = [sys.executable, "-u", str(ROOT / "aether.py"), "--rules", *[str(p) for p in paths],
+    cmd = [sys.executable, "-u", str(ROOT / "programs" / "aether.py"), "--rules", *[str(p) for p in paths],
            "--rule-labels", *rule_labels,
            "--output", str(run_dir), "--visualization-output", str(run_dir)]
 
@@ -6170,7 +6174,7 @@ def main():
         print("  Complete first-time setup promptly; the first person to set it becomes admin.")
         print("  HTTP traffic is not encrypted; use a trusted LAN or a VPN/TLS tunnel.")
         print("  Never port-forward this development server to the public internet.")
-        print("  For this PC only, start with: python app.py --host 127.0.0.1")
+        print("  For this PC only, start with: python programs/app.py --host 127.0.0.1")
         print("  On Windows, allow Python through the firewall on Private networks only.")
     print()
     print("  Press Ctrl+C to stop the web interface.")

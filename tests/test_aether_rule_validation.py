@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from aether_validation import validate_rule_lines, validate_rule_file, write_validation_artifacts
+from utilities.aether_validation import validate_rule_lines, validate_rule_file, write_validation_artifacts
 
 
 def _result(rule: str) -> dict:
@@ -61,7 +61,7 @@ def test_utf8_bom_is_removed_on_python38_compatible_path() -> None:
     report = validate_rule_lines(["\ufeffl\n", "u\n"])
     assert [item["rule"] for item in report["benchmark_rules"]] == ["l", "u"]
     assert report["summary"]["benchmarkable_rules"] == 2
-    source = (ROOT / "aether_validation.py").read_text(encoding="utf-8")
+    source = (ROOT / "utilities" / "aether_validation.py").read_text(encoding="utf-8")
     assert "line.removeprefix(" not in source
 
 
@@ -120,7 +120,7 @@ def test_invalid_source_bytes_can_be_written_to_reports(tmp_path: Path) -> None:
 
 
 def test_aether_kernel_executes_chains_and_has_room_for_hashcat_rule_lines() -> None:
-    source = (ROOT / "aether.py").read_text(encoding="utf-8")
+    source = (ROOT / "programs" / "aether.py").read_text(encoding="utf-8")
     assert "#define MAX_RULE_LEN 256" in source
     assert "self.max_rule_len = 256" in source
     assert "apply_hashcat_rule(word, word_len, rule, rule_len" in source

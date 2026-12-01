@@ -252,7 +252,7 @@
 
 - Added an optional CELF cost-profile picker (upload JSON or choose a saved
   `reports/*.json` pcfg-profile) next to Cost alpha / Selection budget.
-- The selected profile is passed through to `run_rulest.py` as
+- The selected profile is passed through to `programs/cli/run_rulest.py` as
   `--select-cost-profile`, composing with `--select-cost-alpha` the same way
   the CLI does. Only meaningful when Selection mode is Greedy.
 - Reuses the existing `/api/tools/pcfg-profiles` list/load endpoints; no new
@@ -363,7 +363,7 @@ Commit: [7a95559](https://github.com/A113L/RULEOPS/commit/7a95559fc4705f7662da6f
 - Added a standalone PCFG corpus profiler that reports weighted length and broad character-class distributions, plus simple length-policy indicators.
 - Supports plain and frequency-formatted wordlists; repeated plain lines remain separate observations and frequency rows use their leading count as weight.
 - The report contains aggregate metrics only and does not emit raw values, affixes, password candidates, or Hashcat rules.
-- Added CLI entry point `run_pcfg_profile.py`, report documentation, and focused tests.
+- Added CLI entry point `programs/cli/run_pcfg_profile.py`, report documentation, and focused tests.
 
 - Follow-up: removed dictionary deduplication from `load_wordlist()` as well. Every valid input entry is now retained in its original order, including duplicates. The optional Stage 0 membership hash index remains a separate lookup accelerator and does not alter the loaded wordlist.
   Commit: [e2d80a3](https://github.com/A113L/RULEOPS/commit/e2d80a3b70d93a8ddf58de8f9af44739a7fe080b)

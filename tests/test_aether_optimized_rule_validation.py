@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from aether_validation import validate_rule_records
+from utilities.aether_validation import validate_rule_records
 
 
 def test_optimized_output_validation_keeps_only_valid_aether_rules():
@@ -45,7 +45,7 @@ def test_optimized_output_validation_rejects_multiline_and_non_string_records():
 
 
 def test_aether_optimizer_revalidates_records_at_the_output_boundary():
-    source = (ROOT / "aether.py").read_text(encoding="utf-8")
+    source = (ROOT / "programs" / "aether.py").read_text(encoding="utf-8")
     assert "validation = validate_rule_records(all_rules)" in source
     assert 'all_rules = validation["valid_rules"]' in source
     assert '"rejected_rules": validation_issues' in source
@@ -58,7 +58,7 @@ def test_optimizer_writes_only_finally_validated_rules(tmp_path):
     import time
     from types import SimpleNamespace
 
-    source_path = ROOT / "aether.py"
+    source_path = ROOT / "programs" / "aether.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     optimizer_node = next(
         node for node in tree.body
@@ -103,6 +103,6 @@ def test_optimizer_writes_only_finally_validated_rules(tmp_path):
 
 
 def test_aether_python38_annotations_and_validation_failure_artifacts_are_safe():
-    source = (ROOT / "aether.py").read_text(encoding="utf-8")
+    source = (ROOT / "programs" / "aether.py").read_text(encoding="utf-8")
     assert "from __future__ import annotations" in source
     assert "if self.output_dir and self.last_validation_report:" in source

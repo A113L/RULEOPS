@@ -1,10 +1,8 @@
 from pathlib import Path
 
-import app
-
-
+from programs import app
 def test_about_page_preserves_tool_descriptions_donations_and_support():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
     readme = (root / "README.md").read_text(encoding="utf-8")
@@ -30,7 +28,7 @@ def test_about_page_preserves_tool_descriptions_donations_and_support():
 
 
 def test_about_navigation_and_user_password_control_are_wired():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
     assert "href === '#about'" in js
     assert "setActiveSystemView('about')" in js
@@ -39,7 +37,7 @@ def test_about_navigation_and_user_password_control_are_wired():
 
 
 def test_about_page_uses_shared_card_spacing_and_stacked_tool_headings():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     css = (root / "web" / "styles.css").read_text(encoding="utf-8")
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
 
@@ -56,7 +54,7 @@ def test_about_page_uses_shared_card_spacing_and_stacked_tool_headings():
 
 
 def test_celf_comparison_fills_primary_about_column_below_tool_cards():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     css = (root / "web" / "styles.css").read_text(encoding="utf-8")
 
@@ -71,7 +69,7 @@ def test_celf_comparison_fills_primary_about_column_below_tool_cards():
 
 
 def test_about_sidebar_uses_remaining_space_for_ruleops_brand_emblem():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     css = (root / "web" / "styles.css").read_text(encoding="utf-8")
 
@@ -89,7 +87,7 @@ def test_about_sidebar_uses_remaining_space_for_ruleops_brand_emblem():
 
 
 def test_all_about_tool_cards_have_styled_navigation_links():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     css = (root / "web" / "styles.css").read_text(encoding="utf-8")
 
@@ -115,7 +113,7 @@ def test_all_about_tool_cards_have_styled_navigation_links():
 
 
 def test_rulest_label_and_eta_icon_are_consistent():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     email_html = (root / "web" / "email-rule-extractor.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
@@ -129,7 +127,7 @@ def test_rulest_label_and_eta_icon_are_consistent():
 
 
 def test_storage_intelligence_scrollbar_is_narrow_and_theme_scoped():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     css = (root / "web" / "styles.css").read_text(encoding="utf-8")
     assert '.storage-intelligence-panel::-webkit-scrollbar{width:7px;height:7px;}' in css
     assert '.storage-intelligence-panel{\n  scrollbar-width:thin;' in css

@@ -8,9 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import app
-
-
+from programs import app
 def request_json(url, payload=None, cookie=None, csrf=None):
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     headers = {}

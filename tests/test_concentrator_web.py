@@ -2,9 +2,7 @@ from pathlib import Path
 
 import pytest
 
-import app
-
-
+from programs import app
 def _concentrator_upload(tmp_path, monkeypatch):
     source = tmp_path / "input rules.rule"
     source.write_text(":\nl\nu\n$1\n", encoding="utf-8")
@@ -96,7 +94,7 @@ def test_concentrator_command_validates_length_ranges_and_uploads(tmp_path, monk
 
 
 def test_ui_exposes_standalone_tools_four_concentrator_modes_and_legacy_selector():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
     css = (root / "web" / "styles.css").read_text(encoding="utf-8")
@@ -117,14 +115,14 @@ def test_ui_exposes_standalone_tools_four_concentrator_modes_and_legacy_selector
 
 
 def test_concentrator_web_mode_avoids_interactive_memory_prompts():
-    source = (Path(app.__file__).resolve().parent / "concentrator.py").read_text(encoding="utf-8")
+    source = (app.ROOT / "programs" / "concentrator.py").read_text(encoding="utf-8")
     assert "elif _web_mode():" in source
     assert "Functional minimization skipped: enable the explicit high-memory confirmation" in source
     assert "Markov model was not built (memory safety check declined or failed)." in source
 
 
 def test_ruleops_ranker_legacy_selector_is_prominent_and_persistent():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
     css = (root / "web" / "styles.css").read_text(encoding="utf-8")

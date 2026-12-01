@@ -14,7 +14,7 @@ Group=@RULEOPS_GROUP@
 WorkingDirectory=@RULEOPS_DIR@
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONUTF8=1
-ExecStart=@RULEOPS_DIR@/.venv/bin/python -u @RULEOPS_DIR@/app.py --host 0.0.0.0 --port 8765
+ExecStart=@RULEOPS_DIR@/.venv/bin/python -u @RULEOPS_DIR@/programs/app.py --host 0.0.0.0 --port 8765
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGINT

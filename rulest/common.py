@@ -18,8 +18,8 @@ import tempfile
 from collections import defaultdict
 
 from . import state
-from hashcat_rule_ops import apply_hashcat8_operator
-from hashcat_rule_validation import (
+from utilities.hashcat_rule_ops import apply_hashcat8_operator
+from utilities.hashcat_rule_validation import (
     HASHCAT_MAX_RULE_OPERATIONS,
     RULEST_GPU_OPERATORS,
     parse_hashcat_rule,

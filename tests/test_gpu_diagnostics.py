@@ -1,7 +1,7 @@
 import builtins
 from types import SimpleNamespace
 
-import gpu_diagnostics
+from utilities import gpu_diagnostics
 
 
 def test_missing_pyopencl_returns_actionable_diagnostic(monkeypatch):

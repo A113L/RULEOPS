@@ -1,4 +1,4 @@
-from hashcat_rule_format import expand_hashcat_rule, format_hashcat_rule
+from utilities.hashcat_rule_format import expand_hashcat_rule, format_hashcat_rule
 
 
 def test_expanded_format_splits_compact_hashcat_operators_without_changing_order():
@@ -20,8 +20,7 @@ def test_expanded_format_is_idempotent_and_line_format_is_unchanged():
 
 
 def test_concentrator_and_rulest_share_the_same_expansion():
-    import concentrator
-
+    from programs import concentrator
     sample = "$7$5$5$0 i0ai1m ^to1oi2r $1 vT~ B76"
     assert concentrator.expand_rule(sample) == expand_hashcat_rule(sample)
 
@@ -33,7 +32,7 @@ def test_cli_and_ui_expose_expanded_output_format():
     cli = (root / "rulest" / "cli.py").read_text(encoding="utf-8")
     ui = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
-    app_source = (root / "app.py").read_text(encoding="utf-8")
+    app_source = (root / "programs" / "app.py").read_text(encoding="utf-8")
     assert "--output-format" in cli and "'expanded'" in cli
     assert 'id="output_format"' in ui
     assert "output_format: 'line'" in js

@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from hashcat_rule_ops import apply_hashcat8_operator
+from utilities.hashcat_rule_ops import apply_hashcat8_operator
 from rulest import rulestripper
 from rulest.rulestripper import _extract_hashcat8_mode, py_apply_chain
 

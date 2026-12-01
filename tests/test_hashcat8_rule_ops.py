@@ -7,14 +7,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from hashcat_rule_ops import apply_hashcat8_operator
-from aether_validation import validate_rule_lines
+from utilities.hashcat_rule_ops import apply_hashcat8_operator
+from utilities.aether_validation import validate_rule_lines
 from rulest.common import _py_apply_single_rule, _validate_rule_for_gpu_impl
 from rulest.kernel_source import GPUCompatibleRulesGenerator, GPU_KERNEL_TEMPLATE
 from rulest.rulestripper import HashcatRuleValidator as RulestripperValidator
 from rulest.rulestripper import _py_apply_single_rule as rulestripper_apply
-from concentrator import is_valid_hashcat_rule, _min_apply_chain
-from minimizer import _apply_single, apply_chain
+from programs.concentrator import is_valid_hashcat_rule, _min_apply_chain
+from programs.minimizer import _apply_single, apply_chain
 
 
 def test_hashcat_8_hex_operators_are_byte_exact() -> None:
@@ -102,7 +102,7 @@ def test_rule_ranker_uses_the_shared_hashcat_8_validator() -> None:
 
 
 def test_all_gpu_rule_engines_contain_hashcat_8_kernel_branches() -> None:
-    aether = (ROOT / "aether.py").read_text(encoding="utf-8")
+    aether = (ROOT / "programs" / "aether.py").read_text(encoding="utf-8")
     ranker = (ROOT / "rule_ranker" / "ranker.py").read_text(encoding="utf-8")
     celf = (ROOT / "rule_ranker" / "celf_recompute_gpu.py").read_text(encoding="utf-8")
     rulest = (ROOT / "rulest" / "kernel_source.py").read_text(encoding="utf-8")

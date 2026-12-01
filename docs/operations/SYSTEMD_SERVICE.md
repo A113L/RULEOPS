@@ -5,7 +5,7 @@
 
 This guide installs RULEOPS as a system-wide systemd service. The service starts at boot, runs under the normal Linux account that owns the project, writes logs to the system journal, and restarts after an unexpected failure.
 
-The repository contains the matching unit template at [`ruleops.service`](../../ruleops.service). It has three placeholders that must be rendered for the local machine before it is installed. Do not copy the unrendered template directly into `/etc/systemd/system/`.
+The repository contains the matching unit template at [`deployment/ruleops.service`](../../deployment/ruleops.service). It has three placeholders that must be rendered for the local machine before it is installed. Do not copy the unrendered template directly into `/etc/systemd/system/`.
 
 ## Contents
 
@@ -65,7 +65,7 @@ The second command should list the available OpenCL platform(s) and device(s). I
 Before installing systemd, verify that RULEOPS starts manually:
 
 ```bash
-.venv/bin/python app.py --host 127.0.0.1 --port 8765
+.venv/bin/python programs/app.py --host 127.0.0.1 --port 8765
 ```
 
 Open `http://127.0.0.1:8765`, verify the login/setup page, then stop the foreground process with `Ctrl+C`. Make sure port `8765` is not already occupied before starting the service:
@@ -74,7 +74,7 @@ Open `http://127.0.0.1:8765`, verify the login/setup page, then stop the foregro
 ss -ltnp | grep ':8765' || true
 ```
 
-## 3. Render and install `ruleops.service`
+## 3. Render and install `deployment/ruleops.service`
 
 From the RULEOPS project root, still as the intended service account:
 
@@ -95,7 +95,7 @@ sed \
   -e "s|@RULEOPS_USER@|$(escape_replacement "$SERVICE_USER")|g" \
   -e "s|@RULEOPS_GROUP@|$(escape_replacement "$SERVICE_GROUP")|g" \
   -e "s|@RULEOPS_DIR@|$(escape_replacement "$APP_DIR")|g" \
-  ruleops.service | sudo tee /etc/systemd/system/ruleops.service >/dev/null
+  deployment/ruleops.service | sudo tee /etc/systemd/system/ruleops.service >/dev/null
 
 sudo chmod 0644 /etc/systemd/system/ruleops.service
 ```
@@ -142,7 +142,7 @@ Then open `http://SERVER_LAN_IP:8765` from another device on the same trusted ne
 sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp
 ```
 
-To make RULEOPS listen only on the local machine, change `--host 0.0.0.0` to `--host 127.0.0.1` in the repository's `ruleops.service`, repeat the render/install commands in section 3, then run `sudo systemctl daemon-reload` and `sudo systemctl restart ruleops`.
+To make RULEOPS listen only on the local machine, change `--host 0.0.0.0` to `--host 127.0.0.1` in the repository's `deployment/ruleops.service`, repeat the render/install commands in section 3, then run `sudo systemctl daemon-reload` and `sudo systemctl restart ruleops`.
 
 ## 5. Service management
 
@@ -194,7 +194,7 @@ sudo systemctl status ruleops.service --no-pager
 sudo journalctl -u ruleops.service -n 150 --no-pager
 ```
 
-Confirm that the path in `WorkingDirectory` exists and that `ExecStart` points to the project's `.venv/bin/python` and `app.py`.
+Confirm that the path in `WorkingDirectory` exists and that `ExecStart` points to the project's `.venv/bin/python` and `programs/app.py`.
 
 ### Port 8765 is already in use
 
@@ -202,7 +202,7 @@ Confirm that the path in `WorkingDirectory` exists and that `ExecStart` points t
 sudo ss -ltnp | grep ':8765'
 ```
 
-Stop the other process or change the port in `ruleops.service`, then render/install the unit again and reload systemd.
+Stop the other process or change the port in `deployment/ruleops.service`, then render/install the unit again and reload systemd.
 
 ### The web interface works but GPU operations cannot find OpenCL
 

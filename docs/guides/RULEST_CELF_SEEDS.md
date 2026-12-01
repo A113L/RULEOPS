@@ -11,7 +11,7 @@ candidate is evaluated by the normal exact marginal-coverage path.
 ## CLI
 
 ```bash
-python run_rulest.py BASE.txt TARGET.txt \
+python programs/cli/run_rulest.py BASE.txt TARGET.txt \
   --select-mode greedy \
   --select-budget 5000 \
   --celf-seed-rules curated.rule \

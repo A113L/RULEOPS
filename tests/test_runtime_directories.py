@@ -1,8 +1,6 @@
 from pathlib import Path
 
-import app
-
-
+from programs import app
 def test_runtime_directories_are_recreated_when_missing(tmp_path, monkeypatch):
     data = tmp_path / "runs"
     uploads = data / "uploads"

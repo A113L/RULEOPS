@@ -4,9 +4,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import app
-
-
+from programs import app
 def test_lan_bind_provides_local_and_lan_urls():
     urls = app.build_access_urls("0.0.0.0", 8765, ["192.168.1.20", "10.0.0.8"])
     assert urls == [

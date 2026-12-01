@@ -29,7 +29,7 @@ def test_empty_or_stale_status_snapshot_cannot_erase_local_multi_file_selection(
 def test_aether_upload_only_counts_lines_and_does_not_run_full_preflight_validation():
     import ast
 
-    app_source = (ROOT / "app.py").read_text(encoding="utf-8")
+    app_source = (ROOT / "programs" / "app.py").read_text(encoding="utf-8")
     tree = ast.parse(app_source)
     count_function = next(
         node for node in tree.body

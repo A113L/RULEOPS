@@ -13,13 +13,13 @@ submodule exposes a callable `main(argv=None)` entry point so it can be invoked 
 
     python3 -m rule_ranker.ranker --wordlist ... --rules ... --cracked ...
 
-or dispatched through the top-level `run_ranker.py` CLI:
+or dispatched through the top-level `programs/cli/run_ranker.py` CLI:
 
-    python3 run_ranker.py rank --wordlist ... --rules ... --cracked ...
-    python3 run_ranker.py handler <ranking_csv...>
-    python3 run_ranker.py postprocess --ranking-csv ... --wordlist ... --cracked ...
+    python3 programs/cli/run_ranker.py rank --wordlist ... --rules ... --cracked ...
+    python3 programs/cli/run_ranker.py handler <ranking_csv...>
+    python3 programs/cli/run_ranker.py postprocess --ranking-csv ... --wordlist ... --cracked ...
 
-See run_ranker.py --help for the full subcommand list.
+See programs/cli/run_ranker.py --help for the full subcommand list.
 """
 
 __all__ = ["ranker", "ranker_handler", "ranker_postprocess"]

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _visualization_harness():
-    source_path = ROOT / "aether.py"
+    source_path = ROOT / "programs" / "aether.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     original_class = next(
         node for node in tree.body
@@ -87,7 +87,7 @@ def test_interactive_report_exports_configured_number_of_fastest_rules(tmp_path)
 
 
 def test_web_command_passes_custom_export_count_even_without_optimizer(tmp_path):
-    source_path = ROOT / "app.py"
+    source_path = ROOT / "programs" / "app.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
         node for node in tree.body

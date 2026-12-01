@@ -242,7 +242,7 @@ The terminal summary also reports the number of TARGET words scanned, the number
 Run from the repository root:
 
 ```bash
-python run_rulestripper.py BASE.txt TARGET.txt \
+python programs/cli/run_rulestripper.py BASE.txt TARGET.txt \
   --output extracted.rule \
   --max-depth 2 \
   --min-stem 4 \
@@ -254,18 +254,18 @@ Useful variants:
 
 ```bash
 # Only empirically extracted chains; do not append generic toggle/leet seeds.
-python run_rulestripper.py BASE.txt TARGET.txt \
+python programs/cli/run_rulestripper.py BASE.txt TARGET.txt \
   --output extracted_only.rule --no-toggle-seeds
 
 # Use only the five original extraction families.
-python run_rulestripper.py BASE.txt TARGET.txt \
+python programs/cli/run_rulestripper.py BASE.txt TARGET.txt \
   --output core_modes.rule --no-new-modes
 ```
 
 Check all supported arguments with:
 
 ```bash
-python run_rulestripper.py --help
+python programs/cli/run_rulestripper.py --help
 ```
 
 ### Control Center
@@ -290,7 +290,7 @@ The behavior documented here is implemented primarily in:
 - `rulest/token_strip.py` — packed UTF-8 word buffers in shared memory.
 - `rulest/tokenstrip_hashset.py` — compact shared BASE membership table.
 - `rulest/shared_target_postings.py` — TARGET lookup and shared inverted postings.
-- `run_rulestripper.py` — spawn-safe CLI entry point.
+- `programs/cli/run_rulestripper.py` — spawn-safe CLI entry point.
 - `tests/test_rulestripper_hashcat8_extraction.py` — Hashcat 8 extraction and validation behavior.
 - `tests/test_rulestripper_reverse_mode.py` — reverse-mode regression coverage.
 - `tests/test_rulestripper_spawn.py` — shared-memory multiprocessing and spawn-mode coverage.

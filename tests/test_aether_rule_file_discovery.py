@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def _load_aether_without_opencl():
     fake_opencl = types.ModuleType("pyopencl")
     fake_opencl.Buffer = object
-    spec = importlib.util.spec_from_file_location("aether_discovery_test", ROOT / "aether.py")
+    spec = importlib.util.spec_from_file_location("aether_discovery_test", ROOT / "programs" / "aether.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     with patch.dict(sys.modules, {"pyopencl": fake_opencl}):

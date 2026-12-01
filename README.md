@@ -50,7 +50,7 @@ questions:
 3. **Compression** — once ranked, how small a rule subset can reproduce (or
    approximate) the same coverage, using greedy/CELF-style submodular
    selection, and how many rules are simply behaviorally redundant?
-   (`rule_ranker` postprocessing, `minimizer.py`)
+   (`rule_ranker` postprocessing, `programs/minimizer.py`)
 
 ## Components
 
@@ -78,20 +78,17 @@ CLI-only, and valid rules that its single-operation benchmark cannot execute.
 
 ## Architecture overview
 
-- **`app.py`** — the authenticated Control Center web server (LAN-capable,
-  single-job-at-a-time scheduler, run storage, security hardening).
-- **`rulest/`** — RULEST core engine (OpenCL/GPU kernels, CPU fallback,
-  genetic-algorithm stage, token-stripping, hashing/shared-memory utilities).
-- **`rule_ranker/`** — installable package wrapping the ranking, CSV
-  post-processing/handler, and CELF selection logic behind one dispatcher
-  CLI (`run_ranker.py`).
-- **`minimizer.py`**, **`run_rulestripper.py`**, **`concentrator.py`**, **`aether.py`** —
-  standalone engines for minimization, rule-chain extraction, rule collection
-  management, and GPU rule-performance benchmarking, all reachable from the web UI.
-- **`web/`** — front-end assets for the Control Center and the browser-only
-  Email Rule Extractor.
-- **`tests/`** — unit and integration tests for every engine, the GUI
-  control layer, and GPU code paths.
+- **`programs/`** — runnable applications and standalone engines: Control Center, Aether, Concentrator and Minimizer.
+- **`programs/cli/`** — command-line entry points for RULEST, Rule Ranker, Rulestripper, Top-N Seed Generator and PCFG Profiler.
+- **`utilities/`** — shared Hashcat parsing, validation, rule operations, GPU diagnostics and Aether validation.
+- **`rulest/`** — RULEST core engine (OpenCL/GPU kernels, CPU fallback, genetic-algorithm stage, token stripping and shared-memory utilities).
+- **`rule_ranker/`** — ranking, CSV post-processing and CELF selection package.
+- **`scripts/`** — Linux/macOS and Windows launchers and GPU diagnostic helpers.
+- **`deployment/`** — systemd service template and deployment-related assets.
+- **`web/`** — front-end assets for the Control Center and browser-only Email Rule Extractor.
+- **`tests/`** — unit and integration tests for engines, GUI control and GPU code paths.
+
+The old root-level command paths have been moved into these folders; use the paths shown in the examples below.
 
 ## Requirements
 
@@ -114,14 +111,14 @@ python -m pip install -r requirements.txt
 **Windows**
 
 ```bat
-start_gui.bat
+scripts/start_gui.bat
 ```
 
 **Linux / macOS**
 
 ```bash
-chmod +x start_gui.sh
-./start_gui.sh
+chmod +x scripts/start_gui.sh
+./scripts/start_gui.sh
 ```
 
 The terminal prints a local URL (and any detected LAN URL). On first visit,
@@ -131,17 +128,17 @@ the security notes in the full install docs for LAN-exposure guidance.
 To run on a specific host/port instead of the default launcher:
 
 ```bash
-python app.py --host 127.0.0.1 --port 8765
+python programs/app.py --host 127.0.0.1 --port 8765
 ```
 
 ### Resetting the admin password
 
 If you forget the application password, reset it from the command line
 (run from the project root, with the same Python environment used to run
-`app.py`):
+`programs/app.py`):
 
 ```bash
-python3 -c "import getpass, app; p=getpass.getpass('New admin password: '); assert len(p)>=12, 'Minimum 12 characters'; app.save_admin_password(p); print('Admin password updated successfully.')"
+python3 -c "import getpass; from programs import app; p=getpass.getpass('New admin password: '); assert len(p)>=12, 'Minimum 12 characters'; app.save_admin_password(p); print('Admin password updated successfully.')"
 ```
 
 You'll be prompted to enter a new password (12+ characters, not echoed to
@@ -151,17 +148,17 @@ the terminal) which replaces the existing one immediately.
 
 ```bash
 # 1. Generate candidate rules from a base/target wordlist pair
-python run_rulest.py BASE.txt TARGET.txt --output candidates.rule
+python programs/cli/run_rulest.py BASE.txt TARGET.txt --output candidates.rule
 
 # 2. Rank candidate rules against a wordlist + cracked-password sample (GPU)
-python run_ranker.py rank -w wordlist.txt -r candidates.rule -c cracked.txt -o ranking.csv
+python programs/cli/run_ranker.py rank -w wordlist.txt -r candidates.rule -c cracked.txt -o ranking.csv
 
 # 3. Greedy/CELF max-coverage selection down to a target budget
-python run_ranker.py postprocess -r ranking.csv -w wordlist.txt -k cracked.txt \
+python programs/cli/run_ranker.py postprocess -r ranking.csv -w wordlist.txt -k cracked.txt \
     -o celf_selected.rule --candidates 20000 --budget 5000
 
 # 4. Remove any remaining behaviorally equivalent rules
-python minimizer.py celf_selected.rule --output final.rule --workers 4
+python programs/minimizer.py celf_selected.rule --output final.rule --workers 4
 ```
 
 Each step is also available from the Control Center UI.
@@ -178,7 +175,7 @@ bound. Full CLI/UI instructions and validation details are in the
 [seed-file guide](docs/guides/RULEST_CELF_SEEDS.md).
 
 ```bash
-python run_rulest.py BASE.txt TARGET.txt --select-mode greedy \
+python programs/cli/run_rulest.py BASE.txt TARGET.txt --select-mode greedy \
     --select-budget 5000 --celf-seed-rules curated.rule \
     --celf-seed-max-rules 500 --output celf_selected.rule
 ```
@@ -199,13 +196,13 @@ class-combination diversity, and consistency checks. The profiler does not emit
 password values, substrings, affixes, candidates, or rule suggestions.
 
 ```bash
-python run_pcfg_profile.py TARGET.txt --output reports/target-profile.json
+python programs/cli/run_pcfg_profile.py TARGET.txt --output reports/target-profile.json
 ```
 
 Compare a new input against a previously generated profile:
 
 ```bash
-python run_pcfg_profile.py MEDIUM.txt --compare reports/small-profile.json \
+python programs/cli/run_pcfg_profile.py MEDIUM.txt --compare reports/small-profile.json \
   --output reports/medium-profile.json
 ```
 
@@ -227,22 +224,97 @@ results across different GPU vendors or software stacks.
 
 ## Project structure
 
-```
+The repository is organized by responsibility: runnable applications live in
+`programs/`, reusable cross-tool code lives in `utilities/`, and the two main
+algorithm packages (`rulest/` and `rule_ranker/`) stay separate from the UI and
+command-line wrappers.
+
+```text
 RULEOPS/
-├── app.py                  # Control Center web server
-├── run_rulest.py           # RULEST CLI entry point
-├── run_ranker.py           # Rule Ranker dispatcher CLI
-├── run_pcfg_profile.py     # Aggregate-only PCFG corpus profiler
-├── run_rulestripper.py     # Rulestripper CLI entry point
-├── minimizer.py            # Standalone rule minimizer
-├── concentrator.py         # Rule collection extraction/cleaning
-├── gpu_diagnostics.py      # OpenCL/GPU environment diagnostics
-├── rulest/                 # RULEST engine package
-├── rule_ranker/            # Ranking + CELF postprocessing package
-├── web/                    # Front-end assets
-├── docs/                   # Guides, engineering references, and operations docs
-└── tests/                  # Unit and integration tests
+├── programs/                         # Runnable applications
+│   ├── app.py                        # Authenticated local Control Center
+│   ├── aether.py                     # OpenCL benchmarking application
+│   ├── concentrator.py               # Rule collection and extraction tool
+│   ├── minimizer.py                  # Standalone rule minimizer
+│   └── cli/                           # Standalone command-line entry points
+│       ├── run_rulest.py
+│       ├── run_ranker.py
+│       ├── run_rulestripper.py
+│       ├── run_topn_seedgen.py
+│       └── run_pcfg_profile.py
+│
+├── utilities/                        # Shared cross-tool helpers
+│   ├── hashcat_rule_validation.py    # Shared Hashcat rule parser/validator
+│   ├── hashcat_rule_format.py        # Hashcat rule formatting helpers
+│   ├── hashcat_rule_ops.py           # Shared rule-operation semantics
+│   ├── gpu_diagnostics.py            # OpenCL/PyOpenCL/device diagnostics
+│   └── aether_validation.py          # Aether-specific preflight validation
+│
+├── rulest/                           # RULEST generation and optimization engine
+│   ├── cli.py                        # RULEST CLI implementation
+│   ├── gpu_engine.py                 # OpenCL execution engine
+│   ├── multi_gpu.py                  # Multi-device orchestration
+│   ├── genetic.py                    # Genetic-algorithm refinement
+│   ├── selection.py                  # Greedy/CELF selection logic
+│   ├── rulestripper.py               # Rule-chain decomposition
+│   ├── topn_seedgen.py               # Top-N seed generation
+│   └── pcfg_profile.py               # PCFG corpus profiling
+│
+├── rule_ranker/                      # Rule scoring and CELF ranking package
+│   ├── ranker.py                     # Ranking implementation
+│   ├── ranker_handler.py             # Ranker orchestration and input handling
+│   ├── ranker_postprocess.py         # Ranking post-processing/CELF selection
+│   └── celf_recompute_gpu.py         # GPU marginal-coverage recomputation
+│
+├── scripts/                          # OS-specific launchers and diagnostics
+│   ├── start_gui.sh
+│   ├── start_gui.bat
+│   ├── check_gpu.sh
+│   └── check_gpu.bat
+├── deployment/                       # Deployment templates (including systemd)
+│   └── ruleops.service
+├── web/                              # Control Center and browser-tool assets
+│   ├── index.html                    # Main Control Center page
+│   ├── app.js                        # Main frontend behavior
+│   └── email-rule-extractor.*        # Browser-only Email Rule Extractor
+├── docs/                             # Project documentation
+│   ├── guides/                       # User and tool guides
+│   ├── engineering/                  # Algorithms, performance and validation
+│   ├── operations/                   # Security, deployment and maintenance
+│   └── assets/                       # Documentation images and benchmark data
+├── reports/                          # Example PCFG profile reports
+├── tests/                            # Unit, integration and regression tests
+│   └── ranker_suite/                 # Focused Rule Ranker test suite
+│
+├── README.md                         # Project overview and quick start
+├── VERSION                           # Project version
+├── requirements.txt                  # Runtime dependencies
+├── requirements-dev.txt              # Development/test dependencies
+├── pytest.ini                        # Pytest configuration
+├── LICENSE
+└── .gitignore
 ```
+
+### Where to put new files
+
+- Add a new runnable application to `programs/`; put its user-facing CLI
+  wrapper in `programs/cli/`.
+- Put code shared by multiple tools (for example, parsing, validation or
+  device diagnostics) in `utilities/` rather than duplicating it.
+- Keep RULEST algorithms and GPU execution internals in `rulest/`, and Rule
+  Ranker scoring/CELF internals in `rule_ranker/`.
+- Put shell and Windows launchers in `scripts/`, deployment templates in
+  `deployment/`, and browser assets in `web/`.
+- Put end-user instructions in `docs/guides/`, implementation notes in
+  `docs/engineering/`, operational guidance in `docs/operations/`, and tests
+  under `tests/` (with focused Ranker tests in `tests/ranker_suite/`).
+
+### Local runtime data
+
+Application state is created at runtime and should not be committed. The
+`.gitignore` excludes items such as `auth.json`, `runs/`, log files,
+`security.sqlite3`, Python caches and virtual environments. Keep credentials,
+run outputs and local environment files out of version control.
 
 ## Documentation
 

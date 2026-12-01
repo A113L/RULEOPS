@@ -1,8 +1,6 @@
 from pathlib import Path
 
-import app
-
-
+from programs import app
 def test_engine_badge_reflects_job_lifecycle():
     assert app.engine_badge_for_status("idle") == {"label": "READY", "state": "ready"}
     assert app.engine_badge_for_status("running") == {"label": "RUNNING", "state": "running"}
@@ -16,7 +14,7 @@ def test_engine_badge_reflects_job_lifecycle():
 
 
 def test_sidebar_badge_is_live_and_styled_for_each_state():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
     css = (root / "web" / "styles.css").read_text(encoding="utf-8")

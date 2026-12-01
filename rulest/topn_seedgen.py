@@ -1106,7 +1106,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="CPU worker processes for the affix scan. Defaults to all detected "
                          "logical cores (%(default)s on this machine). Use 1 to force single-core.")
     p.add_argument("--pcfg-profile", type=Path, default=None,
-                    help="Optional ruleops.pcfg-profile.v1 JSON report (see run_pcfg_profile.py). "
+                    help="Optional ruleops.pcfg-profile.v1 JSON report (see programs/cli/run_pcfg_profile.py). "
                          "Nudges the family-budget priors toward this corpus's measured digit/"
                          "symbol/uppercase prevalence before per-run adaptive budgeting runs.")
     args = p.parse_args(argv)

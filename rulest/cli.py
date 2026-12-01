@@ -30,7 +30,7 @@ from .selection import select_rules_by_marginal_coverage
 from .celf_seed_rules import load_celf_seed_rules, format_celf_seed_status_messages
 from .io_utils import load_wordlist
 from .profiling import stage_profiler
-from hashcat_rule_format import format_hashcat_rule
+from utilities.hashcat_rule_format import format_hashcat_rule
 
 
 
@@ -124,8 +124,8 @@ def main():
                            "marginal coverage. >0 favors shorter/cheaper chains among rules "
                            "with similar marginal gain.")
     sel.add_argument('--select-cost-profile', type=Path, default=None,
-                      help="Optional ruleops.pcfg-profile.v1 JSON report (see run_pcfg_profile.py "
-                           "/ --pcfg-profile on run_topn_seedgen.py). Multiplies each candidate's "
+                      help="Optional ruleops.pcfg-profile.v1 JSON report (see programs/cli/run_pcfg_profile.py "
+                           "/ --pcfg-profile on programs/cli/run_topn_seedgen.py). Multiplies each candidate's "
                            "cost by how over/under-represented its literal digit/letter/symbol "
                            "characters are in this corpus, so CELF's cost-aware ranking -- which "
                            "decides what actually lands in a small --select-budget, unlike the "

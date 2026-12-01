@@ -48,7 +48,7 @@ import warnings
 import os
 from time import time
 
-from hashcat_rule_validation import (
+from utilities.hashcat_rule_validation import (
     HASHCAT_MAX_RULE_OPERATIONS,
     RULEST_GPU_OPERATORS,
     should_exclude_rule as _shared_should_exclude_rule,

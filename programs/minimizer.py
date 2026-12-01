@@ -46,18 +46,18 @@ v1.2 — bug fixes
 Usage
 -----
     # Basic — uses only the built-in probe set
-    python minimizer.py ruleset.rule -o minimized.rule
+    python programs/minimizer.py ruleset.rule -o minimized.rule
 
     # Add extra probe words on the CLI
-    python minimizer.py ruleset.rule -o minimized.rule \\
+    python programs/minimizer.py ruleset.rule -o minimized.rule \\
         --extra-probes password admin letmein root test
 
     # Draw additional probes from a wordlist
-    python minimizer.py ruleset.rule -o minimized.rule \\
+    python programs/minimizer.py ruleset.rule -o minimized.rule \\
         --probe-file rockyou.txt --probe-words 100
 
     # Combine all three sources
-    python minimizer.py ruleset.rule -o minimized.rule \\
+    python programs/minimizer.py ruleset.rule -o minimized.rule \\
         --extra-probes password admin \\
         --probe-file rockyou.txt --probe-words 80
 """
@@ -69,11 +69,16 @@ import multiprocessing
 import os
 import random
 import sys
+from pathlib import Path
 import numpy as np
 from concurrent.futures import ProcessPoolExecutor
 from typing import List, Optional, Tuple, Union
 
-from hashcat_rule_ops import apply_hashcat8_operator
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from utilities.hashcat_rule_ops import apply_hashcat8_operator
 
 try:
     from tqdm import tqdm

@@ -19,7 +19,7 @@ This build adds server-side resource controls and browser security headers. Thes
 
 ## Built-in limits
 
-Defaults can be overridden with environment variables before starting `start_gui.sh` / `start_gui.bat`:
+Defaults can be overridden with environment variables before starting `scripts/start_gui.sh` / `scripts/start_gui.bat`:
 
 | Variable | Default | Purpose |
 |---|---:|---|
@@ -43,7 +43,7 @@ export RULEOPS_MAX_UPLOAD_FILE_BYTES=$((30 * 1024 * 1024 * 1024))
 export RULEOPS_MAX_UPLOAD_TOTAL_BYTES=$((60 * 1024 * 1024 * 1024))
 export RULEOPS_MAX_DATA_STORAGE_BYTES=$((300 * 1024 * 1024 * 1024))
 export RULEOPS_MIN_FREE_DISK_BYTES=$((2 * 1024 * 1024 * 1024))
-./start_gui.sh
+./scripts/start_gui.sh
 ```
 
 Do not raise quotas without checking available disk space. The upload path reserves declared bytes before receiving the body, checks free disk space, enforces the 50 GiB aggregate RULEOPS data quota in addition to the per-file and temporary-upload ceilings, applies idle and sustained-rate limits, and removes incomplete uploads on failure.

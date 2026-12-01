@@ -25,13 +25,13 @@ affix values, or Hashcat rules.
 Run from the repository root:
 
 ```bash
-python run_pcfg_profile.py TARGET.txt --output reports/target-profile.json
+python programs/cli/run_pcfg_profile.py TARGET.txt --output reports/target-profile.json
 ```
 
 Compare the current input with a previously generated aggregate profile:
 
 ```bash
-python run_pcfg_profile.py MEDIUM.txt \
+python programs/cli/run_pcfg_profile.py MEDIUM.txt \
   --compare reports/small-profile.json \
   --output reports/medium-profile.json
 ```
@@ -50,16 +50,16 @@ and excluded instead of silently treated as plain values.
 
 ```bash
 # Treat every input line as a value; never parse a numeric prefix as a count.
-python run_pcfg_profile.py TARGET.txt --input-format plain --output reports/target-profile.json
+python programs/cli/run_pcfg_profile.py TARGET.txt --input-format plain --output reports/target-profile.json
 
 # Require the COUNT VALUE format on every non-empty line.
-python run_pcfg_profile.py COUNTS.txt --input-format count-value --output reports/count-profile.json
+python programs/cli/run_pcfg_profile.py COUNTS.txt --input-format count-value --output reports/count-profile.json
 ```
 
 For a UTF-8 input:
 
 ```bash
-python run_pcfg_profile.py TARGET.txt --encoding utf-8 --output reports/target-profile.json
+python programs/cli/run_pcfg_profile.py TARGET.txt --encoding utf-8 --output reports/target-profile.json
 ```
 
 The input may be a plain wordlist or a frequency-formatted file whose lines are
@@ -128,7 +128,7 @@ priors toward the corpus's measured digit/symbol/uppercase composition,
 instead of the tool's fixed, hand-tuned defaults:
 
 ```bash
-python run_topn_seedgen.py TARGET.txt -o topn_seeds.rule \
+python programs/cli/run_topn_seedgen.py TARGET.txt -o topn_seeds.rule \
   --pcfg-profile reports/target-profile.json
 ```
 

@@ -22,7 +22,11 @@ import seaborn as sns
 import pandas as pd
 from datetime import datetime
 
-from aether_validation import validate_rule_file, validate_rule_records, write_validation_artifacts, _parse_rule
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from utilities.aether_validation import validate_rule_file, validate_rule_records, write_validation_artifacts, _parse_rule
 
 # Color codes for terminal output
 class Colors:

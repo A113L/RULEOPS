@@ -2,9 +2,7 @@ from pathlib import Path
 
 import pytest
 
-import app
-
-
+from programs import app
 def _isolated_run_storage(tmp_path, monkeypatch, status="idle"):
     data = tmp_path / "runs"
     uploads = data / "uploads"
@@ -108,7 +106,7 @@ def test_clear_run_directories_refuses_during_upload(tmp_path, monkeypatch):
 
 
 def test_storage_ui_is_available_and_global_cleanup_is_confirmed():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
     assert 'href="#run-storage"' in html
@@ -368,7 +366,7 @@ def test_scan_and_targeted_deletes_are_locked_during_jobs_and_uploads(tmp_path, 
 
 
 def test_run_storage_ui_exposes_targeted_scan_and_delete_actions():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
     assert 'id="scan-run-storage"' in html
@@ -560,7 +558,7 @@ def test_storage_intelligence_includes_recent_scan_activity_and_verified_cleanup
 
 
 def test_storage_intelligence_ui_has_dashboard_sections_and_refresh_route():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
     css = (root / "web" / "styles.css").read_text(encoding="utf-8")
@@ -584,7 +582,7 @@ def test_storage_intelligence_ui_has_dashboard_sections_and_refresh_route():
 
 
 def test_minimizer_additional_probe_words_uses_the_dark_ruleops_input_surface():
-    css = (Path(app.__file__).resolve().parent / "web" / "styles.css").read_text(encoding="utf-8")
+    css = (app.WEB / "styles.css").read_text(encoding="utf-8")
     assert ".field textarea#minimizer-extra-probes" in css
     assert "background:linear-gradient(150deg,#0c121a 0%,#0a1018 100%)" in css
     assert ".field textarea#minimizer-extra-probes:focus" in css
@@ -639,7 +637,7 @@ def test_run_dataset_fingerprint_changes_when_tool_mode_or_input_order_changes()
 
 
 def test_storage_cleanup_controls_and_probe_editor_follow_ruleops_theme():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     css = (root / "web" / "styles.css").read_text(encoding="utf-8")
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     assert ".control-buttons #stop-run" in css

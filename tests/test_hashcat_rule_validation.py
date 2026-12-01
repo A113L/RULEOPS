@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from hashcat_rule_validation import (
+from utilities.hashcat_rule_validation import (
     HASHCAT_MAX_RULE_OPERATIONS,
     RULEST_GPU_OPERATORS,
     is_valid_hashcat_rule_syntax,
@@ -10,7 +10,7 @@ from hashcat_rule_validation import (
 from rulest.common import HashcatRuleValidator as RulestrCommonValidator
 from rulest.rulestripper import HashcatRuleValidator as RulestripperValidator
 from rule_ranker.ranker import HashcatRuleValidator as RankerValidator
-from concentrator import is_valid_hashcat_rule
+from programs.concentrator import is_valid_hashcat_rule
 
 
 def test_shared_parser_recognizes_every_rulest_backend_operator() -> None:
@@ -152,7 +152,7 @@ def test_rule_parsers_reject_unknown_and_incomplete_commands() -> None:
 
 
 def test_concentrator_batch_validation_uses_shared_parser_with_or_without_opencl() -> None:
-    from concentrator import gpu_validate_rules
+    from programs.concentrator import gpu_validate_rules
 
     rules = [":", "v0a", "Ta", "Q", "$x"]
     assert gpu_validate_rules(rules) == [True, True, False, False, True]

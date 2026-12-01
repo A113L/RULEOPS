@@ -9,9 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import app
-
-
+from programs import app
 def _start_server(monkeypatch, tmp_path):
     monkeypatch.setattr(app, "SECURITY_DB", tmp_path / "security.sqlite3")
     monkeypatch.setattr(app, "SESSIONS", {})

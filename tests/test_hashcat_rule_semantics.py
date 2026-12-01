@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from hashcat_rule_validation import RULEST_GPU_OPERATORS
+from utilities.hashcat_rule_validation import RULEST_GPU_OPERATORS
 from rulest.common import _py_apply_single_rule
 from rulest.rulestripper import _py_apply_single_rule as rulestripper_apply
-from concentrator import _min_apply_single
+from programs.concentrator import _min_apply_single
 
 
 # One representative operand and word for every operator implemented by the

@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 # Allow running from repository root
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from rulest.topn_seedgen import main
 

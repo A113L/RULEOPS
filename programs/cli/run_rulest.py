@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""Entry point: `python3 run_rulest.py <base_wordlist> <target_wordlist> [options]`"""
+"""Entry point: `python3 programs/cli/run_rulest.py <base_wordlist> <target_wordlist> [options]`"""
 import multiprocessing as mp
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from rulest.cli import main
 

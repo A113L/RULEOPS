@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Iterable
 import json
 
-from hashcat_rule_validation import parse_hashcat_rule
+from .hashcat_rule_validation import parse_hashcat_rule
 
 HASHCAT_MAX_RULE_OPERATIONS = 31
 AETHER_MAX_RULE_BYTES = 255  # one byte is reserved for the packed-buffer terminator

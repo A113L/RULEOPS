@@ -15,21 +15,21 @@ Subcommands
 
 Examples
 --------
-    python3 run_ranker.py rank -w wordlist.txt -r rules.rule -c cracked.txt -o out.csv
-    python3 run_ranker.py rank --legacy -w wordlist.txt -r rules.rule -c cracked.txt -o out.csv
-    python3 run_ranker.py rank --list-devices
+    python3 programs/cli/run_ranker.py rank -w wordlist.txt -r rules.rule -c cracked.txt -o out.csv
+    python3 programs/cli/run_ranker.py rank --legacy -w wordlist.txt -r rules.rule -c cracked.txt -o out.csv
+    python3 programs/cli/run_ranker.py rank --list-devices
 
-    python3 run_ranker.py handler -i out.csv -o summary.txt -r clean.rule -t 1000
+    python3 programs/cli/run_ranker.py handler -i out.csv -o summary.txt -r clean.rule -t 1000
 
-    python3 run_ranker.py postprocess -r out.csv -w wordlist.txt -k cracked.txt \\
+    python3 programs/cli/run_ranker.py postprocess -r out.csv -w wordlist.txt -k cracked.txt \\
         -o celf_selected.rule --candidates 20000 --budget 5000
 
 Each subcommand also supports plain '-h'/'--help' to show that tool's
 own argument list:
 
-    python3 run_ranker.py rank --help
-    python3 run_ranker.py handler --help
-    python3 run_ranker.py postprocess --help
+    python3 programs/cli/run_ranker.py rank --help
+    python3 programs/cli/run_ranker.py handler --help
+    python3 programs/cli/run_ranker.py postprocess --help
 
 Equivalently, each tool remains runnable as a module directly, without
 going through this dispatcher:
@@ -40,6 +40,9 @@ going through this dispatcher:
 """
 
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 SUBCOMMANDS = {
     "rank": ("rule_ranker.ranker", "GPU-accelerated Hashcat rule ranking (ranker.py)"),
@@ -49,7 +52,7 @@ SUBCOMMANDS = {
 
 
 def _print_top_level_usage():
-    prog = "run_ranker.py"
+    prog = "programs/cli/run_ranker.py"
     print(f"usage: {prog} <command> [command args...]\n")
     print("Commands:")
     width = max(len(c) for c in SUBCOMMANDS)
@@ -69,7 +72,7 @@ def main(argv=None):
     rest = argv[1:]
 
     if command not in SUBCOMMANDS:
-        print(f"run_ranker.py: unknown command '{command}'\n", file=sys.stderr)
+        print(f"programs/cli/run_ranker.py: unknown command '{command}'\n", file=sys.stderr)
         _print_top_level_usage()
         return 1
 
@@ -83,7 +86,7 @@ def main(argv=None):
     try:
         module = importlib.import_module(module_name)
     except ImportError as e:
-        print(f"run_ranker.py: could not import '{module_name}' needed for "
+        print(f"programs/cli/run_ranker.py: could not import '{module_name}' needed for "
               f"'{command}': {e}", file=sys.stderr)
         print("Check that this command's dependencies are installed "
               "(see requirements.txt).", file=sys.stderr)

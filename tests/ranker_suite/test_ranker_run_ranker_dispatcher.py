@@ -5,9 +5,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-import run_ranker
-
-
+from programs.cli import run_ranker
 class TestDispatcher:
     def test_no_args_prints_usage_and_returns_1(self, capsys):
         rc = run_ranker.main([])

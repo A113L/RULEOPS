@@ -1,7 +1,5 @@
 """Regression tests for the standalone Rule Minimizer's progressive engine."""
-import minimizer as standalone
-
-
+from programs import minimizer as standalone
 def _full_signature_reference(rules, probes, multibyte=False):
     """Historic all-probes-at-once semantics: retain first rule per signature."""
     first_by_signature = {}

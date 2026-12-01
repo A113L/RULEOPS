@@ -16,7 +16,7 @@ The measurements below refer to an example profile used when this behavior was
 implemented. That input profile is not bundled with the repository.
 
 - Example file: `reports/hashmob.medium.plain.json`
-- Schema: `ruleops.pcfg-profile.v1` (see `run_pcfg_profile.py` / `../guides/PCFG_PROFILE.md`)
+- Schema: `ruleops.pcfg-profile.v1` (see `programs/cli/run_pcfg_profile.py` / `../guides/PCFG_PROFILE.md`)
 - Corpus: hashmob.medium.found (~12.9M entries)
 - Key composition signals:
   - Length: 8-11 ≈ 62%, 2-7 ≈ 33%, ≥12 ≈ 5%
@@ -51,7 +51,7 @@ cost-aware marginal-coverage ranking, which is what actually decides which
 rules occupy a small `--select-budget`.
 
 ```bash
-python run_rulest.py base.txt target.txt -o out.rule \
+python programs/cli/run_rulest.py base.txt target.txt -o out.rule \
   --select-cost-profile reports/hashmob.medium.plain.json
 ```
 

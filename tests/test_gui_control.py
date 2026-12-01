@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import app
+from programs import app
 from rulest.common import KeyboardController
 
 
@@ -92,7 +92,7 @@ def test_keyboard_controller_accepts_external_pause_resume_quit(tmp_path, monkey
 
 
 def test_optional_stage_switches_are_explicit_in_the_gui():
-    web_dir = Path(app.__file__).resolve().parent / "web"
+    web_dir = app.WEB
     html = (web_dir / "index.html").read_text(encoding="utf-8")
     css = (web_dir / "styles.css").read_text(encoding="utf-8")
     js = (web_dir / "app.js").read_text(encoding="utf-8")
@@ -123,7 +123,7 @@ def test_build_command_omits_token_strip_and_genetic_when_disabled(tmp_path, mon
 
 
 def test_live_activity_navigation_targets_the_live_log_panel():
-    web_dir = Path(app.__file__).resolve().parent / "web"
+    web_dir = app.WEB
     html = (web_dir / "index.html").read_text(encoding="utf-8")
     css = (web_dir / "styles.css").read_text(encoding="utf-8")
     js = (web_dir / "app.js").read_text(encoding="utf-8")
@@ -210,7 +210,7 @@ def test_run_worker_cleans_uploaded_files_when_engine_cannot_start(tmp_path, mon
 
 
 def test_upload_ui_clears_cards_when_server_reports_temporary_files_removed():
-    web_dir = Path(app.__file__).resolve().parent / "web"
+    web_dir = app.WEB
     js = (web_dir / "app.js").read_text(encoding="utf-8")
     html = (web_dir / "index.html").read_text(encoding="utf-8")
 
@@ -319,7 +319,7 @@ def test_clear_log_history_truncates_engine_log_and_preserves_results(tmp_path, 
 
 
 def test_log_clear_ui_calls_server_and_tracks_log_generations():
-    web_dir = Path(app.__file__).resolve().parent / "web"
+    web_dir = app.WEB
     html = (web_dir / "index.html").read_text(encoding="utf-8")
     js = (web_dir / "app.js").read_text(encoding="utf-8")
 
@@ -335,7 +335,7 @@ def test_log_clear_ui_calls_server_and_tracks_log_generations():
 
 
 def test_log_clear_control_is_prominent_and_branding_is_updated():
-    web_dir = Path(app.__file__).resolve().parent / "web"
+    web_dir = app.WEB
     html = (web_dir / "index.html").read_text(encoding="utf-8")
     css = (web_dir / "styles.css").read_text(encoding="utf-8")
     js = (web_dir / "app.js").read_text(encoding="utf-8")
@@ -461,7 +461,7 @@ def test_build_command_rejects_invalid_rng_seed_values(tmp_path, monkeypatch):
 
 
 def test_rng_seed_is_available_in_web_ui_and_explained_in_readme():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
     readme = (root / "README.md").read_text(encoding="utf-8")

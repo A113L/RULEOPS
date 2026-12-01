@@ -2,9 +2,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import app
-
-
+from programs import app
 def _make_inputs(tmp_path, monkeypatch):
     fields = {
         "base": None, "target": None, "seed": None,
@@ -107,7 +105,7 @@ def test_build_ranker_analyze_command_respects_output_toggles(tmp_path, monkeypa
 
 
 def test_ranker_ui_has_one_place_for_three_workflows_and_shared_logs():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
     assert 'id="nav-rulest"' in html and 'data-nav-tool="ranker"' in html
@@ -115,7 +113,7 @@ def test_ranker_ui_has_one_place_for_three_workflows_and_shared_logs():
     assert 'data-workflow="optimize"' in html
     assert 'data-workflow="analyze"' in html
     assert 'id="ranker-view"' in html and 'id="live-log"' in html
-    assert "build_ranker_command" in (root / "app.py").read_text(encoding="utf-8")
+    assert "build_ranker_command" in (root / "programs" / "app.py").read_text(encoding="utf-8")
     assert "function setActiveTool" in js
     assert "function startRankerRun" in js
     assert "/api/ranker/run" in js
@@ -138,7 +136,7 @@ def test_ranker_options_reject_non_finite_cost_alpha():
 
 
 def test_ranker_tool_switch_respects_deep_link_and_keeps_shared_log():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
     assert '<title>RULEOPS — Hashcat Rule Toolchain</title>' in html
@@ -179,7 +177,7 @@ def test_build_ranker_mab_command_includes_mab_tuning_but_not_legacy(tmp_path, m
 
 
 def test_celf_profiling_toggle_is_nested_inside_optimize_panel_and_submitted():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
     optimize_panel_start = html.index('id="ranker-optimize-panel"')
@@ -212,7 +210,7 @@ def test_ranker_profiling_environment_is_scoped_to_optimize():
 
 
 def test_celf_inner_progress_is_reported_for_seed_and_batch_tightening():
-    root = Path(app.__file__).resolve().parent
+    root = app.ROOT
     source = (root / "rule_ranker" / "celf_recompute_gpu.py").read_text(encoding="utf-8")
     assert "def score_batch(self, rule_indices, wordlist_path, progress_callback=None):" in source
     assert '_round_progress_callback("seed-exact")' in source

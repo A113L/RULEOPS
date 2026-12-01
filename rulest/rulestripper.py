@@ -92,7 +92,7 @@ from .token_strip import PackedWordBuffer
 from .tokenstrip_hashset import FlatHashSet64
 from .shared_target_postings import SharedTargetLookup, SharedTargetPostings
 from .common import safe_worker_count, HashcatRuleValidator, should_exclude_rule
-from hashcat_rule_ops import apply_hashcat8_operator
+from utilities.hashcat_rule_ops import apply_hashcat8_operator
 import time
 import datetime
 

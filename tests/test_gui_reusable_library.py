@@ -8,9 +8,7 @@ from pathlib import Path
 
 import pytest
 
-import app
-
-
+from programs import app
 def _setup_server(tmp_path, monkeypatch):
     data_dir = tmp_path / "runs"
     uploads_dir = data_dir / "uploads"

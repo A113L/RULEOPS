@@ -1,9 +1,7 @@
 import json
 from pathlib import Path
 
-import app
-
-
+from programs import app
 def _write_history_manifest(run_dir: Path, run_id: str, *, manifest_required: bool = True) -> None:
     payload = {
         "schema_version": 1,
@@ -70,7 +68,7 @@ def test_legacy_aether_run_without_output_manifest_keeps_compatibility(tmp_path)
 
 
 def test_aether_outputs_manifest_is_not_exposed_as_an_artifact():
-    source = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "programs" / "app.py").read_text(encoding="utf-8")
     assert "AETHER_OUTPUTS_MANIFEST, AETHER_OUTPUTS_MANIFEST + \".tmp\"" in source
     assert "_write_aether_output_manifest(run_dir, run_id, outputs)" in source
     assert "aether_output_baseline.get(item.name) == signature" in source

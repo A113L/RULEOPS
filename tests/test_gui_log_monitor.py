@@ -3,9 +3,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import app
-
-
+from programs import app
 def reset_stage_state():
     with app.LOCK:
         app.STATE.update({
@@ -96,7 +94,7 @@ def test_terminal_cleaner_preserves_full_long_line_and_removes_ansi():
 
 
 def test_gui_has_wrap_expand_and_live_phase_detail_controls():
-    web = Path(app.__file__).resolve().parent / "web"
+    web = app.WEB
     html = (web / "index.html").read_text(encoding="utf-8")
     js = (web / "app.js").read_text(encoding="utf-8")
     css = (web / "styles.css").read_text(encoding="utf-8")

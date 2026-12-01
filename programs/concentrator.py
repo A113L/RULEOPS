@@ -7,6 +7,7 @@ CONCENTRATOR v3.5 - Unified Hashcat Rule Processor
 """
 
 import sys
+from pathlib import Path
 import os
 import re
 import signal
@@ -27,9 +28,13 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import List, Tuple, Dict, Callable, Any, Set, Optional
 
-from hashcat_rule_ops import apply_hashcat8_operator
-from hashcat_rule_validation import is_valid_hashcat_rule_syntax
-from hashcat_rule_format import (
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from utilities.hashcat_rule_ops import apply_hashcat8_operator
+from utilities.hashcat_rule_validation import is_valid_hashcat_rule_syntax
+from utilities.hashcat_rule_format import (
     PRINTABLE_ASCII, OPERATOR_ARGS, ALL_OPERATORS, ALL_RULE_CHARS,
     TOKEN_REGEX, OPERATOR_REGEX, OPERATORS_REQUIRING_ARGS, expand_hashcat_rule,
 )
@@ -3109,7 +3114,7 @@ def interactive_mode() -> Optional[Dict]:
 def print_usage() -> None:
     C = Colors
     print(f"{C.BOLD}{C.CYAN}USAGE:{C.END}")
-    print(f"  {C.WHITE}python concentrator.py [OPTIONS] FILE_OR_DIR ...{C.END}\n")
+    print(f"  {C.WHITE}python programs/concentrator.py [OPTIONS] FILE_OR_DIR ...{C.END}\n")
 
     sections = [
         ("MODES (choose one)",
@@ -3157,10 +3162,10 @@ def print_usage() -> None:
 
     print(f"\n{C.BOLD}{C.CYAN}EXAMPLES:{C.END}")
     examples = [
-        ("Extract top 5000 rules",            "python concentrator.py -e -t 5000 rules/*.rule"),
-        ("Generate 50k combinatorial rules",   "python concentrator.py -g -n 50000 -l 2 4 hashcat/rules/"),
-        ("Process with functional minimization", "python concentrator.py -p -d -f expanded rules/"),
-        ("Interactive mode",                   "python concentrator.py"),
+        ("Extract top 5000 rules",            "python programs/concentrator.py -e -t 5000 rules/*.rule"),
+        ("Generate 50k combinatorial rules",   "python programs/concentrator.py -g -n 50000 -l 2 4 hashcat/rules/"),
+        ("Process with functional minimization", "python programs/concentrator.py -p -d -f expanded rules/"),
+        ("Interactive mode",                   "python programs/concentrator.py"),
     ]
     for comment, cmd in examples:
         print(f"  {C.WHITE}# {comment}{C.END}")

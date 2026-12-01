@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import app as app_module
+from programs import app as app_module
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,7 +33,7 @@ def test_rulestripper_builder_uses_shared_memory_runner_and_bounds(tmp_path, mon
     }, tmp_path)
 
     assert output == "extracted.rule"
-    assert cmd[2] == str(ROOT / "run_rulestripper.py")
+    assert cmd[2] == str(ROOT / "programs" / "cli" / "run_rulestripper.py")
     assert str(base) in cmd and str(target) in cmd
     assert "--max-depth" in cmd and "6" in cmd
     assert "--no-color" in cmd
@@ -54,7 +54,7 @@ def test_minimizer_builder_forwards_probe_options(tmp_path, monkeypatch):
     }, tmp_path)
 
     assert output == "minimal.rule"
-    assert cmd[2] == str(ROOT / "minimizer.py")
+    assert cmd[2] == str(ROOT / "programs" / "minimizer.py")
     assert "--probe-file" in cmd and str(probes) in cmd
     assert "--probe-words" in cmd and "64" in cmd
     assert "--seed" in cmd and "17" in cmd
@@ -109,7 +109,7 @@ def test_email_extractor_is_local_client_side_page():
 
 
 def test_tool_cli_entry_points_show_help():
-    for script in (ROOT / "run_rulestripper.py", ROOT / "minimizer.py"):
+    for script in (ROOT / "programs" / "cli" / "run_rulestripper.py", ROOT / "programs" / "minimizer.py"):
         result = subprocess.run(
             [sys.executable, str(script), "--help"],
             cwd=ROOT, capture_output=True, text=True, timeout=20,

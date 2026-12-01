@@ -33,24 +33,19 @@ executes the same operator vectors against the CPU reference. The test is
 marked `opencl` and skips on developer machines without an OpenCL GPU. If
 `RULEOPS_OPENCL_VENDOR` is set, a missing matching device is a hard failure.
 
-## CI runners
+## CI status and hardware validation
 
-`.github/workflows/ci.yml` runs hardware-independent tests on Python 3.11,
-3.12 and 3.13. It sets `RULEOPS_FORCE_PYOPENCL_STUB=1` so GPU-dependent imports
-remain testable without probing a host device. `.github/workflows/opencl-gpu.yml`
-runs weekly and on demand on self-hosted GPU runners; that job does not set the
-stub flag and therefore uses the real PyOpenCL package. Register runners with
-these labels:
+The repository currently does not include GitHub Actions workflow files. The
+previous `.github/workflows/ci.yml` and
+`.github/workflows/opencl-gpu.yml` definitions were removed; therefore pushes
+to this repository do not automatically run the commands below.
 
-- `self-hosted`, `linux`, `x64`, `opencl`, `nvidia`
-- `self-hosted`, `linux`, `x64`, `opencl`, `amd`
-- `self-hosted`, `linux`, `x64`, `opencl`, `intel`
-
-Each runner must have a working vendor driver, OpenCL ICD/loader and the
-matching GPU visible to PyOpenCL. The vendor-specific job deliberately fails
-rather than skips if the configured device is absent. This repository does not
-claim physical NVIDIA/AMD/Intel validation until those jobs have actually run
-on registered hardware.
+Until CI is reintroduced, run the hardware-independent suite locally and
+retain its output with the release candidate. OpenCL parity must be run on a
+machine with a working OpenCL runtime and the target vendor's GPU driver.
+Setting `RULEOPS_OPENCL_VENDOR` makes a missing matching device a hard failure
+rather than a skip. Do not describe a vendor as validated until the test has
+actually passed on that vendor's hardware.
 
 ## Local commands
 

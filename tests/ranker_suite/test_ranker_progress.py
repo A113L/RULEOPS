@@ -49,7 +49,7 @@ def test_narrow_terminal_keeps_celf_diagnostic_postfix(monkeypatch):
 
     monkeypatch.setattr(
         "rule_ranker.progress.shutil.get_terminal_size",
-        lambda _fallback: __import__("os").terminal_size((110, 20)),
+        lambda *_args, **_kwargs: __import__("os").terminal_size((110, 20)),
     )
     stream = _TTYStream()
     pbar = ProgressBar(250000, "CELF", "rule", stream=stream, heartbeat=False)

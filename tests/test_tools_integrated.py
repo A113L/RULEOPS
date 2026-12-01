@@ -101,7 +101,7 @@ def test_email_extractor_is_local_client_side_page():
     js = (ROOT / "web" / "email-rule-extractor.js").read_text(encoding="utf-8")
     assert 'src="/email-rule-extractor.js?v=2.6.7&metrics=2.6.7&eta=20261115"' in html
     assert 'href="/email-rule-extractor.css?v=2.6.7&metrics=2.6.7&eta=20261115"' in html
-    assert 'href="/styles.css?v=2.6.4-email-sidebar&ui-polish=20261116a&build=2.6.4&metrics=2.6.5&eta=20261115"' in html
+    assert 'href="/styles.css?v=2.6.5-email-sidebar&ui-polish=20261116a&build=2.6.5&metrics=2.6.5&eta=20261115"' in html
     assert "hcrt.pages.dev" not in html + js
     assert not re.search(r"<script\b(?![^>]*\bsrc=)[^>]*>", html, flags=re.I)
     assert "FileReader" in js
@@ -163,8 +163,8 @@ def test_integrated_tool_panel_titles_and_descriptions_are_separate_blocks():
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     css = (ROOT / "web" / "styles.css").read_text(encoding="utf-8")
 
-    assert html.count('class="utility-heading-copy"') == 4
-    assert html.count('class="utility-monitor-heading"') == 2
+    assert html.count('class="utility-heading-copy"') == 6
+    assert html.count('class="utility-monitor-heading"') == 3
     assert ".utility-heading-title h2 {" in css
     assert ".utility-heading-copy > p {" in css
     assert ".utility-monitor-heading h2 {" in css

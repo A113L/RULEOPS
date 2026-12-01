@@ -107,9 +107,12 @@ class TestShouldExcludeRule:
     def test_excludes_two_char_reject_rules(self, rule):
         assert should_exclude_rule(rule) is True
 
-    @pytest.mark.parametrize("rule", ['?ab', '=cd', 'vef'])
+    @pytest.mark.parametrize("rule", ['?ab', '=cd'])
     def test_excludes_three_char_reject_rules(self, rule):
         assert should_exclude_rule(rule) is True
+
+    def test_does_not_exclude_valid_hashcat8_insert_every(self):
+        assert should_exclude_rule('v0a') is False
 
     def test_does_not_exclude_ordinary_rules(self):
         assert should_exclude_rule('l') is False

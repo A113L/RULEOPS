@@ -91,26 +91,14 @@ def test_hashcat_8_new_operators_compose_in_rule_chains() -> None:
     assert apply_chain("hB0!", "A") == "U1"
 
 
-def test_rule_ranker_legacy_validator_accepts_hashcat_8_operators() -> None:
-    import ast
-
-    source_path = ROOT / "rule_ranker" / "ranker.py"
-    tree = ast.parse(source_path.read_text(encoding="utf-8"))
-    selected = [
-        node for node in tree.body
-        if (isinstance(node, ast.FunctionDef) and node.name == "should_exclude_rule")
-        or (isinstance(node, ast.ClassDef) and node.name == "HashcatRuleValidator")
-    ]
-    namespace = {"MAX_GPU_RULES": 255}
-    exec(compile(ast.Module(body=selected, type_ignores=[]), str(source_path), "exec"), namespace)
-    validator = namespace["HashcatRuleValidator"]
-    should_exclude = namespace["should_exclude_rule"]
+def test_rule_ranker_uses_the_shared_hashcat_8_validator() -> None:
+    from rule_ranker import ranker
 
     for rule in ("h", "H", "S", "v2-", "B1!"):
-        assert validator.validate_rule_for_gpu(rule), rule
-        assert not should_exclude(rule), rule
+        assert ranker.HashcatRuleValidator.validate_rule_for_gpu(rule), rule
+        assert not ranker.should_exclude_rule(rule), rule
     for rule in ("v-!", "B?!", "hX"):
-        assert not validator.validate_rule_for_gpu(rule), rule
+        assert not ranker.HashcatRuleValidator.validate_rule_for_gpu(rule), rule
 
 
 def test_all_gpu_rule_engines_contain_hashcat_8_kernel_branches() -> None:

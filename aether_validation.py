@@ -17,35 +17,13 @@ from pathlib import Path
 from typing import Any, Iterable
 import json
 
+from hashcat_rule_validation import parse_hashcat_rule
+
 HASHCAT_MAX_RULE_OPERATIONS = 31
 AETHER_MAX_RULE_BYTES = 255  # one byte is reserved for the packed-buffer terminator
-BASE36 = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
-CLASS_CODES = frozenset("ludshHab")
 
-# Operations accepted in ordinary Hashcat rule files.
-NO_ARG_OPS = frozenset(":lucCSt rdf{}[]qkKhHE".replace(" ", ""))
-ONE_BASE36_OPS = frozenset("TDLR+-. ,'pzyZY".replace(" ", ""))
-TWO_BASE36_OPS = frozenset("xO*")
-ONE_CHAR_OPS = frozenset("$^@e")
-TWO_CHAR_OPS = frozenset("s")
-NUM_CHAR_OPS = frozenset("iovB3")
-
-# These are syntactically meaningful to Hashcat, but are only accepted in
-# command-line -j/-k rules, not in a normal -r rule file.
-CLI_ONLY_NO_ARG = frozenset("M46Q")
-CLI_ONLY_ONE_BASE36 = frozenset("<>_")
-CLI_ONLY_ONE_CHAR = frozenset("!/()")
-CLI_ONLY_NUM_CHAR = frozenset("=%")
-CLI_ONLY_THREE_BASE36 = frozenset("X")
-CLI_ONLY_OPS = (
-    CLI_ONLY_NO_ARG | CLI_ONLY_ONE_BASE36 | CLI_ONLY_ONE_CHAR |
-    CLI_ONLY_NUM_CHAR | CLI_ONLY_THREE_BASE36
-)
-
-# Aether executes supported Hashcat -r command chains sequentially in its
-# OpenCL kernel. These sets describe the commands implemented by that kernel;
-# syntactically valid Hashcat commands outside the sets remain reportable as
-# unsupported rather than being silently benchmarked as identity operations.
+# Aether's actual OpenCL support profile.  Syntax is parsed centrally by
+# hashcat_rule_validation; these sets only describe this backend's semantics.
 AETHER_NO_ARG = frozenset(":lucCSt rdf{}[]qkKhHE".replace(" ", ""))
 AETHER_ONE_BASE36 = frozenset("TDLR+-. ,'pzyZY".replace(" ", ""))
 AETHER_TWO_BASE36 = frozenset("xO*")
@@ -66,217 +44,23 @@ class RuleLineResult:
         return asdict(self)
 
 
-def _is_base36(value: str) -> bool:
-    return len(value) == 1 and value in BASE36
-
-
-def _consume_operand(text: str, pos: int) -> tuple[str, int, int, bool] | None:
-    """Consume one literal or Hashcat ``\\xHH`` operand.
-
-    Returns (source spelling, new position, byte count, escaped flag).
-    Whitespace is intentionally accepted here as a literal operand.
-    """
-    if pos >= len(text):
-        return None
-    if text.startswith("\\x", pos) and pos + 4 <= len(text):
-        hex_part = text[pos + 2:pos + 4]
-        if all(ch in "0123456789abcdefABCDEF" for ch in hex_part):
-            return text[pos:pos + 4], pos + 4, 1, True
-    char = text[pos]
-    try:
-        byte_count = len(char.encode("utf-8", "surrogateescape"))
-    except UnicodeEncodeError:
-        byte_count = 1
-    return char, pos + 1, byte_count, False
-
-
 def _parse_rule(rule: str) -> tuple[str, str, int, list[tuple[str, str]]]:
-    """Return (status, reason, op_count, parsed operation signatures)."""
-    pos = 0
-    op_count = 0
-    signatures: list[tuple[str, str]] = []
-    cli_only_reason = ""
-    non_ascii_or_escape = False
-
-    def consume_char_arg(index: int) -> tuple[str, int, int] | None:
-        nonlocal non_ascii_or_escape
-        item = _consume_operand(rule, index)
-        if item is None:
-            return None
-        spelling, next_pos, byte_count, escaped = item
-        if escaped or any(ord(ch) > 127 for ch in spelling):
-            non_ascii_or_escape = True
-        return spelling, next_pos, byte_count
-
-    while pos < len(rule):
-        # Hashcat ignores whitespace between commands, but a space is still a
-        # valid literal when consumed by an argument-taking operator.
-        if rule[pos].isspace():
-            pos += 1
-            continue
-
-        op = rule[pos]
-        pos += 1
-        args = ""
-        arg_bytes = 0
-
-        if op == "~":
-            if pos >= len(rule):
-                return "invalid", "Incomplete character-class command after '~'.", op_count, signatures
-            class_op = rule[pos]
-            pos += 1
-            if class_op in ("s", "@", "e"):
-                if pos >= len(rule) or rule[pos] != "?":
-                    return "invalid", f"Character-class operator '~{class_op}' must be followed by '?'.", op_count, signatures
-                pos += 1
-                if pos >= len(rule) or rule[pos] not in CLASS_CODES:
-                    return "invalid", "Unknown or missing Hashcat character class after '?'.", op_count, signatures
-                class_code = rule[pos]
-                pos += 1
-                args = class_code
-                if class_op == "s":
-                    operand = consume_char_arg(pos)
-                    if operand is None:
-                        return "invalid", "'~s?C' requires a replacement character.", op_count, signatures
-                    spelling, pos, arg_bytes = operand
-                    args += spelling
-            elif class_op in ("!", "/", "(", ")"):
-                if pos >= len(rule) or rule[pos] != "?":
-                    return "invalid", f"Character-class reject '~{class_op}' must be followed by '?'.", op_count, signatures
-                pos += 1
-                if pos >= len(rule) or rule[pos] not in CLASS_CODES:
-                    return "invalid", "Unknown or missing Hashcat character class after '?'.", op_count, signatures
-                args = rule[pos]
-                pos += 1
-                cli_only_reason = "Character-class reject commands are only supported with Hashcat -j/-k, not as -r rule-file entries."
-            elif class_op in ("=", "%"):
-                if pos >= len(rule) or not _is_base36(rule[pos]):
-                    return "invalid", f"'~{class_op}' requires a base-36 position/count before '?'.", op_count, signatures
-                args = rule[pos]
-                pos += 1
-                if pos >= len(rule) or rule[pos] != "?":
-                    return "invalid", f"'~{class_op}' requires '?<class>' after its position/count.", op_count, signatures
-                pos += 1
-                if pos >= len(rule) or rule[pos] not in CLASS_CODES:
-                    return "invalid", "Unknown or missing Hashcat character class after '?'.", op_count, signatures
-                args += rule[pos]
-                pos += 1
-                cli_only_reason = "Character-class reject commands are only supported with Hashcat -j/-k, not as -r rule-file entries."
-            else:
-                return "invalid", f"Unknown Hashcat character-class operator '~{class_op}'.", op_count, signatures
-            op_count += 1
-            signatures.append(("~" + class_op, args))
-            continue
-
-        if op in NO_ARG_OPS or op in CLI_ONLY_NO_ARG:
-            signatures.append((op, ""))
-            op_count += 1
-            if op in CLI_ONLY_NO_ARG:
-                cli_only_reason = f"Operator '{op}' is only available in Hashcat -j/-k rules, not in a -r rule file."
-            continue
-
-        if op in ONE_BASE36_OPS or op in CLI_ONLY_ONE_BASE36:
-            if pos >= len(rule) or not _is_base36(rule[pos]):
-                return "invalid", f"Operator '{op}' requires one base-36 argument (0-9 or A-Z).", op_count, signatures
-            args = rule[pos]
-            pos += 1
-            op_count += 1
-            signatures.append((op, args))
-            if op in CLI_ONLY_ONE_BASE36:
-                cli_only_reason = f"Reject operator '{op}' is only available in Hashcat -j/-k rules, not in a -r rule file."
-            continue
-
-        if op in TWO_BASE36_OPS:
-            if pos + 1 >= len(rule) or not _is_base36(rule[pos]) or not _is_base36(rule[pos + 1]):
-                return "invalid", f"Operator '{op}' requires two base-36 arguments.", op_count, signatures
-            args = rule[pos:pos + 2]
-            pos += 2
-            op_count += 1
-            signatures.append((op, args))
-            continue
-
-        if op in ONE_CHAR_OPS or op in CLI_ONLY_ONE_CHAR:
-            operand = consume_char_arg(pos)
-            if operand is None:
-                return "invalid", f"Operator '{op}' requires one character argument.", op_count, signatures
-            args, pos, arg_bytes = operand
-            op_count += max(1, arg_bytes) if op in ("$", "^") else 1
-            signatures.append((op, args))
-            if op in CLI_ONLY_ONE_CHAR:
-                cli_only_reason = f"Reject operator '{op}' is only available in Hashcat -j/-k rules, not in a -r rule file."
-            continue
-
-        if op in TWO_CHAR_OPS:
-            first = consume_char_arg(pos)
-            if first is None:
-                return "invalid", "Operator 's' requires two character arguments.", op_count, signatures
-            first_arg, pos, first_bytes = first
-            second = consume_char_arg(pos)
-            if second is None:
-                return "invalid", "Operator 's' requires two character arguments.", op_count, signatures
-            second_arg, pos, second_bytes = second
-            args = first_arg + second_arg
-            op_count += 1
-            signatures.append((op, args))
-            continue
-
-        if op in NUM_CHAR_OPS or op in CLI_ONLY_NUM_CHAR:
-            if pos >= len(rule) or not _is_base36(rule[pos]):
-                return "invalid", f"Operator '{op}' requires a base-36 position/count argument first.", op_count, signatures
-            number = rule[pos]
-            pos += 1
-            operand = consume_char_arg(pos)
-            if operand is None:
-                return "invalid", f"Operator '{op}' requires a character argument after its position/count.", op_count, signatures
-            char_arg, pos, arg_bytes = operand
-            args = number + char_arg
-            op_count += max(1, arg_bytes) if op in ("i", "o", "v") else 1
-            signatures.append((op, args))
-            if op in CLI_ONLY_NUM_CHAR:
-                cli_only_reason = f"Reject operator '{op}' is only available in Hashcat -j/-k rules, not in a -r rule file."
-            continue
-
-        if op == "N":
-            if pos >= len(rule) or not _is_base36(rule[pos]):
-                return "invalid", "Operator 'N' requires a base-36 occurrence index followed by two characters.", op_count, signatures
-            number = rule[pos]
-            pos += 1
-            first = consume_char_arg(pos)
-            if first is None:
-                return "invalid", "Operator 'N' requires a character to match.", op_count, signatures
-            first_arg, pos, first_bytes = first
-            second = consume_char_arg(pos)
-            if second is None:
-                return "invalid", "Operator 'N' requires a replacement character.", op_count, signatures
-            second_arg, pos, second_bytes = second
-            args = number + first_arg + second_arg
-            op_count += 1
-            signatures.append((op, args))
-            continue
-
-        if op == "X":
-            if pos + 2 >= len(rule) or any(not _is_base36(ch) for ch in rule[pos:pos + 3]):
-                return "invalid", "Operator 'X' requires three base-36 arguments.", op_count, signatures
-            args = rule[pos:pos + 3]
-            pos += 3
-            op_count += 1
-            signatures.append((op, args))
-            cli_only_reason = "Memory extraction operator 'X' is only available in Hashcat -j/-k rules, not in a -r rule file."
-            continue
-
-        return "invalid", f"Unknown Hashcat rule operator '{op}'.", op_count, signatures
-
-    if op_count == 0:
+    """Return Aether status for a rule parsed by the shared Hashcat parser."""
+    parsed = parse_hashcat_rule(rule)
+    signatures = list(parsed.signatures)
+    if not parsed.valid:
+        return "invalid", parsed.reason, parsed.operation_count, signatures
+    if parsed.operation_count == 0:
         return "invalid", "Empty rule.", 0, signatures
-    if op_count > HASHCAT_MAX_RULE_OPERATIONS:
-        return "invalid", f"Rule expands to {op_count} operations; Hashcat allows at most {HASHCAT_MAX_RULE_OPERATIONS}.", op_count, signatures
-    if cli_only_reason:
-        return "cli_only", cli_only_reason, op_count, signatures
-
-    # The kernel does not parse escaped-byte operands or direct UTF-8 byte
-    # sequences; those lines are valid Hashcat rules but not safely benchmarkable.
-    if non_ascii_or_escape:
-        return "unsupported", "Valid Hashcat rule, but Aether's current OpenCL kernel only supports literal ASCII operands (not \\xHH escapes or UTF-8 multi-byte operands).", op_count, signatures
+    if parsed.cli_only:
+        return "cli_only", parsed.reason, parsed.operation_count, signatures
+    if parsed.has_non_ascii_or_escape:
+        return (
+            "unsupported",
+            "Valid Hashcat rule, but Aether's current OpenCL kernel only supports literal ASCII operands (not \\xHH escapes or UTF-8 multi-byte operands).",
+            parsed.operation_count,
+            signatures,
+        )
 
     for op, args in signatures:
         supported = (
@@ -288,8 +72,13 @@ def _parse_rule(rule: str) -> tuple[str, str, int, list[tuple[str, str]]]:
             or (op in AETHER_NUM_CHAR and len(args) == 2)
         )
         if not supported:
-            return "unsupported", f"Valid Hashcat rule, but operator '{op}' is not implemented by the current Aether OpenCL interpreter.", op_count, signatures
-    return "valid", "", op_count, signatures
+            return (
+                "unsupported",
+                f"Valid Hashcat rule, but operator '{op}' is not implemented by the current Aether OpenCL interpreter.",
+                parsed.operation_count,
+                signatures,
+            )
+    return "valid", "", parsed.operation_count, signatures
 
 
 def validate_rule_lines(lines: Iterable[str]) -> dict[str, Any]:

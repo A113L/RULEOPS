@@ -31,8 +31,12 @@ class TestShouldExcludeRule:
             assert ranker.should_exclude_rule(op) is True
 
     def test_three_char_reject_ops_excluded(self):
-        for op in ("?0a", "=0a", "v0a"):
+        for op in ("?0a", "=0a"):
             assert ranker.should_exclude_rule(op) is True
+
+    def test_valid_hashcat8_insert_every_is_not_reject(self):
+        assert ranker.should_exclude_rule("v0a") is False
+        assert ranker.HashcatRuleValidator.validate_rule_for_gpu("v0a") is True
 
     def test_empty_rule_not_excluded(self):
         assert ranker.should_exclude_rule("") is False

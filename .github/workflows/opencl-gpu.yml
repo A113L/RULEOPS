@@ -1,0 +1,38 @@
+name: OpenCL GPU parity
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    name: OpenCL parity (${{ matrix.vendor }})
+    # Register one GPU runner for each vendor with these labels:
+    # self-hosted, linux, x64, opencl, nvidia|amd|intel.
+    runs-on: [self-hosted, linux, x64, opencl, "${{ matrix.vendor }}"]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        vendor: [nvidia, amd, intel]
+    env:
+      RULEOPS_OPENCL_VENDOR: ${{ matrix.vendor }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements-dev.txt
+      - name: Verify the selected OpenCL device and run CPU/GPU parity
+        run: python -m pytest -q -m opencl tests/test_opencl_rule_parity.py --tb=short

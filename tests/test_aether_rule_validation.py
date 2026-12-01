@@ -140,5 +140,5 @@ def test_rule_line_over_buffer_limit_is_reported_not_truncated() -> None:
     assert "packed rule limit" in result["reason"]
 
 
-def test_lowercase_base36_positions_match_kernel_decoder() -> None:
-    assert _result("Ta")["status"] == "valid"
+def test_lowercase_base36_positions_are_rejected_by_kernel_decoder() -> None:
+    assert _result("Ta")["status"] == "invalid"

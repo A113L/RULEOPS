@@ -496,7 +496,7 @@ def test_run_storage_has_library_filename_search_duplicate_selection_and_downloa
     assert "completed work folders" in html
     assert "/api/run-storage/file-download?" in script
     assert "/api/run-storage/download-outputs.zip" in script
-    assert "ownedOutputs.length > 3" in script
+    assert "ownedOutputs.length > 1" in script
     assert "download-output-bundle" in script
 
 

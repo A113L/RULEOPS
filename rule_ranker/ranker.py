@@ -47,6 +47,13 @@ import math
 import warnings
 import os
 from time import time
+
+from hashcat_rule_validation import (
+    HASHCAT_MAX_RULE_OPERATIONS,
+    RULEST_GPU_OPERATORS,
+    should_exclude_rule as _shared_should_exclude_rule,
+    validate_rule_for_gpu as _shared_validate_rule_for_gpu,
+)
 import mmap
 import signal
 import sys
@@ -103,103 +110,46 @@ total_unique_found = None
 total_cracked_found = None
 
 # ====================================================================
-# --- RULE VALIDATOR (identical to rulest_v2.py) ---
+# --- SHARED HASHCAT RULE VALIDATION ---
 # ====================================================================
-MAX_GPU_RULES = 255
+MAX_GPU_RULES = HASHCAT_MAX_RULE_OPERATIONS
+
 
 def should_exclude_rule(rule):
-    """Return True if the rule uses an operator that is permanently excluded."""
-    if not rule:
-        return False
-    # Single-character reject/memory ops
-    # BUG FIX: added '!' to single-char exclusion list; it is a reject op even alone
-    if len(rule) == 1 and rule in ('_', 'M', '4', '6', 'Q', '!'):
-        return True
-    # Two-character reject ops (some have a digit, but we check only first char)
-    if len(rule) == 2 and rule[0] in ('!', '/', '(', ')', '<', '>', '_'):
-        return True
-    # Three-character reject ops (e.g. '=0', '%0', 'Q0')
-    if len(rule) == 3 and rule[0] in ('?', '='):
-        return True
-    return False
+    """Return True when a rule is invalid or unsupported by Rule Ranker."""
+    return _shared_should_exclude_rule(rule, supported_operators=RULEST_GPU_OPERATORS)
+
 
 class HashcatRuleValidator:
-    MAX_GPU_RULES = MAX_GPU_RULES
+    MAX_GPU_RULES = HASHCAT_MAX_RULE_OPERATIONS
+
     @staticmethod
-    def is_digit(c): return '0' <= c <= '9'
+    def is_digit(c):
+        return isinstance(c, str) and len(c) == 1 and '0' <= c <= '9'
+
     @staticmethod
     def is_pos(c):
-        # BUG FIX #7: Hashcat position arguments are not decimal-only. Per the
-        # hashcat rule reference, positions >9 are encoded as 'A'-'Z' (A=10 ... Z=35).
-        # This applies to T,D,L,R,+,-,.,,,',y,Y,z,Z and the N/M parts of i,o,x,O,*,3,v,B.
-        # The old digit-only check rejected every valid rule targeting position >=10
-        # (e.g. 'TA', ''C', 'x0A'), which was the main source of false GPU-incompatible
-        # rejections.
-        return ('0' <= c <= '9') or ('A' <= c <= 'Z')
+        return isinstance(c, str) and len(c) == 1 and (
+            '0' <= c <= '9' or 'A' <= c <= 'Z'
+        )
+
     @staticmethod
     def validate_rule_for_gpu(rule_str):
-        if should_exclude_rule(rule_str): return False
-        pos = cnt = 0
-        n = len(rule_str)
-        isd = HashcatRuleValidator.is_digit
-        isp = HashcatRuleValidator.is_pos
-        while pos < n:
-            c = rule_str[pos]
-            if c == ' ': pos+=1; continue
-            if c == 'p':
-                # BUG FIX #8: hashcat's rule table marks 'pN' (Duplicate N) with the
-                # same '*' annotation as T/D/z/Z/etc, meaning N is a MANDATORY,
-                # position-encoded argument (0-9A-Z), not an optional decimal digit.
-                # The old code let bare 'p' pass and only consumed a following digit,
-                # so arguments like 'pV' (duplicate 31 times) left 'V' unconsumed and
-                # broke parsing of the rest of the rule.
-                pos+=1
-                if pos>=n or not isp(rule_str[pos]): return False
-                pos+=1; cnt+=1; continue
-            if c in ('z','Z'):
-                # BUG FIX #7: zN/ZN take a mandatory position-encoded argument
-                # (0-9A-Z), not an optional decimal digit. Previously an argument
-                # like 'zA' left the 'A' unconsumed, causing the whole rule to be
-                # rejected on the next loop iteration.
-                pos+=1
-                if pos>=n or not isp(rule_str[pos]): return False
-                pos+=1; cnt+=1; continue
-            if c in (':','l','u','c','C','t','r','d','f','a','q','k','K','E','h','H','S','{','}','[',']'):
-                pos+=1; cnt+=1; continue
-            if c in ('T','D','L','R','+','-','.',',',"'",'y','Y'):
-                pos+=1
-                if pos>=n or not isp(rule_str[pos]): return False
-                pos+=1; cnt+=1; continue
-            if c in ('i','o','3','v','B'):
-                pos+=1
-                if pos>=n or not isp(rule_str[pos]): return False
-                pos+=1
-                if pos>=n: return False
-                pos+=1; cnt+=1; continue
-            if c in ('x','*','O'):
-                pos+=1
-                if pos>=n or not isp(rule_str[pos]): return False
-                pos+=1
-                if pos>=n or not isp(rule_str[pos]): return False
-                pos+=1; cnt+=1; continue
-            if c == 's':
-                pos+=1
-                if pos+1>=n: return False
-                pos+=2; cnt+=1; continue
-            if c in ('@','e','$','^'):
-                pos+=1
-                if pos>=n: return False
-                pos+=1; cnt+=1; continue
-            return False
-        return cnt <= MAX_GPU_RULES
+        return _shared_validate_rule_for_gpu(
+            rule_str,
+            supported_operators=RULEST_GPU_OPERATORS,
+            allow_empty=True,
+        )
 
     @staticmethod
     def validate_rules_for_gpu(rules):
         valid = []
-        for r in rules:
-            r = r.strip('\n\r')
-            if r and HashcatRuleValidator.validate_rule_for_gpu(r):
-                valid.append(r)
+        for rule in rules:
+            if not isinstance(rule, str):
+                continue
+            normalized = rule.strip('\n\r')
+            if normalized and HashcatRuleValidator.validate_rule_for_gpu(normalized):
+                valid.append(normalized)
         return valid
 
 # ----------------------------------------------------------------------

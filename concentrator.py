@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import List, Tuple, Dict, Callable, Any, Set, Optional
 
 from hashcat_rule_ops import apply_hashcat8_operator
+from hashcat_rule_validation import is_valid_hashcat_rule_syntax
 from hashcat_rule_format import (
     PRINTABLE_ASCII, OPERATOR_ARGS, ALL_OPERATORS, ALL_RULE_CHARS,
     TOKEN_REGEX, OPERATOR_REGEX, OPERATORS_REQUIRING_ARGS, expand_hashcat_rule,
@@ -487,130 +488,17 @@ def set_global_flags(temp_dir_path: Optional[str], in_memory_mode: bool) -> None
 # ==============================================================================
 
 def should_exclude_rule(rule: str) -> bool:
-    """Return True if *rule* is a trivially-excluded single operator.
-
-    This is a fast pre-check called before the full token-by-token loop in
-    is_valid_hashcat_rule().  It only catches degenerate 1- or 2-character
-    rules whose single operator is in NEVER_PRODUCE_OPS or is completely
-    unknown to hashcat's parser.  All multi-operator rules are handled by
-    the main loop.
-
-    The parser below handles all supported two- and three-character command
-    forms, including Hashcat 8.0 `vNX` and `BNX`.  This pre-check deliberately
-    does not reject by line length or by the third character: doing so would
-    incorrectly discard valid `vNX` rules or rules whose operands contain
-    punctuation such as '?'.
-    """
-    if not rule:
-        return False
-    # A bare single-character excluded operator (M, 4, 6, Q already in
-    # NEVER_PRODUCE_OPS; _ is a reject op that concentrator never generates)
-    if len(rule) == 1 and rule in ('_', 'M', '4', '6', 'Q'):
-        return True
-    return False
+    """Return True when a rule is malformed or is not legal in a Hashcat -r file."""
+    return not is_valid_hashcat_rule_syntax(rule)
 
 
 def is_valid_hashcat_rule(rule: str) -> bool:
-    """Return True if *rule* is syntactically valid for hashcat (CPU mode).
+    """Validate Hashcat rule-file syntax using the shared Hashcat 8 parser.
 
-    Covers all operators listed in OPERATOR_ARGS.  Spaces inside the rule are
-    treated as token separators and skipped (matching hashcat's own parser and
-    rulest's validate_rule_for_gpu).
-
-    v3.5 fix: added missing operators that caused mode-5 to incorrectly remove
-    valid rules:
-      _N  — reject unless password length == N  (one base-36 digit arg)
-      {   — rotate left                         (zero args)
-      }   — rotate right                        (zero args)
-      '   — truncate at position N              (one base-36 digit arg)
-    The _ operator is NOT in NEVER_PRODUCE_OPS, so it must be accepted here.
+    This is syntax validation, not a promise that every operator is implemented
+    by every consumer. GPU and CPU backend profiles apply their own support sets.
     """
-    # Quick rejection for permanently excluded operators
-    if should_exclude_rule(rule):
-        return False
-    # An empty rule (or all-whitespace) is not a valid rule
-    if not rule.strip():
-        return False
-    pos = 0
-    cnt = 0
-    n = len(rule)
-
-    def is_digit(c: str) -> bool:
-        # hashcat uses base-36 positions: 0-9 and A-Z (for positions 10-35)
-        return ('0' <= c <= '9') or ('A' <= c <= 'Z')
-
-    while pos < n:
-        c = rule[pos]
-        if c == ' ':
-            pos += 1
-            continue
-        # p, z, Z: one optional digit
-        if c in ('p', 'z', 'Z'):
-            cnt += 1
-            pos += 1
-            if pos < n and is_digit(rule[pos]):
-                pos += 1
-            continue
-        # Zero-argument operators
-        if c in (':', 'l', 'u', 'c', 'C', 't', 'r', 'd', 'f', 'q', 'k', 'K',
-                 'E', 'h', 'H', 'S', '{', '}', '[', ']'):
-            pos += 1
-            cnt += 1
-            continue
-        # Operators with exactly one digit argument
-        # v3.5: added '_' (reject-unless-length) and "'" (truncate-at)
-        if c in ('T', 'D', 'L', 'R', '+', '-', '.', ',', "'", 'y', 'Y', '_'):
-            pos += 1
-            if pos >= n or not is_digit(rule[pos]):
-                return False
-            pos += 1
-            cnt += 1
-            continue
-        # Operators with one digit and then one character (i, o, 3)
-        if c in ('i', 'o', '3', 'v', 'B'):
-            pos += 1
-            if pos >= n or not is_digit(rule[pos]):
-                return False
-            pos += 1
-            if pos >= n:
-                return False
-            pos += 1
-            cnt += 1
-            continue
-        # Operators with two digit arguments (x, *, O)
-        if c in ('x', '*', 'O'):
-            pos += 1
-            if pos >= n or not is_digit(rule[pos]):
-                return False
-            pos += 1
-            if pos >= n or not is_digit(rule[pos]):
-                return False
-            pos += 1
-            cnt += 1
-            continue
-        # s operator: two literal characters
-        if c == 's':
-            pos += 1
-            if pos + 1 >= n:
-                return False
-            pos += 2
-            cnt += 1
-            continue
-        # Operators with one literal character (^, $, @, e, etc.)
-        if c in ('@', 'e', '$', '^'):
-            pos += 1
-            if pos >= n:
-                return False
-            pos += 1
-            cnt += 1
-            continue
-        # Any other character is invalid
-        return False
-
-    # GPU rules limit (rulest uses MAX_GPU_RULES = 255)
-    # Also require at least one valid operator (empty/all-space string already
-    # caught above, but guard here too)
-    return 1 <= cnt <= 255
+    return bool(rule and rule.strip()) and is_valid_hashcat_rule_syntax(rule)
 
 
 # ==============================================================================
@@ -670,33 +558,28 @@ def setup_opencl() -> bool:
 
 
 def gpu_validate_rules(rules_list: List[str], max_rule_length: int = 64) -> List[bool]:
-    if not STATE.opencl_context or not rules_list:
-        return [False] * len(rules_list)
-    if not NUMPY_AVAILABLE:
-        return [is_valid_hashcat_rule(r) for r in rules_list]
-    try:
-        n = len(rules_list)
-        stride = ((max_rule_length + 15) // 16) * 16
-        buf = np.zeros((n, stride), dtype=np.uint8)
-        for i, rule in enumerate(rules_list):
-            rb = rule.encode('ascii', 'ignore')
-            ln = min(len(rb), stride)
-            buf[i, :ln] = np.frombuffer(rb[:ln], dtype=np.uint8)
-        results = np.zeros(n, dtype=np.uint8)
-        mf = cl.mem_flags
-        rules_gpu   = cl.Buffer(STATE.opencl_context, mf.READ_ONLY  | mf.COPY_HOST_PTR, hostbuf=buf)
-        results_gpu = cl.Buffer(STATE.opencl_context, mf.WRITE_ONLY, results.nbytes)
-        STATE.opencl_program.validate_rules_batch(
-            STATE.opencl_queue, (n,), None,
-            rules_gpu, results_gpu,
-            np.uint32(stride), np.uint32(max_rule_length), np.uint32(n),
-        )
-        cl.enqueue_copy(STATE.opencl_queue, results, results_gpu)
-        STATE.opencl_queue.finish()
-        return [bool(r) for r in results]
-    except Exception as exc:
-        print_error(f"GPU validation failed: {exc}; falling back to CPU.")
-        return [is_valid_hashcat_rule(r) for r in rules_list]
+    """Validate rule-file syntax with the canonical parser, independent of hardware.
+
+    This API name is retained for compatibility with the Concentrator pipeline.
+    Rule validation is a small, deterministic parsing task rather than a GPU
+    transform, so dispatching a second OpenCL grammar here only created CPU/GPU
+    disagreements.  The shared parser also enforces Hashcat's 31-operation
+    limit and rejects CLI-only commands from ordinary ``-r`` files.
+
+    ``max_rule_length`` remains a separate buffer-safety limit; operation-count
+    and operand validity are enforced by the canonical Hashcat parser.
+    """
+    results: List[bool] = []
+    for rule in rules_list:
+        if not isinstance(rule, str):
+            results.append(False)
+            continue
+        try:
+            within_buffer = len(rule.encode("utf-8")) <= max_rule_length
+        except UnicodeEncodeError:
+            within_buffer = False
+        results.append(within_buffer and is_valid_hashcat_rule(rule))
+    return results
 
 
 # ==============================================================================
@@ -1746,27 +1629,36 @@ def _min_apply_single(rule: str, word: str) -> Optional[str]:
             p, ch = dg(rule[1]), _min_arg_ord(rule, 2)
             w = apply_hashcat8_operator(cmd, w, p, ch)
         elif cmd == 'e' and len(rule) >= 2:
-            # Title-case with custom separator: lowercase everything, then uppercase after sep.
+            # Mirror Hashcat mangle_title_sep(): separator bytes are skipped,
+            # the next byte is uppercased, other bytes are lowercased, then
+            # byte zero is uppercased once more.
             sep = _min_arg_ord(rule, 1)
             out = []
-            cap = True
+            upper_next = True
             for c in w:
-                if cap and 97 <= c <= 122:
+                if c == sep:
+                    out.append(c)
+                    upper_next = True
+                    continue
+                if upper_next and 97 <= c <= 122:
                     out.append(c & ~0x20)
-                elif not cap and 65 <= c <= 90:
+                elif not upper_next and 65 <= c <= 90:
                     out.append(c | 0x20)
                 else:
                     out.append(c)
-                cap = (c == sep)
+                upper_next = False
+            if out and 97 <= out[0] <= 122:
+                out[0] &= ~0x20
             w = out
         elif cmd == 'x' and len(rule) >= 3:
-            # xNM — extract M characters starting at position N  (M is a count, not end)
+            # Hashcat extracts exactly M bytes only when the full range exists.
             n, m = dg(rule[1]), dg(rule[2])
-            if n >= 0 and m >= 0:
+            if n >= 0 and m >= 0 and n + m <= len(w):
                 w = w[n:n + m]
         elif cmd == 'O' and len(rule) >= 3:
             p, m = dg(rule[1]), dg(rule[2])
-            if 0 <= p < len(w) and m > 0: w = w[:p] + w[p + m:]
+            if 0 <= p < len(w) and m > 0 and p + m <= len(w):
+                w = w[:p] + w[p + m:]
         elif cmd == '*' and len(rule) >= 3:
             a, b = dg(rule[1]), dg(rule[2])
             if 0 <= a < len(w) and 0 <= b < len(w) and a != b:
@@ -2472,23 +2364,19 @@ def save_rules(
 
 
 # ==============================================================================
-# HASHCAT RULE CLEANUP — using rulest's validator (replaces old HashcatRuleCleaner)
+# HASHCAT RULE CLEANUP — shared rule-file syntax validation
 # ==============================================================================
 
-# The old _OP_VALIDATION_SPEC and HashcatRuleCleaner class are removed.
-# Instead, we reuse the is_valid_hashcat_rule() function defined above,
-# which exactly mirrors rulest's HashcatRuleValidator.validate_rule_for_gpu.
+# The canonical parser validates Hashcat rule-file syntax.  Backend-specific
+# consumers must separately check whether they implement each operator.
 
 class HashcatRuleCleaner:
     """
-    Validates hashcat rules using the same logic as rulest_v2.py.
+    Validates Hashcat rule-file syntax with the canonical shared parser.
 
-    v3.4: replaced the previous ad‑hoc table with a direct call to
-    is_valid_hashcat_rule(), which implements the complete rulest validator.
-    This ensures that rules produced by rulest are never wrongly discarded.
-
-    The `mode` argument is ignored – the validator is identical for CPU and GPU
-    (rulest's validator already enforces GPU compatibility with MAX_GPU_RULES=255).
+    The `mode` argument is retained for compatibility. Syntax validation is
+    deliberately independent of the current CPU/GPU availability; backend
+    support is a separate capability check performed by each consumer.
     """
 
     MAX_RULES = 255
@@ -2500,15 +2388,14 @@ class HashcatRuleCleaner:
 
     @staticmethod
     def validate_rule(rule_line: str) -> bool:
-        """Return True if the rule is syntactically valid according to rulest."""
-        # Trim surrounding spaces; rulest's validator does not expect spaces inside.
+        """Return True if the rule is valid Hashcat rule-file syntax."""
+        # Trim surrounding whitespace; operands consumed by the parser remain intact.
         rule = rule_line.strip()
         if not rule:
             return False
         # Quick rejection: contains any NEVER_PRODUCE_OPS operator
         if _has_banned_op(rule):
             return False
-        # Use the rulest validator
         return is_valid_hashcat_rule(rule)
 
     def clean_rules(
@@ -2528,7 +2415,7 @@ class HashcatRuleCleaner:
         print(
             f"Input: {colorize(f'{len(rules_data):,}', Colors.CYAN)} rules  "
             f"│  Mode: {colorize(mode_label, Colors.MAGENTA)}  "
-            f"│  Banned-op filter + syntax check"
+            f"│  Banned-op filter + shared Hashcat syntax check"
         )
         valid:        List[Tuple[str, int]] = []
         n_banned:     int = 0

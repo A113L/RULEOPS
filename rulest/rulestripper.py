@@ -91,7 +91,7 @@ from tqdm import tqdm
 from .token_strip import PackedWordBuffer
 from .tokenstrip_hashset import FlatHashSet64
 from .shared_target_postings import SharedTargetLookup, SharedTargetPostings
-from .common import safe_worker_count
+from .common import safe_worker_count, HashcatRuleValidator, should_exclude_rule
 from hashcat_rule_ops import apply_hashcat8_operator
 import time
 import datetime
@@ -105,7 +105,7 @@ ASCII_RANGE   = 3
 
 MAX_WORD_LEN       = 256
 MAX_HASHCAT_CHAIN  = 31
-MAX_GPU_RULES      = 255
+MAX_GPU_RULES      = 31
 
 # ====================================================================
 # COLORS
@@ -203,82 +203,6 @@ TOKEN_STRIP_ALPHA_BOUNDARY: Set[str] = (
 # ====================================================================
 # RULE EXCLUSION FILTER
 # ====================================================================
-def should_exclude_rule(rule: str) -> bool:
-    if not rule:
-        return False
-    if len(rule) == 1 and rule in ('_', 'M', '4', '6', 'Q'):
-        return True
-    if len(rule) == 2 and rule[0] in ('!', '/', '(', ')', '<', '>', '_'):
-        return True
-    if len(rule) == 3 and rule[0] in ('?', '='):
-        return True
-    return False
-
-# ====================================================================
-# HASHCAT RULE VALIDATOR
-# ====================================================================
-class HashcatRuleValidator:
-    MAX_GPU_RULES = MAX_GPU_RULES
-
-    @staticmethod
-    def is_digit(c: str) -> bool:
-        return '0' <= c <= '9'
-
-    @staticmethod
-    def is_pos_char(c: str) -> bool:
-        return ('0' <= c <= '9') or ('A' <= c <= 'Z')
-
-    @staticmethod
-    def validate_rule_for_gpu(rule_str: str) -> bool:
-        if should_exclude_rule(rule_str):
-            return False
-        pos = 0; cnt = 0; n = len(rule_str)
-        isd = HashcatRuleValidator.is_digit
-        isp = HashcatRuleValidator.is_pos_char
-        while pos < n:
-            c = rule_str[pos]
-            if c == ' ':
-                pos += 1; continue
-            if c in ('p', 'z', 'Z'):
-                cnt += 1; pos += 1
-                if pos < n and isd(rule_str[pos]): pos += 1
-                continue
-            if c in (':', 'l', 'u', 'c', 'C', 't', 'r', 'd', 'f',
-                     'a', 'q', 'k', 'K', 'E', 'h', 'H', 'S', '{', '}', '[', ']'):
-                pos += 1; cnt += 1; continue
-            if c in ('T', 'D', 'L', 'R', '+', '-', '.', ',', "'", 'y', 'Y'):
-                pos += 1
-                if pos >= n or not isd(rule_str[pos]): return False
-                pos += 1; cnt += 1; continue
-            if c in ('i', 'o', '3', 'v', 'B'):
-                pos += 1
-                if pos >= n or not isp(rule_str[pos]): return False
-                pos += 1
-                if pos >= n: return False
-                pos += 1; cnt += 1; continue
-            if c in ('x', '*', 'O'):
-                pos += 1
-                if pos >= n or not isd(rule_str[pos]): return False
-                pos += 1
-                if pos >= n or not isd(rule_str[pos]): return False
-                pos += 1; cnt += 1; continue
-            if c == 's':
-                pos += 1
-                if pos + 1 >= n: return False
-                pos += 2; cnt += 1; continue
-            if c in ('@', 'e', '$', '^'):
-                pos += 1
-                if pos >= n: return False
-                pos += 1; cnt += 1; continue
-            # Character class rules (hashcat 7.0+)
-            if c == '~':
-                pos += 1
-                if pos >= n: return False
-                if pos + 2 >= n: return False
-                pos += 3; cnt += 1; continue
-            return False
-        return cnt <= HashcatRuleValidator.MAX_GPU_RULES
-
 # ====================================================================
 # PYTHON-SIDE RULE APPLICATOR
 # ====================================================================
@@ -330,8 +254,10 @@ def _py_apply_single_rule(rule: str, word: str) -> Optional[str]:
         elif cmd == 'E':
             out = []; cap = True
             for c in w:
-                out.append(c & ~0x20 if cap and 97<=c<=122 else c)
-                cap = c in (32, 45, 95)
+                if cap and 97 <= c <= 122: out.append(c & ~0x20)
+                elif not cap and 65 <= c <= 90: out.append(c | 0x20)
+                else: out.append(c)
+                cap = c == 32
             w = out
         elif cmd == '^' and len(rule)==2: w = [ord(rule[1])] + w
         elif cmd == '$' and len(rule)==2: w = w + [ord(rule[1])]
@@ -364,7 +290,7 @@ def _py_apply_single_rule(rule: str, word: str) -> Optional[str]:
             if 0 <= p < len(w): w[p] = (w[p] + delta) & 0xFF
         elif cmd == "'" and len(rule)==2:
             p = dg(rule[1])
-            if 0 <= p < len(w): w = w[:p+1]
+            if 0 <= p < len(w): w = w[:p]
         elif cmd == 'z' and len(rule)==2:
             n = dg(rule[1])
             if n > 0 and w: w = [w[0]] * n + w
@@ -390,18 +316,24 @@ def _py_apply_single_rule(rule: str, word: str) -> Optional[str]:
             p, ch = dg(rule[1]), ord(rule[2])
             w = apply_hashcat8_operator(cmd, w, p, ch)
         elif cmd == 'e' and len(rule)>=2:
-            sep = ord(rule[1]); out = []; cap = True
+            sep = ord(rule[1]); out = []; upper_next = True
             for c in w:
-                out.append(c & ~0x20 if cap and 97<=c<=122 else c)
-                cap = (c == sep)
+                if c == sep:
+                    out.append(c); upper_next = True; continue
+                if upper_next and 97 <= c <= 122: out.append(c & ~0x20)
+                elif not upper_next and 65 <= c <= 90: out.append(c | 0x20)
+                else: out.append(c)
+                upper_next = False
+            if out and 97 <= out[0] <= 122: out[0] &= ~0x20
             w = out
         elif cmd == 'x' and len(rule)==3:
-            a, b = dg(rule[1]), dg(rule[2])
-            if a > b: a, b = b, a
-            w = w[a:b+1]
+            a, length = dg(rule[1]), dg(rule[2])
+            if a >= 0 and length >= 0 and a + length <= len(w):
+                w = w[a:a + length]
         elif cmd == 'O' and len(rule)==3:
             p, m = dg(rule[1]), dg(rule[2])
-            if 0 <= p < len(w) and m > 0: w = w[:p] + w[p+m:]
+            if 0 <= p < len(w) and m > 0 and p + m <= len(w):
+                w = w[:p] + w[p+m:]
         elif cmd == '*' and len(rule)==3:
             a, b = dg(rule[1]), dg(rule[2])
             if 0<=a<len(w) and 0<=b<len(w) and a!=b: w[a], w[b] = w[b], w[a]
@@ -409,17 +341,17 @@ def _py_apply_single_rule(rule: str, word: str) -> Optional[str]:
             n, sep = dg(rule[1]), ord(rule[2]); cnt = 0
             for i, c in enumerate(w):
                 if c == sep:
-                    cnt += 1
                     if cnt == n and i+1 < len(w):
                         ci = w[i+1]
                         w[i+1] = ci|0x20 if 65<=ci<=90 else (ci&~0x20 if 97<=ci<=122 else ci)
                         break
+                    cnt += 1
         else:
             return None
     except Exception:
         return None
     try:
-        return bytes(w).decode('utf-8')
+        return bytes(w).decode('utf-8', errors='surrogateescape')
     except Exception:
         return None
 
@@ -443,7 +375,7 @@ def _hashcat_title_case(s: str) -> str:
         if cap_next and 'a' <= c <= 'z':
             result[i] = c.upper()
             cap_next   = False
-        if c in (' ', '-', '_'):
+        if c == ' ':
             cap_next = True
     return ''.join(result)
 

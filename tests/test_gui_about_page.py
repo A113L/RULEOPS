@@ -13,7 +13,7 @@ def test_about_page_preserves_tool_descriptions_donations_and_support():
     assert '<b>About</b>' in html
     assert 'id="about"' in html and 'id="about-grid"' in html
     assert 'Local-first' in html
-    assert 'One toolchain, six integrated tools' in html
+    assert 'One toolchain, seven integrated tools' in html
     for tool_name in ('RULEST', 'Rule Ranker', 'Concentrator', 'Rulestripper', 'Rule Minimizer', 'Email Rule Extractor'):
         assert tool_name in html
     assert 'Donations are entirely optional' in html
@@ -52,7 +52,7 @@ def test_about_page_uses_shared_card_spacing_and_stacked_tool_headings():
     assert ".donation-row{\n  display:grid;" in css
     assert ".contact-row{\n  display:grid;" in css
     assert "@media(max-width:650px)" in css
-    assert "build=2.6.4" in html
+    assert "build=2.6.5-aether-integration" in html
 
 
 def test_celf_comparison_fills_primary_about_column_below_tool_cards():
@@ -83,9 +83,9 @@ def test_about_sidebar_uses_remaining_space_for_ruleops_brand_emblem():
     assert secondary_column < brand_panel < donations_panel < user_panel
     assert 'id="about-brand-logo-title"' in html
     assert 'HASHCAT RULE TOOLCHAIN' in html
-    assert '.about-grid{align-items:stretch}' in css
+    assert '.about-grid{align-items:start}' in css
     assert '.about-brand-emblem-panel{' in css
-    assert 'flex:1 1 280px' in css
+    assert 'flex:0 0 auto' in css
 
 
 def test_all_about_tool_cards_have_styled_navigation_links():

@@ -541,7 +541,7 @@ def test_filename_search_includes_nested_work_folder_files_and_work_file_downloa
         _stop_server(server, thread)
 
 
-def test_run_outputs_zip_download_contains_all_outputs_only_when_more_than_three(tmp_path, monkeypatch):
+def test_run_outputs_zip_download_contains_all_outputs_when_more_than_one(tmp_path, monkeypatch):
     import io
     import zipfile
 
@@ -572,8 +572,17 @@ def test_run_outputs_zip_download_contains_all_outputs_only_when_more_than_three
             assert set(archive.namelist()) == set(expected)
             assert {name: archive.read(name) for name in archive.namelist()} == expected
 
-        # Three files do not expose the bulk archive action at the API level.
+        # A small multi-file run is still eligible for a bundle; a single
+        # file is served directly and does not expose a redundant ZIP action.
         app.STATE["outputs"] = outputs[:3]
+        three_file_request = urllib.request.Request(
+            base + "/api/run-storage/download-outputs.zip", headers=headers, method="GET",
+        )
+        with urllib.request.urlopen(three_file_request, timeout=5) as response:
+            with zipfile.ZipFile(io.BytesIO(response.read())) as archive:
+                assert set(archive.namelist()) == set(expected).intersection({"result-1.rule", "result-2.rule", "result-3.rule"})
+
+        app.STATE["outputs"] = outputs[:1]
         too_few = urllib.request.Request(
             base + "/api/run-storage/download-outputs.zip", headers=headers, method="GET",
         )

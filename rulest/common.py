@@ -19,6 +19,13 @@ from collections import defaultdict
 
 from . import state
 from hashcat_rule_ops import apply_hashcat8_operator
+from hashcat_rule_validation import (
+    HASHCAT_MAX_RULE_OPERATIONS,
+    RULEST_GPU_OPERATORS,
+    parse_hashcat_rule,
+    should_exclude_rule as _shared_should_exclude_rule,
+    validate_rule_for_gpu as _shared_validate_rule_for_gpu,
+)
 
 # One shared tqdm format for word/rule search, GA, and minimization.
 STANDARD_PROGRESS_BAR_FORMAT = "{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}] {postfix}"
@@ -412,7 +419,7 @@ FNV1A_PRIME = 16777619
 FNV1A_OFFSET_BASIS = 2166136261
 FNV1A_SEED1 = 0xDEADBEEF
 FNV1A_SEED2 = 0xCAFEBABE
-MAX_GPU_RULES = 255
+MAX_GPU_RULES = HASHCAT_MAX_RULE_OPERATIONS
 # Hashcat position encoding: '0'-'9' -> 0-9, 'A'-'Z' -> 10-35 (base36). Used by all
 # single-position rule functions (T,D,L,R,+,-,.,,,',z,Z,y,Y,p...) so words longer
 # than 9 chars can still be targeted at any position.
@@ -453,65 +460,37 @@ BUILTIN_PROBES = [
 BUILTIN_PROBES = list(dict.fromkeys(BUILTIN_PROBES))
 
 def should_exclude_rule(rule):
-    if state.ALLOW_REJECT_RULES: return False
-    if not rule: return False
-    if len(rule)==1 and rule in ('_','M','4','6','Q'): return True
-    if len(rule)==2 and rule[0] in ('!','/','(',')','<','>','_'): return True
-    if len(rule)==3 and rule[0] in ('?','='): return True
-    return False
+    """Return True when a rule is invalid or outside RULEST's transform subset."""
+    if state.ALLOW_REJECT_RULES:
+        # Preserve the legacy query-level switch for callers that inspect the
+        # filter independently.  The actual GPU validator still enforces the
+        # kernel's supported operator set below.
+        parsed = parse_hashcat_rule(rule)
+        if parsed.valid and parsed.cli_only:
+            return False
+    return _shared_should_exclude_rule(rule, supported_operators=RULEST_GPU_OPERATORS)
+
 
 def _is_digit_char(c): return '0' <= c <= '9'
 def _is_pos_char(c): return ('0' <= c <= '9') or ('A' <= c <= 'Z')
 
 @functools.lru_cache(maxsize=200000)
 def _validate_rule_for_gpu_impl(rule_str):
-    if should_exclude_rule(rule_str): return False
-    pos = cnt = 0
-    n = len(rule_str)
-    isd = _is_digit_char
-    isp = _is_pos_char
-    while pos < n:
-        c = rule_str[pos]
-        if c == ' ': pos+=1; continue
-        if c in ('p','z','Z'):
-            cnt+=1; pos+=1
-            if pos<n and isp(rule_str[pos]): pos+=1
-            continue
-        if c in (':','l','u','c','C','t','r','d','f','q','k','K','E','h','H','S','{','}','[',']'):
-            pos+=1; cnt+=1; continue
-        if c in ('T','D','L','R','+','-','.',',',"'",'y','Y'):
-            pos+=1
-            if pos>=n or not isp(rule_str[pos]): return False
-            pos+=1; cnt+=1; continue
-        if c in ('i','o','3','v','B'):
-            pos+=1
-            if pos>=n or not isp(rule_str[pos]): return False
-            pos+=1
-            if pos>=n: return False
-            pos+=1; cnt+=1; continue
-        if c in ('x','*','O'):
-            pos+=1
-            if pos>=n or not isd(rule_str[pos]): return False
-            pos+=1
-            if pos>=n or not isd(rule_str[pos]): return False
-            pos+=1; cnt+=1; continue
-        if c == 's':
-            pos+=1
-            if pos+1>=n: return False
-            pos+=2; cnt+=1; continue
-        if c in ('@','e','$','^'):
-            pos+=1
-            if pos>=n: return False
-            pos+=1; cnt+=1; continue
-        return False
-    return cnt <= MAX_GPU_RULES
+    return _shared_validate_rule_for_gpu(
+        rule_str,
+        supported_operators=RULEST_GPU_OPERATORS,
+        allow_empty=True,
+    )
 
 class HashcatRuleValidator:
     MAX_GPU_RULES = MAX_GPU_RULES
+
     @staticmethod
     def is_digit(c): return '0' <= c <= '9'
+
     @staticmethod
     def is_pos_char(c): return ('0' <= c <= '9') or ('A' <= c <= 'Z')
+
     @staticmethod
     def validate_rule_for_gpu(rule_str):
         return _validate_rule_for_gpu_impl(rule_str)
@@ -519,10 +498,12 @@ class HashcatRuleValidator:
     @staticmethod
     def validate_rules_for_gpu(rules):
         valid = []
-        for r in rules:
-            r = r.strip('\n\r')
-            if r and _validate_rule_for_gpu_impl(r):
-                valid.append(r)
+        for rule in rules:
+            if not isinstance(rule, str):
+                continue
+            normalized = rule.strip('\n\r')
+            if normalized and _validate_rule_for_gpu_impl(normalized):
+                valid.append(normalized)
         return valid
 
 def fnv1a_32(data, seed=FNV1A_SEED1):
@@ -612,13 +593,16 @@ def _py_apply_single_rule(rule, word):
             if 0<=p<len(w): w[p] = (w[p]>>1)&0xFF
         elif cmd == '+' and len(rule)>=2:
             p = _dg(rule[1])
-            if 0<=p<len(w) and w[p] < 255: w[p] = w[p]+1
+            if 0<=p<len(w): w[p] = (w[p]+1)&0xFF
         elif cmd == '-' and len(rule)>=2:
             p = _dg(rule[1])
-            if 0<=p<len(w) and w[p] > 0: w[p] = w[p]-1
-        elif cmd in ('.',',') and len(rule)>=2:
-            p = _dg(rule[1]); delta = 1 if cmd=='.' else -1
-            if 0<=p<len(w): w[p] = (w[p]+delta)&0xFF
+            if 0<=p<len(w): w[p] = (w[p]-1)&0xFF
+        elif cmd == '.' and len(rule)>=2:
+            p = _dg(rule[1])
+            if 0 <= p < len(w) - 1: w[p] = w[p + 1]
+        elif cmd == ',' and len(rule)>=2:
+            p = _dg(rule[1])
+            if 0 < p < len(w): w[p] = w[p - 1]
         elif cmd == "'" and len(rule)>=2:
             p = _dg(rule[1])
             if 0<=p: w = w[:p]
@@ -647,22 +631,33 @@ def _py_apply_single_rule(rule, word):
             p,ch = _dg(rule[1]), ord(rule[2])
             w = apply_hashcat8_operator(cmd, w, p, ch)
         elif cmd == 'e' and len(rule)>=2:
-            sep = ord(rule[1]); out = []; cap = True
+            # Hashcat's title-separator operator skips separator bytes, uppercases
+            # the first byte and the byte after each separator, and lowercases
+            # all other bytes. The final first-byte uppercase is intentional even
+            # when the first byte itself equals the separator.
+            sep = ord(rule[1]); out = []; upper_next = True
             for c in w:
-                if cap and 97<=c<=122:
+                if c == sep:
+                    out.append(c)
+                    upper_next = True
+                    continue
+                if upper_next and 97 <= c <= 122:
                     out.append(c & ~0x20)
-                elif not cap and 65<=c<=90:
+                elif not upper_next and 65 <= c <= 90:
                     out.append(c | 0x20)
                 else:
                     out.append(c)
-                cap = (c == sep)
+                upper_next = False
+            if out and 97 <= out[0] <= 122:
+                out[0] &= ~0x20
             w = out
         elif cmd == 'x' and len(rule)>=3:
             n, m = _dg(rule[1]), _dg(rule[2])
-            if n>=0 and m>=0 and n<len(w): w = w[n:n+m]
+            if n >= 0 and m >= 0 and n + m <= len(w): w = w[n:n + m]
         elif cmd == 'O' and len(rule)>=3:
             p,m = _dg(rule[1]), _dg(rule[2])
-            if 0<=p<len(w) and m>0: w = w[:p] + w[p+m:]
+            if 0 <= p < len(w) and m > 0 and p + m <= len(w):
+                w = w[:p] + w[p + m:]
         elif cmd == '*' and len(rule)>=3:
             a,b = _dg(rule[1]), _dg(rule[2])
             if 0<=a<len(w) and 0<=b<len(w) and a!=b: w[a],w[b]=w[b],w[a]

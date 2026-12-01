@@ -471,7 +471,7 @@ def test_rng_seed_is_available_in_web_ui_and_explained_in_readme():
     assert "rng_seed: ''" in js
     assert "RNG seed must be an integer" in js
     assert "Repeatable runs (RNG seed)" in readme
-    assert "GPU/OpenCL" in readme or "GPU/OpenCL" in readme.replace(" ", "")
+    assert "GPU/OpenCL" in readme
 
 
 def test_build_command_accepts_zero_rng_seed(tmp_path, monkeypatch):

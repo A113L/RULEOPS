@@ -239,15 +239,14 @@ int apply(const unsigned char *rs, int rl,
             if (pos < *ol) {{ out[pos] >>= 1; changed = 1; }}
         }} else if (cmd == '+' && pv >= 0) {{
             int pos = pv;
-            if (pos < *ol && out[pos] < 255) {{ out[pos]++; changed = 1; }}
+            if (pos < *ol) {{ out[pos] = (uchar)(out[pos] + 1); changed = 1; }}
         }} else if (cmd == '-' && pv >= 0) {{
             int pos = pv;
-            if (pos < *ol && out[pos] > 0) {{ out[pos]--; changed = 1; }}
+            if (pos < *ol) {{ out[pos] = (uchar)(out[pos] - 1); changed = 1; }}
         }} else if ((cmd == '.' || cmd == ',') && pv >= 0) {{
             int pos = pv;
-            if (pos < *ol) {{
-                out[pos] += (cmd == '.') ? 1 : -1; changed = 1;
-            }}
+            if (cmd == '.' && pos < *ol - 1) {{ out[pos] = out[pos + 1]; changed = 1; }}
+            else if (cmd == ',' && pos > 0 && pos < *ol) {{ out[pos] = out[pos - 1]; changed = 1; }}
         }} else if (cmd == '\'' && pv >= 0) {{
             int pos = pv;
             if (pos < *ol) {{ *ol = pos; changed = 1; }}
@@ -313,15 +312,15 @@ int apply(const unsigned char *rs, int rl,
         unsigned char p1 = rs[1], p2 = rs[2];
         if (cmd == 's') {{
             for (int i = 0; i < *ol; i++) if (out[i] == p1) {{ out[i] = p2; changed = 1; }}
-        }} else if (cmd == 'i' && p1>='0' && p1<='9') {{
-            int pos = p1-'0';
-            if (pos <= *ol && *ol+1 <= MAX_OUTPUT_LEN) {{
+        }} else if (cmd == 'i') {{
+            int pos = dpos(p1);
+            if (pos >= 0 && pos <= *ol && *ol+1 <= MAX_OUTPUT_LEN) {{
                 for (int i = *ol; i > pos; i--) out[i] = out[i-1];
                 out[pos] = p2; (*ol)++; changed = 1;
             }}
-        }} else if (cmd == 'o' && p1>='0' && p1<='9') {{
-            int pos = p1-'0';
-            if (pos < *ol) {{ out[pos] = p2; changed = 1; }}
+        }} else if (cmd == 'o') {{
+            int pos = dpos(p1);
+            if (pos >= 0 && pos < *ol) {{ out[pos] = p2; changed = 1; }}
         }} else if (cmd == 'v') {{
             int n = dpos(p1);
             if (n > 0 && n < *ol + 1) {{
@@ -340,35 +339,38 @@ int apply(const unsigned char *rs, int rl,
             int pos = dpos(p1);
             if (pos >= 0 && pos < *ol) {{ out[pos] = (uchar)(out[pos] + p2); changed = 1; }}
         }} else if (cmd == 'e') {{
-            int cap = 1;
+            int upper_next = 1;
             for (int i = 0; i < *ol; i++) {{
-                if (cap && out[i] >= 'a' && out[i] <= 'z') out[i] -= 32;
-                else if (!cap && out[i] >= 'A' && out[i] <= 'Z') out[i] += 32;
-                cap = (out[i] == p1);
-            }} changed = 1;
-        }} else if (cmd == 'x' && p1>='0' && p1<='9' && p2>='0' && p2<='9') {{
-            int a = p1-'0', b = p2-'0';
-            if (a >= 0 && b >= 0 && a < *ol) {{
+                uchar current = out[i];
+                if (current == p1) {{ upper_next = 1; continue; }}
+                if (upper_next && current >= 'a' && current <= 'z') out[i] = current - 32;
+                else if (!upper_next && current >= 'A' && current <= 'Z') out[i] = current + 32;
+                upper_next = 0;
+            }}
+            if (*ol > 0 && out[0] >= 'a' && out[0] <= 'z') out[0] -= 32;
+            changed = 1;
+        }} else if (cmd == 'x') {{
+            int a = dpos(p1), b = dpos(p2);
+            if (a >= 0 && b >= 0 && a < *ol && a + b <= *ol) {{
                 int nl = 0;
                 int end = a + b;
-                for (int i = a; i < end && i < *ol; i++) out[nl++] = out[i];
+                for (int i = a; i < end; i++) out[nl++] = out[i];
                 *ol = nl; changed = 1;
             }}
-        }} else if (cmd == 'O' && p1>='0' && p1<='9' && p2>='0' && p2<='9') {{
-            int n = p1-'0', m = p2-'0';
-            if (n < *ol && m > 0) {{
-                int e = n+m; if (e > *ol) e = *ol;
-                int sh = e - n;
-                for (int i = e; i < *ol; i++) out[i-sh] = out[i];
-                *ol -= sh; changed = 1;
+        }} else if (cmd == 'O') {{
+            int n = dpos(p1), m = dpos(p2);
+            if (n >= 0 && n < *ol && m > 0 && n + m <= *ol) {{
+                for (int i = n + m; i < *ol; i++) out[i-m] = out[i];
+                *ol -= m; changed = 1;
             }}
-        }} else if (cmd == '*' && p1>='0' && p1<='9' && p2>='0' && p2<='9') {{
-            int a = p1-'0', b = p2-'0';
-            if (a < *ol && b < *ol && a != b) {{
+        }} else if (cmd == '*') {{
+            int a = dpos(p1), b = dpos(p2);
+            if (a >= 0 && b >= 0 && a < *ol && b < *ol && a != b) {{
                 unsigned char t = out[a]; out[a] = out[b]; out[b] = t; changed = 1;
             }}
-        }} else if (cmd == '3' && p1>='0' && p1<='9') {{
-            int n = p1-'0', cnt = 0, found = -1;
+        }} else if (cmd == '3') {{
+            int n = dpos(p1), cnt = 0, found = -1;
+            if (n < 0) return 0;
             for (int i = 0; i < *ol; i++) if (out[i] == p2 && ++cnt == n + 1) {{ found = i; break; }}
             if (found != -1 && found+1 < *ol) {{
                 if (out[found+1] >= 'a' && out[found+1] <= 'z') out[found+1] -= 32;

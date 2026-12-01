@@ -212,6 +212,19 @@ python run_pcfg_profile.py MEDIUM.txt --compare reports/small-profile.json \
 See [`docs/guides/PCFG_PROFILE.md`](docs/guides/PCFG_PROFILE.md) for the report schema,
 comparison behavior, and frequency-list handling details.
 
+## Repeatable runs (RNG seed)
+
+RULEST accepts an optional `--seed` value (an unsigned 32-bit integer) to make
+randomized generation steps repeatable when the inputs, options, software
+version and execution environment are otherwise identical. The Control Center
+exposes the same setting as **RNG seed**; leave it unset to use a fresh random
+seed. A seed of `0` is valid.
+
+GPU/OpenCL execution can still show rare differences because parallel
+reduction and scheduling order may vary between devices and driver versions;
+a matching seed is a reproducibility aid, not a guarantee of byte-identical
+results across different GPU vendors or software stacks.
+
 ## Project structure
 
 ```
@@ -259,3 +272,6 @@ For help, bug reports and feedback:
 
 - Email: `nullpointer@i2pmail.org`
 - Discord: `a_1_1_3_1`
+
+If RULEOPS is useful to you, voluntary cryptocurrency donations help support
+maintenance and future development. Donations are entirely optional.

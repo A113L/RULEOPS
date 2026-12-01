@@ -30,7 +30,21 @@ def test_verify_pairs_exact_uses_all_gpus_and_preserves_order():
     result = m.verify_pairs_exact(["a"] * 30, ["x", "y", "z", "w"], pairs)
 
     assert len(result) == len(pairs)
-    assert all(result[i] == f"out:{c}:{w}:gpu{result[i].split("gpu")[-1]}" for i, (c, w) in enumerate(pairs))
+    # Verify worker assignment and preserve global result ordering.
+    owner_by_pair = {
+        pair: engine.idx
+        for engine in m.engines
+        for call in engine.calls
+        for pair in call
+    }
+
+    assert len(owner_by_pair) == len(pairs)
+
+    expected = [
+        f"out:{c}:{w}:gpu{owner_by_pair[(c, w)]}"
+        for c, w in pairs
+    ]
+    assert result == expected
     assert all(engine.calls for engine in m.engines)
 
     flattened = [pair for engine in m.engines for call in engine.calls for pair in call]

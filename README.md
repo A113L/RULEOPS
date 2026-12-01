@@ -295,27 +295,6 @@ RULEOPS/
 └── .gitignore
 ```
 
-### Where to put new files
-
-- Add a new runnable application to `programs/`; put its user-facing CLI
-  wrapper in `programs/cli/`.
-- Put code shared by multiple tools (for example, parsing, validation or
-  device diagnostics) in `utilities/` rather than duplicating it.
-- Keep RULEST algorithms and GPU execution internals in `rulest/`, and Rule
-  Ranker scoring/CELF internals in `rule_ranker/`.
-- Put shell and Windows launchers in `scripts/`, deployment templates in
-  `deployment/`, and browser assets in `web/`.
-- Put end-user instructions in `docs/guides/`, implementation notes in
-  `docs/engineering/`, operational guidance in `docs/operations/`, and tests
-  under `tests/` (with focused Ranker tests in `tests/ranker_suite/`).
-
-### Local runtime data
-
-Application state is created at runtime and should not be committed. The
-`.gitignore` excludes items such as `auth.json`, `runs/`, log files,
-`security.sqlite3`, Python caches and virtual environments. Keep credentials,
-run outputs and local environment files out of version control.
-
 ## Documentation
 
 The documentation has a dedicated [index](docs/README.md), organized into user

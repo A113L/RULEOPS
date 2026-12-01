@@ -216,3 +216,19 @@ def test_rulestripper_file_inputs_are_extension_agnostic_and_monitor_fields_are_
     assert html.count('class="monitor-meta-item"') >= 4
     assert ".utility-tool-grid .monitor-meta-item" in css
     assert callable(getattr(app_module.Handler, "handle_upload", None))
+
+
+def test_terminal_footer_reports_opencl_health_independently_of_engine_connection():
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "web" / "styles.css").read_text(encoding="utf-8")
+
+    assert 'id="terminal-opencl-indicator"' in html
+    assert 'data-opencl-state="checking"' in html
+    assert 'id="terminal-opencl-label">CONNECTED TO LOCAL ENGINE</span>' in html
+    assert "function updateTerminalOpenClIndicator(data)" in js
+    assert "diag.pyopencl_available" in js
+    assert "diag.opencl_error" in js
+    assert "diag.gpu_count" in js
+    for state in ("ready", "warning", "unavailable", "checking", "unknown"):
+        assert f'data-opencl-state="{state}"' in css

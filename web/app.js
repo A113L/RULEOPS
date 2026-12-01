@@ -2182,7 +2182,40 @@ async function controlRun(action) {
   try { await apiPost('/api/control', { action }); toast(action === 'stop' ? 'Partial-save exit requested.' : `${action[0].toUpperCase()}${action.slice(1)} requested.`); await pollStatus(); }
   catch (error) { toast(error.message, true); }
 }
+function updateTerminalOpenClIndicator(data) {
+  const indicator = $('terminal-opencl-indicator');
+  if (!indicator) return;
+
+  const diag = data && data.diagnostics ? data.diagnostics : null;
+  let state = 'unknown';
+  let detail = 'OpenCL availability could not be verified.';
+
+  if (diag && typeof diag.pyopencl_available === 'boolean') {
+    const platforms = Array.isArray(diag.opencl_platforms) ? diag.opencl_platforms : [];
+    const gpuCount = Number(diag.gpu_count || 0);
+
+    if (!diag.pyopencl_available) {
+      state = 'unavailable';
+      detail = 'PyOpenCL is not available in the Python environment running RULEOPS.';
+    } else if (diag.opencl_error || platforms.length === 0) {
+      state = 'unavailable';
+      detail = 'PyOpenCL is installed, but no working OpenCL platform is available.';
+    } else if (gpuCount > 0) {
+      state = 'ready';
+      detail = `OpenCL is ready; ${gpuCount} GPU device${gpuCount === 1 ? '' : 's'} detected.`;
+    } else {
+      state = 'warning';
+      detail = 'An OpenCL platform is available, but no GPU device was detected.';
+    }
+  }
+
+  indicator.dataset.openclState = state;
+  indicator.title = `The local RULEOPS engine is connected. ${detail}`;
+  indicator.setAttribute('aria-label', `Connected to local engine. ${detail}`);
+}
+
 function renderGpuDiagnostics(data) {
+  updateTerminalOpenClIndicator(data);
   const diag = data.diagnostics || {};
   const gpuDevices = data.gpu_devices || (data.devices || []).filter((item) => item.type === 'GPU');
   const state = gpuDevices.length ? 'ready' : (!diag.pyopencl_available ? 'error' : 'warning');
@@ -2224,6 +2257,12 @@ function renderGpuDiagnostics(data) {
 }
 
 async function detectDevices(silent = false) {
+  const indicator = $('terminal-opencl-indicator');
+  if (indicator) {
+    indicator.dataset.openclState = 'checking';
+    indicator.title = 'The local RULEOPS engine is connected. Checking OpenCL availability...';
+    indicator.setAttribute('aria-label', 'Connected to local engine. Checking OpenCL availability.');
+  }
   const button = $('detect-devices'); button.disabled = true; button.textContent = 'Detecting…';
   try {
     const response = await fetch('/api/devices', { cache: 'no-store' });

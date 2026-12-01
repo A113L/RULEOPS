@@ -14,8 +14,5 @@ hosted externally; availability and rendering depend on that host.
 
 [![ruleops4.png](https://i.postimg.cc/DZywp7Tg/ruleops4.png)](https://postimg.cc/KKwbRS4k)
 
-<<<<<<< HEAD
 [![ruleops5.png](https://i.postimg.cc/jCVKTbp0/ruleops5.png)](https://postimg.cc/fSv176WB)
-=======
-[![ruleops5.png](https://i.postimg.cc/jCVKTbp0/ruleops5.png)](https://postimg.cc/fSv176WB)
->>>>>>> bf29653 (fix: unify Hashcat rule validation, correct CPU/GPU semantics, stabilize tests and add multi-vendor OpenCL CI)
+

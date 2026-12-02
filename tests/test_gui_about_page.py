@@ -15,9 +15,8 @@ def test_about_page_preserves_tool_descriptions_donations_and_support():
     for tool_name in ('RULEST', 'Rule Ranker', 'Concentrator', 'Rulestripper', 'Rule Minimizer', 'Email Rule Extractor'):
         assert tool_name in html
     assert 'Donations are entirely optional' in html
-    assert 'paypal-container-PWGH7FR2N8RTE' in html
-    assert 'id="paypal-sdk-script"' in html
-    assert 'paypal.HostedButtons' in js
+    assert 'href="https://www.paypal.com/ncp/payment/PWGH7FR2N8RTE"' in html
+    assert 'class="paypal-donate-btn"' in html
     assert 'nullpointer@i2pmail.org' in html
     assert 'a_1_1_3_1' in html
     assert 'about-user-panel' in html
@@ -79,7 +78,8 @@ def test_about_sidebar_uses_remaining_space_for_ruleops_brand_emblem():
     assert secondary_column < brand_panel < donations_panel < user_panel
     assert 'id="about-brand-logo-title"' in html
     assert 'HASHCAT RULE TOOLCHAIN' in html
-    assert '.about-grid{align-items:start}' in css
+    assert '.about-grid{align-items:stretch}' in css
+    assert '.about-grid>.secondary-column>.about-tag-cloud-panel{' in css
     assert '.about-brand-emblem-panel{' in css
     assert 'flex:0 0 auto' in css
 

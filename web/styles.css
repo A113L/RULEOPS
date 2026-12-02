@@ -842,6 +842,72 @@
   word-break:break-word;
   user-select:all;
 }
+.donation-paypal{
+  margin-top:10px;
+}
+.paypal-donate-btn{
+  display:flex;
+  align-items:center;
+  gap:12px;
+  width:100%;
+  padding:12px 14px;
+  border:1px solid #2f4a38;
+  border-radius:10px;
+  background:linear-gradient(145deg,#142018 0%,#101820 55%,#0e1620 100%);
+  color:#d7e8cf;
+  text-decoration:none;
+  box-shadow:inset 0 1px 0 rgba(184,243,107,.08),0 8px 20px rgba(0,0,0,.22);
+  transition:border-color .18s ease, transform .18s ease, box-shadow .18s ease, background .18s ease;
+}
+.paypal-donate-btn:hover{
+  border-color:#4d7a52;
+  background:linear-gradient(145deg,#17281d 0%,#132028 55%,#101a24 100%);
+  box-shadow:inset 0 1px 0 rgba(184,243,107,.14),0 10px 24px rgba(0,0,0,.28);
+  transform:translateY(-1px);
+}
+.paypal-donate-btn:active{
+  transform:translateY(0);
+}
+.paypal-donate-icon{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:34px;
+  height:34px;
+  border-radius:9px;
+  background:#1a2a20;
+  border:1px solid #355a43;
+  color:#b8f36b;
+  flex:none;
+}
+.paypal-donate-copy{
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  min-width:0;
+  flex:1 1 auto;
+}
+.paypal-donate-copy strong{
+  font:700 12px/1.2 var(--sans);
+  color:#e8f3df;
+  letter-spacing:.01em;
+}
+.paypal-donate-copy small{
+  font:10px/1.3 var(--mono);
+  color:#8aa48a;
+  letter-spacing:.04em;
+}
+.paypal-donate-arrow{
+  color:#8cad62;
+  font-size:14px;
+  opacity:.75;
+  transition:transform .18s ease, opacity .18s ease;
+  flex:none;
+}
+.paypal-donate-btn:hover .paypal-donate-arrow{
+  opacity:1;
+  transform:translateX(2px);
+}
 .donation-note{
   margin:12px 0 0;
   padding:10px 12px;
@@ -1505,12 +1571,12 @@
 }
 
 
-/* Keep the About brand banner compact instead of stretching it to the full sidebar height. */
-.about-grid{align-items:start}
+/* About columns: stretch so bottoms align; cloud absorbs leftover height. */
+.about-grid{align-items:stretch}
 .about-grid>.secondary-column{
   display:flex;
   flex-direction:column;
-  align-self:start;
+  align-self:stretch;
   min-height:0;
 }
 .about-brand-emblem-panel{
@@ -2541,38 +2607,36 @@ body{
    Add a small visual drop and roughly half the height of the About "Choosing a mode"
    guidance block to the cloud area, so it fills the lower sidebar more naturally. */
 .about-tag-cloud-panel{overflow:hidden;margin-top:18px}
-.about-tag-cloud{display:flex;flex-wrap:wrap;align-items:center;gap:7px;min-height:118px;padding:2px 0 1px}
-.about-tag-cloud span{display:inline-flex;align-items:center;min-height:25px;padding:5px 8px;border:1px solid #34463a;border-radius:999px;background:linear-gradient(120deg,#17221c,#17202a);color:#b4c9a1;font:650 8px/1.2 var(--mono);letter-spacing:.015em;animation:about-tag-drift 4.8s ease-in-out infinite;will-change:transform}
-.about-tag-cloud span:nth-child(3n){border-color:#35475a;color:#a8c6df;animation-duration:5.7s}
-.about-tag-cloud span:nth-child(4n){color:#d0c49a;animation-duration:6.2s}
+.about-tag-cloud{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-height:0;padding:2px 0 1px}
+.about-tag-cloud span{display:inline-flex;align-items:center;min-height:24px;padding:4px 7px;border:1px solid #48564b;border-radius:999px;background:linear-gradient(120deg,#202a24,#252832);color:#bdcbb7;font:650 8px/1.2 var(--mono);letter-spacing:.015em;box-shadow:0 2px 9px #0a0d121f;animation:about-tag-drift 6.4s ease-in-out infinite;will-change:transform;transition:border-color .25s ease,background .25s ease,color .25s ease}
+.about-tag-cloud span:nth-child(6n+1){border-color:#526456;background:linear-gradient(120deg,#202d25,#29312d);color:#c1d0b8}
+.about-tag-cloud span:nth-child(6n+2){border-color:#5d5064;background:linear-gradient(120deg,#2c2531,#302a35);color:#c9b9cf}
+.about-tag-cloud span:nth-child(6n+3){border-color:#4b6068;background:linear-gradient(120deg,#202c32,#28323a);color:#b6cbd0}
+.about-tag-cloud span:nth-child(6n+4){border-color:#665d48;background:linear-gradient(120deg,#302c23,#353027);color:#d0c39f}
+.about-tag-cloud span:nth-child(6n+5){border-color:#66505a;background:linear-gradient(120deg,#30252d,#362b34);color:#d0b8c2}
+.about-tag-cloud span:nth-child(6n){border-color:#45635e;background:linear-gradient(120deg,#202e2c,#293734);color:#b5cbc1}
 .about-tag-cloud span:nth-child(2n){animation-delay:-1.7s}
 .about-tag-cloud span:nth-child(5n){animation-delay:-2.8s}
-@keyframes about-tag-drift{0%,100%{transform:translate3d(0,0,0)}50%{transform:translate3d(0,-4px,0)}}
+.about-tag-cloud span:hover{border-color:#8b8290;background:linear-gradient(120deg,#34313a,#303a37);color:#e0d9e3}
+@keyframes about-tag-drift{0%,100%{transform:translate3d(0,0,0)}50%{transform:translate3d(0,-2px,0)}}
 @media(max-width:1250px){.rule-helper-card{grid-column:1/-1}}
 @media(max-width:980px){.about-grid .secondary-column>.about-tag-cloud-panel{grid-column:1/-1}}
 @media(max-width:650px){.rule-helper-card{grid-column:1}.rule-helper-fields{grid-template-columns:minmax(0,1fr)}.rule-helper-actions{align-items:flex-start;flex-direction:column}.rule-helper-button{align-self:flex-start}}
 @media(prefers-reduced-motion:reduce){.about-tag-cloud span{animation:none;will-change:auto}}
 
-/* RULEOPS About topic cloud height adjustment v2 */
-/* The original sidebar cloud was too short. 294px overall is roughly one
-   Choosing-a-mode guidance block taller than the previous panel. */
+/* RULEOPS About topic cloud — fills leftover height so column bottoms align */
 .about-tag-cloud-panel{
   display:flex;
   flex-direction:column;
   justify-content:center;
-  min-height:294px;
+  min-height:0;
 }
 .about-tag-cloud{
   flex:1 1 auto;
-  min-height:250px;
+  min-height:0;
   align-content:center;
 }
 
-
-
-/* RULEOPS About sidebar fixed-gap and flexible-cloud alignment v2 */
-/* Keep every card gap identical. Let the topic cloud absorb remaining height
-   instead of distributing spare space between the sidebar cards. */
 @media (min-width:981px){
   .about-grid>.secondary-column{
     display:flex;
@@ -2583,8 +2647,8 @@ body{
     min-height:0;
   }
   .about-grid>.secondary-column>.about-tag-cloud-panel{
-    flex:1 1 294px;
-    min-height:294px;
+    flex:1 1 auto;
+    min-height:0;
     margin-top:0;
     box-sizing:border-box;
   }

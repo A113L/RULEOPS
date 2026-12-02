@@ -4383,12 +4383,16 @@ class Handler(BaseHTTPRequestHandler):
         # intersection and silently block the report's inline style/script.
         csp = getattr(self, "_csp_override", None) or (
             "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; "
-            "form-action 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; "
-            "img-src 'self' data:; font-src 'self' data:; connect-src 'self'"
+            "form-action 'self' https://www.paypal.com; "
+            "script-src 'self' https://www.paypal.com https://www.paypalobjects.com; "
+            "style-src 'self'; style-src-attr 'unsafe-inline'; "
+            "img-src 'self' data: https://www.paypalobjects.com; font-src 'self' data:; "
+            "connect-src 'self' https://www.paypal.com; "
+            "frame-src https://www.paypal.com"
         )
         self.send_header("Content-Security-Policy", csp)
         self._csp_override = None
-        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(self \"https://www.paypal.com\"), usb=()")
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("X-Permitted-Cross-Domain-Policies", "none")
@@ -6191,7 +6195,7 @@ def main():
     server = RulestHTTPServer((args.host, args.port), Handler)
     actual_port = server.server_address[1]
     print()
-    print("  RULEOPS v2.6.5  /  HASHCAT RULE TOOLCHAIN")
+    print("  RULEOPS v2.7.0  /  HASHCAT RULE TOOLCHAIN")
     print(f"  Listening on: {args.host}:{actual_port}")
     print(f"  Connection limit: {MAX_CONCURRENT_CONNECTIONS} concurrent clients")
     print(f"  Upload limits: {MAX_UPLOAD_BYTES / 1024**3:.1f} GiB/file, {MAX_TOTAL_UPLOAD_BYTES / 1024**3:.1f} GiB total")

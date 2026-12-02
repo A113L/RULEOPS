@@ -193,8 +193,8 @@ def test_celf_profiling_toggle_is_nested_inside_optimize_panel_and_submitted():
     rank_panel_start = html.index('id="ranker-rank-panel"')
     assert 'opt_profile' not in html[tabs_start:rank_panel_start]
     # Force fresh static asset URLs when upgrading an existing RULEOPS install.
-    assert 'styles.css?v=2.6.5-' in html
-    assert 'app.js?v=2.6.5-' in html
+    assert 'styles.css?v=2.7.0-' in html
+    assert 'app.js?v=2.7.0-' in html
 
 
 def test_ranker_profiling_environment_is_scoped_to_optimize():

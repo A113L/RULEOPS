@@ -1,6 +1,10 @@
 # Changelog
 
-## [Unreleased] — Hashcat 8.1 NnXY support across RULEOPS
+## [Unreleased]
+
+## v2.7.0 — 2026-12-02
+
+### Hashcat 8.1 NnXY support across RULEOPS
 
 - Implemented `NnXY` (replace the zero-based nth occurrence of `X` with `Y`) in the RULEST and Rulestripper CPU interpreters, Rule Minimizer, and Concentrator.
 - Enabled NnXY in RULEST, Aether, Rule Ranker and CELF OpenCL interpreters and GPU-rule validation; added NnXY generation and CPU parity regression vectors.
@@ -9,51 +13,50 @@
 - Added regression coverage for valid and malformed NnXY commands, missing occurrences, base-36 index A, combined chains and About-page copy.
 - Corrected RULEST's reverse-fill OpenCL implementation of `vNX` so inserted bytes appear after each Nth input byte; expanded GPU parity vectors for N=1, 2, 3 and non-divisible lengths.
 
-## [Unreleased] — Published ruleset quality benchmark
+### Published ruleset quality benchmark
 
 - Added an English, charted comparison of RULEOPS-attributed rulesets against the remaining entries in the A113L benchmark, stratified by ruleset size and tool family. Included nine Sapphire rulesets as Concentrator-derived based on project-owner provenance clarification; documented source revision, duplicate rows, assumptions and limitations. See [Ruleset quality benchmark](engineering/RULESET_QUALITY_BENCHMARK.md).
 
-## [Unreleased] — Independent Persistent Run Archive scrollbars
+### Independent Persistent Run Archive scrollbars
 
 - Added a separate, keyboard-accessible scroll region to each tool category in **PERSISTENT RUN ARCHIVE**, keeping long histories from scrolling the other tools.
 - Added category-specific scrollbar colors for RULEST, Rule Ranker, Concentrator, Rulestripper, Rule Minimizer and Aether, with compact viewport-aware heights and updated frontend cache keys.
 
-## [Unreleased] — RULEST expanded output format
+### RULEST expanded output format
 
 - Added a RULEST output-format selector for compact Hashcat lines or Concentrator-style expanded operator spacing, available in both CLI and Control Center UI.
 - Unified Hashcat operator tokenization between RULEST and Concentrator and included RULEST's `v`/`B` extended operators so expanded output does not silently omit them.
 
-## [Unreleased] — Explicit RULEST CELF seed logging
+### Explicit RULEST CELF seed logging
 
 - Added startup log messages that always state whether optional CELF seed injection is disabled, enabled, or configured for Stage S only. Enabled imports now report source files, accepted rules, scanned lines, validation rejects, duplicates, depth rejects and limit status, including when zero rules are accepted.
 - Added a post-merge summary showing how many external rules were added, how many already existed in extraction, and the final CELF candidate-pool size. Early cancellation before CELF selection is now reported explicitly.
 
-## [Unreleased] — English user guide for all RULEOPS tools
+### English user guide for all RULEOPS tools
 
 - Added the complete English CLI + UI guide covering all Control Center tools, standalone CLI utilities, common run/storage workflows, example pipelines and troubleshooting.
 - Replaced the earlier Polish-language guide and updated the project README, documentation index and project website links.
 
-## [Unreleased] — Documentation structure and consolidation
+### Documentation structure and consolidation
 
 - Reorganized `docs/` into user guides, engineering references and operations documentation, with a central index and updated project-site links.
 - Consolidated overlapping CELF, profiling and fix notes into canonical RULEST / Rule Ranker references; removed redundant standalone notes and the duplicated commit digest.
 - Corrected stale documentation about wordlist duplicate preservation, Rule Ranker GPU CELF scoring and installation commands.
 
-> [← Documentation index](README.md)
 
 
-## [Unreleased] — Curated RULEST CELF seed candidates
+### Curated RULEST CELF seed candidates
 
 - Added `--celf-seed-rules` / `--celf-seed-max-rules` to import validated, deduplicated rules from one or more curated files into RULEST's CELF candidate pool. Imported rules receive the normal exact marginal-coverage scoring; they are not preselected. The default cap is 1,000, but there is no fixed upper bound: any positive integer is accepted. Added an opt-in web UI toggle that reuses the uploaded Custom seed rules file for CELF, with upload and saved-library selectors directly in Rule selection.
 - Added loader regression tests for validation, depth filtering, duplicate handling, candidate caps, imports above 1,000 rules and missing input files.
 
-## [Unreleased] — Aether report export and validation improvements
+### Aether report export and validation improvements
 
 - Added a configurable rule count to interactive Aether HTML report downloads. Users can choose how many of the fastest rules to export directly from the report; the export is independent of the optimization setting. Commit: [56c8ac5](https://github.com/A113L/RULEOPS/commit/56c8ac5e6679f707d0ae9c345f3d6a60a0eb9d77).
 - Deferred full rule validation until optimized-rule generation. Uploading or selecting a reusable rule file no longer runs the expensive full validation path, avoiding unnecessary delays and upload timeouts. Commits: [aec1a23](https://github.com/A113L/RULEOPS/commit/aec1a2335abe069451a9776b0af51990f31a94b6), [b117348](https://github.com/A113L/RULEOPS/commit/b11734898534fe0276f27aa44a72bd93d1f8dae7).
 - Reworked Aether opcode heatmap to benchmark individual one-command rules on the GPU and subtract the no-op baseline; results are grouped by operator and saved to a separate JSON report. Up to four argument variants per operator are sampled to keep profiling bounded.
 
-## [Unreleased] — Aether Hashcat 8 rule-chain support
+### Aether Hashcat 8 rule-chain support
 
 - Replaced Aether's one-operation-only kernel dispatch with a sequential OpenCL rule interpreter, allowing supported multi-command Hashcat `-r` lines to execute as complete chains.
 - Enabled Aether benchmarking for Hashcat 8.0 `h`, `H`, `S`, `vNX`, and `BNX` operators, including their use inside supported rule chains.
@@ -61,6 +64,9 @@
 - Aligned CLI and directory discovery with the web uploader: `.rule`, `.rules`, `.hr`, `.hashcat`, and `.txt` files are now accepted case-insensitively.
 - Updated Aether preflight validation and UI copy to distinguish malformed rules, CLI-only rules, and valid commands not yet implemented by the Aether interpreter.
 - Kept unsupported commands out of benchmark results rather than timing them as identity/no-op transformations.
+
+> [← Documentation index](README.md)
+
 
 ## 2026-11-25 — RULEOPS storage quota
 

@@ -324,5 +324,6 @@ For help, bug reports and feedback:
 - Email: `nullpointer@i2pmail.org`
 - Discord: `a_1_1_3_1`
 
-If RULEOPS is useful to you, voluntary cryptocurrency donations help support
-maintenance and future development. Donations are entirely optional.
+If RULEOPS is useful to you, a voluntary PayPal donation helps support
+maintenance and future development. Donations are entirely optional. A
+donation button is available in the app's About page.

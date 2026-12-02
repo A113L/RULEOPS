@@ -53,6 +53,7 @@ def test_aether_optimizer_revalidates_records_at_the_output_boundary():
 
 def test_optimizer_writes_only_finally_validated_rules(tmp_path):
     import ast
+    import __future__
     import json
     import os
     import time
@@ -72,7 +73,7 @@ def test_optimizer_writes_only_finally_validated_rules(tmp_path):
         "Colors": SimpleNamespace(RED="", GREEN="", YELLOW="", CYAN="", END=""),
         "validate_rule_records": validate_rule_records,
     }
-    exec(compile(ast.Module(body=[optimizer_node], type_ignores=[]), str(source_path), "exec"), namespace)
+    exec(compile(ast.Module(body=[optimizer_node], type_ignores=[]), str(source_path), "exec", flags=__future__.annotations.compiler_flag), namespace)
 
     source_report = tmp_path / "performance.json"
     source_report.write_text(json.dumps({"rules": [

@@ -48,6 +48,19 @@ def test_hashcat_8_insert_every_n_includes_terminal_insert_when_divisible() -> N
     assert apply_chain("v2-", "abcde") == "ab-cd-e"
 
 
+def test_rulest_vnx_kernel_places_separators_after_each_nth_byte() -> None:
+    source = GPU_KERNEL_TEMPLATE
+    v_branch_start = source.index("}} else if (cmd == 'v') {{")
+    b_branch_start = source.index("}} else if (cmd == 'B') {{", v_branch_start)
+    v_branch = source[v_branch_start:b_branch_start]
+    separator_write = v_branch.index("if ((src + 1) % n == 0) out[dst--] = p2;")
+    byte_write = v_branch.index("out[dst--] = out[src];")
+    assert separator_write < byte_write, (
+        "The RULEST reverse-fill loop must write the separator before the "
+        "preceding source byte so it appears after each Nth byte in the result."
+    )
+
+
 def test_hashcat_8_byte_add_is_modulo_256_and_base36_indexed() -> None:
     assert bytes(apply_hashcat8_operator("B", b"AZ", 1, ord("!"))) == b"A{"
     assert bytes(apply_hashcat8_operator("B", b"A", 0, 0xFF)) == b"@"

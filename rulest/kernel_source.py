@@ -210,6 +210,18 @@ int apply(const unsigned char *rs, int rl,
             int nl = 0;
             for (int i = 0; i < *ol; i++) if (out[i] != p) out[nl++] = out[i];
             *ol = nl; changed = 1;
+        }} else if (cmd == 'e') {{
+            // Hashcat eX: lowercase non-separators, capitalize the first
+            // character and the character immediately after each separator.
+            int upper_next = 1;
+            for (int i = 0; i < *ol; i++) {{
+                uchar current = out[i];
+                if (current == p) {{ upper_next = 1; continue; }}
+                if (upper_next && current >= 'a' && current <= 'z') out[i] = current - 32;
+                else if (!upper_next && current >= 'A' && current <= 'Z') out[i] = current + 32;
+                upper_next = 0;
+            }}
+            changed = 1;
         }} else if (cmd == 'p' && pv >= 0) {{
             int n = pv;
             if (n > 0 && *ol*(n+1) <= MAX_OUTPUT_LEN) {{
@@ -329,8 +341,12 @@ int apply(const unsigned char *rs, int rl,
                 if (new_len < MAX_OUTPUT_LEN) {{
                     int src = *ol - 1, dst = new_len - 1;
                     while (src >= 0) {{
-                        out[dst--] = out[src];
+                        // Build backwards: emit the separator first so it
+                        // lands AFTER this byte in the final forward string.
+                        // Emitting it after the byte here reverses placement
+                        // (e.g. "abcd" + v2- incorrectly becomes "a-bc-d").
                         if ((src + 1) % n == 0) out[dst--] = p2;
+                        out[dst--] = out[src];
                         src--;
                     }}
                     *ol = new_len; changed = 1;
@@ -339,17 +355,6 @@ int apply(const unsigned char *rs, int rl,
         }} else if (cmd == 'B') {{
             int pos = dpos(p1);
             if (pos >= 0 && pos < *ol) {{ out[pos] = (uchar)(out[pos] + p2); changed = 1; }}
-        }} else if (cmd == 'e') {{
-            int upper_next = 1;
-            for (int i = 0; i < *ol; i++) {{
-                uchar current = out[i];
-                if (current == p1) {{ upper_next = 1; continue; }}
-                if (upper_next && current >= 'a' && current <= 'z') out[i] = current - 32;
-                else if (!upper_next && current >= 'A' && current <= 'Z') out[i] = current + 32;
-                upper_next = 0;
-            }}
-            if (*ol > 0 && out[0] >= 'a' && out[0] <= 'z') out[0] -= 32;
-            changed = 1;
         }} else if (cmd == 'x') {{
             int a = dpos(p1), b = dpos(p2);
             if (a >= 0 && b >= 0 && a < *ol && a + b <= *ol) {{

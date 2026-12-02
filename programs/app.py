@@ -4935,7 +4935,10 @@ class Handler(BaseHTTPRequestHandler):
                 if now >= deadline:
                     raise TimeoutError("Upload exceeded its maximum transfer duration.")
                 self.connection.settimeout(min(UPLOAD_IDLE_TIMEOUT_SECONDS, max(0.5, deadline - now)))
-                chunk = self.rfile.read1(min(UPLOAD_CHUNK_BYTES, length - received))
+                try:
+                    chunk = self.rfile.read1(min(UPLOAD_CHUNK_BYTES, length - received))
+                except socket.timeout as exc:
+                    raise TimeoutError("Upload timed out while waiting for request data.") from exc
                 if not chunk:
                     raise ConnectionError("Upload ended before all bytes arrived.")
                 output.write(chunk)

@@ -5,7 +5,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_root_contains_only_project_metadata_and_configuration():
-    root_files = {path.name for path in ROOT.iterdir() if path.is_file()}
+    runtime_state_files = {
+        "auth.json",
+        "security.sqlite3",
+        "security.sqlite3-shm",
+        "security.sqlite3-wal",
+        "security.sqlite3-journal",
+    }
+    root_files = {
+        path.name for path in ROOT.iterdir()
+        if path.is_file() and path.name not in runtime_state_files
+    }
     assert root_files == {
         ".gitignore",
         "LICENSE",

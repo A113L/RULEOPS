@@ -7,6 +7,7 @@
 - Extended Concentrator's expanded-rule formatter/parser and Aether preflight validation for the three-operand command.
 - Updated the About Rule Helper description and expanded the About Tag Cloud with N-th replacement, occurrence, validation, OpenCL and Hashcat 8.1 topics.
 - Added regression coverage for valid and malformed NnXY commands, missing occurrences, base-36 index A, combined chains and About-page copy.
+- Corrected RULEST's reverse-fill OpenCL implementation of `vNX` so inserted bytes appear after each Nth input byte; expanded GPU parity vectors for N=1, 2, 3 and non-divisible lengths.
 
 ## [Unreleased] — Published ruleset quality benchmark
 

@@ -29,7 +29,8 @@ RULE_CASES = {
     "y2": "abcd", "Y2": "abcd", "x11": "abcd", "O12": "abcd",
     "*01": "abcd", "$!": "abc", "^!": "abc", "@a": "banana",
     "e-": "hELLO-wORLD", "sax": "banana", "i2X": "abcd", "o1X": "abcd",
-    "v2-": "abcd", "B1!": "AZ", "31-": "a-b-c",
+    "v1-": "abc", "v2-": "abcd", "v3-": "abcdef", "v2!": "abcde",
+    "B1!": "AZ", "31-": "a-b-c",
     "N0sX": "mississippi", "N1eo": "seeds", "N3aX": "banana", "NAaX": "a" * 11,
 }
 

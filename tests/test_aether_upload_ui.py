@@ -28,6 +28,7 @@ def test_empty_or_stale_status_snapshot_cannot_erase_local_multi_file_selection(
 
 def test_aether_upload_only_counts_lines_and_does_not_run_full_preflight_validation():
     import ast
+    import __future__
 
     app_source = (ROOT / "programs" / "app.py").read_text(encoding="utf-8")
     tree = ast.parse(app_source)
@@ -36,7 +37,7 @@ def test_aether_upload_only_counts_lines_and_does_not_run_full_preflight_validat
         if isinstance(node, ast.FunctionDef) and node.name == "count_aether_rules"
     )
     namespace = {"Path": Path}
-    exec(compile(ast.Module(body=[count_function], type_ignores=[]), "app.py", "exec"), namespace)
+    exec(compile(ast.Module(body=[count_function], type_ignores=[]), "app.py", "exec", flags=__future__.annotations.compiler_flag), namespace)
 
     rule_file = ROOT / "tests" / "_temporary_aether_count.rule"
     try:

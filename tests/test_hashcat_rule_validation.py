@@ -62,6 +62,8 @@ def test_shared_parser_recognizes_every_rulest_backend_operator() -> None:
         "v0x": "v",
         "B0x": "B",
         "30x": "3",
+        "N1eo": "N",
+        "NAaX": "N",
     }
     assert {rule[0] for rule in examples} == RULEST_GPU_OPERATORS
     for rule in examples:
@@ -104,9 +106,10 @@ def test_rule_file_class_operators_are_valid_and_gpu_profile_rejects_unimplement
         assert parse_hashcat_rule(rule).valid
         assert not validate_rule_for_gpu(rule)  # RULEST does not implement class operators
 
-    for rule in ("A0/xy/", "N1eo"):
-        assert is_valid_hashcat_rule_syntax(rule), rule
-        assert not validate_rule_for_gpu(rule)
+    assert is_valid_hashcat_rule_syntax("A0/xy/")
+    assert not validate_rule_for_gpu("A0/xy/")
+    assert is_valid_hashcat_rule_syntax("N1eo")
+    assert validate_rule_for_gpu("N1eo")
 
 
 def test_hashcat_expanded_operation_limit_is_31() -> None:

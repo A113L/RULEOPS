@@ -59,8 +59,8 @@ def test_hashcat_8_byte_add_is_modulo_256_and_base36_indexed() -> None:
     assert _py_apply_single_rule("BB!", "abc") == "abc"
 
 
-def test_all_rule_validators_accept_the_five_hashcat_8_operators() -> None:
-    rules = ("h", "H", "S", "v2-", "B1!")
+def test_all_rule_validators_accept_hashcat_8_0_and_8_1_operators() -> None:
+    rules = ("h", "H", "S", "v2-", "B1!", "N0sX", "N1eo", "N3aX", "NAaX")
     for rule in rules:
         assert _validate_rule_for_gpu_impl(rule), ("RULEST", rule)
         assert RulestripperValidator.validate_rule_for_gpu(rule), ("Rulestripper", rule)
@@ -72,9 +72,9 @@ def test_all_rule_validators_accept_the_five_hashcat_8_operators() -> None:
 
 
 def test_aether_validation_rejects_only_malformed_new_operator_arguments() -> None:
-    report = validate_rule_lines(["h", "H", "S", "v2-", "B1!", "v-!", "B?!"])
+    report = validate_rule_lines(["h", "H", "S", "v2-", "B1!", "N1eo", "N0sX", "N1e", "v-!", "B?!"])
     statuses = [item["status"] for item in report["results"]]
-    assert statuses == ["valid", "valid", "valid", "valid", "valid", "invalid", "invalid"]
+    assert statuses == ["valid", "valid", "valid", "valid", "valid", "valid", "valid", "invalid", "invalid", "invalid"]
 
 
 def test_rulest_gpu_kernel_and_generator_include_hashcat_8_operators() -> None:
@@ -83,7 +83,7 @@ def test_rulest_gpu_kernel_and_generator_include_hashcat_8_operators() -> None:
         assert token in source, token
 
     generated = set(GPUCompatibleRulesGenerator().generate_gpu_compatible_rules())
-    assert {"h", "H", "S", "v2-", "B1!"}.issubset(generated)
+    assert {"h", "H", "S", "v2-", "B1!", "N0sX", "N1eo", "NAaX"}.issubset(generated)
 
 
 def test_hashcat_8_new_operators_compose_in_rule_chains() -> None:
@@ -94,7 +94,7 @@ def test_hashcat_8_new_operators_compose_in_rule_chains() -> None:
 def test_rule_ranker_uses_the_shared_hashcat_8_validator() -> None:
     from rule_ranker import ranker
 
-    for rule in ("h", "H", "S", "v2-", "B1!"):
+    for rule in ("h", "H", "S", "v2-", "B1!", "N0sX", "N1eo", "N3aX", "NAaX"):
         assert ranker.HashcatRuleValidator.validate_rule_for_gpu(rule), rule
         assert not ranker.should_exclude_rule(rule), rule
     for rule in ("v-!", "B?!", "hX"):
@@ -108,14 +108,97 @@ def test_all_gpu_rule_engines_contain_hashcat_8_kernel_branches() -> None:
     rulest = (ROOT / "rulest" / "kernel_source.py").read_text(encoding="utf-8")
 
     for label, source in (("Rule Ranker", ranker), ("CELF GPU", celf)):
-        for marker in ("case 'h':", "case 'H':", "case 'S':", "case 'v'", "case 'B'"):
+        for marker in ("case 'h':", "case 'H':", "case 'S':", "case 'v'", "case 'B'", "cmd_len == 4 && cmd[0] == 'N'"):
             assert marker in source, f"{label} is missing {marker}"
     for label, source in (("Aether", aether), ("RULEST", rulest)):
         for marker in ("case 'h':", "case 'H':", "case 'S':"):
             assert marker in source, f"{label} is missing {marker}"
         if label == "Aether":
-            for marker in ("case 'v':", "case 'B':", "apply_hashcat_rule"):
+            for marker in ("case 'v':", "case 'B':", "cmd_len == 4 && cmd[0] == 'N'", "cmd_char == 'N'", "apply_hashcat_rule"):
                 assert marker in source, f"{label} is missing {marker}"
         else:
-            for marker in ("cmd == 'v'", "cmd == 'B'"):
+            for marker in ("cmd == 'v'", "cmd == 'B'", "rl == 4 && cmd == 'N'"):
                 assert marker in source, f"{label} is missing {marker}"
+
+
+def test_nth_replace_is_supported_by_both_standalone_cpu_minimizers() -> None:
+    assert _apply_single("N1eo", "seeds") == "seods"
+    assert _apply_single("N3aX", "banana") == "banana"
+    assert _apply_single("NAaX", "a" * 11) == "a" * 10 + "X"
+    assert _apply_single(r"N0\x61\x58", "banana") == "bXnana"
+    assert apply_chain("N0sX l", "mississippi") == "mixsissippi"
+    assert _min_apply_chain("N1eo", "seeds") == "seods"
+    assert _min_apply_chain("N3aX", "banana") == "banana"
+    assert _min_apply_chain("NAaX", "a" * 11) == "a" * 10 + "X"
+    assert _min_apply_chain(r"N0\x61\x58", "banana") == "bXnana"
+
+
+def test_nth_replace_is_preserved_in_expanded_concentrator_format() -> None:
+    from utilities.hashcat_rule_format import expand_hashcat_rule
+
+    assert expand_hashcat_rule("N1eol") == "N1eo l"
+
+
+def test_aether_ranker_and_celf_opencl_sources_compile_with_clang() -> None:
+    import ast
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    clang = shutil.which("clang")
+    if not clang:
+        pytest.skip("clang is not installed; GPU CI compiles these kernels on device")
+
+    project_root = ROOT
+
+    def literal_assignment(path: Path, name: str) -> str:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == name for target in node.targets
+            ):
+                value = ast.literal_eval(node.value)
+                if isinstance(value, str):
+                    return value
+        raise AssertionError(f"Could not extract {name} from {path}")
+
+    def load_function(path: Path, name: str, namespace: dict) -> object:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        node = next(
+            item for item in tree.body
+            if isinstance(item, ast.FunctionDef) and item.name == name
+        )
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), namespace)
+        return namespace[name]
+
+    aether_path = project_root / "programs" / "aether.py"
+    ranker_path = project_root / "rule_ranker" / "ranker.py"
+    celf_path = project_root / "rule_ranker" / "celf_recompute_gpu.py"
+    sources = {
+        "Aether": literal_assignment(aether_path, "OPENCL_KERNEL_SOURCE"),
+        "Rule Ranker": load_function(
+            ranker_path,
+            "get_kernel_source",
+            {"MAX_WORD_LEN": 256, "MAX_OUTPUT_LEN": 512, "MAX_RULE_LEN": 255, "LOCAL_WORK_SIZE": 256},
+        )(10, 10),
+        "CELF": load_function(
+            celf_path,
+            "get_recompute_kernel_source",
+            {
+                "MAX_WORD_LEN": 32,
+                "MAX_OUTPUT_LEN": 512,
+                "MAX_RULE_LEN": 255,
+                "LOCAL_WORK_SIZE": 256,
+                "_COMMON_KERNEL_BODY": literal_assignment(celf_path, "_COMMON_KERNEL_BODY"),
+            },
+        )(128, 256),
+    }
+    for name, source in sources.items():
+        result = subprocess.run(
+            [clang, "-x", "cl", "-cl-std=CL1.2", "-fsyntax-only", "-"],
+            input=source,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode == 0, f"{name} OpenCL source failed to compile:\n{result.stderr}"

@@ -1034,6 +1034,16 @@
                 </ul>
                 <a class="about-tool-link" href="/email-rule-extractor.html">Open Email Rule Extractor →</a>
               </article>
+              <article class="usecase-card rule-helper-card" id="rule-helper-card" data-tool="rule-helper">
+                <div class="usecase-head"><span class="usecase-icon" aria-hidden="true">N</span><div><b>Rule Helper</b><small>Preview RULEOPS-supported Hashcat rule chains</small></div></div>
+                <div class="rule-helper-fields">
+                  <label class="rule-helper-field" for="rule-helper-word"><span>Word Input</span><input id="rule-helper-word" type="text" maxlength="256" value="password" autocomplete="off" spellcheck="false"></label>
+                  <label class="rule-helper-field" for="rule-helper-rule"><span>Rule Input</span><input id="rule-helper-rule" type="text" maxlength="1024" value="c $1" autocomplete="off" spellcheck="false"></label>
+                  <div class="rule-helper-field rule-helper-result-field"><span>Result</span><output id="rule-helper-result" class="rule-helper-result" aria-live="polite">Password1</output></div>
+                </div>
+                <div class="rule-helper-actions"><span id="rule-helper-status" role="status" aria-live="polite">Ready · edit either input to preview</span><button id="rule-helper-apply" class="about-tool-link rule-helper-button" type="button">Apply rule ↗</button></div>
+                <p class="rule-helper-note">Previews compact and whitespace-separated Hashcat chains, including zero-based NnXY replacement. CPU support is shared across RULEST, Rulestripper, Rule Minimizer and Concentrator; OpenCL support is implemented in RULEST, Aether, Rule Ranker and CELF.</p>
+              </article>
             </div>
           </section>
           <section class="panel about-celf-panel" id="about-celf-comparison" aria-labelledby="about-celf-title">
@@ -1146,6 +1156,15 @@
             <div class="about-actions"><button id="set-user-password-button" class="primary-button" type="button"><span>Save user password</span></button></div>
             <p class="about-feedback" id="user-password-feedback" role="status" aria-live="polite" hidden></p>
           </section>
+          <section class="panel about-tag-cloud-panel" aria-label="RULEOPS topics">
+            <div class="about-tag-cloud" aria-label="RULEOPS and Hashcat topics">
+              <span>Hashcat</span><span>RULEST</span><span>OpenCL</span><span>Rule Ranker</span>
+              <span>CELF</span><span>Concentrator</span><span>Rulestripper</span><span>Aether</span>
+              <span>Rule Minimizer</span><span>NnXY</span><span>Base-36</span><span>Byte Semantics</span>
+              <span>CPU Parity</span><span>GPU Benchmarks</span><span>N-th Replace</span><span>Nth Occurrence</span>
+              <span>Rule Validation</span><span>OpenCL Kernels</span><span>Hashcat 8.1</span><span>Byte-Level Rules</span>
+            </div>
+          </section>
         </div>
       </section>
 
@@ -1181,5 +1200,6 @@
   <div class="toast" id="toast" role="status"></div>
 
       <script src="/app.js?v=2.6.5-aether-integration&ui-polish=20261116a&build=2.6.5-aether-integration&metrics=2.6.5&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a"></script>
+  <script src="/rule-helper.js?v=20261202a" defer></script>
 </body>
 </html>

@@ -2519,3 +2519,73 @@ body{
   line-height:1.5;
   overflow-wrap:anywhere;
 }
+
+/* Rule Helper: spans the two unused About-grid tiles beside Email Extractor. */
+.rule-helper-card{grid-column:span 2;cursor:default}
+.rule-helper-card:hover{transform:none}
+.rule-helper-card .usecase-head{margin-bottom:11px}
+.rule-helper-fields{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1fr) minmax(0,1.25fr);gap:10px;align-items:stretch}
+.rule-helper-field{display:flex;flex-direction:column;gap:6px;min-width:0;color:#9eacbd;font:700 9px/1.35 var(--mono);letter-spacing:.035em}
+.rule-helper-field input{width:100%;min-width:0;min-height:39px;padding:9px 10px;border:1px solid #354354;border-radius:7px;outline:none;background:#0f151e;color:#e5edf7;font:11px/1.4 var(--mono);letter-spacing:0}
+.rule-helper-field input:focus{border-color:#9dcc6a;box-shadow:0 0 0 2px rgba(184,243,107,.10)}
+.rule-helper-result{display:flex;align-items:center;min-height:39px;padding:8px 10px;border:1px solid #40563b;border-radius:7px;background:#111b16;color:#c7f18d;font:12px/1.45 var(--mono);letter-spacing:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.rule-helper-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px}
+#rule-helper-status{min-width:0;color:#8292a6;font:9px/1.45 var(--mono);overflow-wrap:anywhere}
+#rule-helper-status[data-state="error"]{color:#ff9b9b}
+.rule-helper-button{flex:0 0 auto;margin:0;padding:7px 10px;border:1px solid #40563b;border-radius:6px;background:#19261c;color:#c7f18d;font:700 9px/1.3 var(--mono);text-decoration:none;cursor:pointer}
+.rule-helper-button:hover{border-color:#88b95b;background:#203222}
+.rule-helper-button:disabled{opacity:.55;cursor:wait}
+.rule-helper-note{margin:9px 0 0;color:#78879a;font:9px/1.55 var(--sans)}
+
+/* Moving Hashcat/RULEOPS vocabulary cloud at the foot of the About sidebar.
+   Add a small visual drop and roughly half the height of the About "Choosing a mode"
+   guidance block to the cloud area, so it fills the lower sidebar more naturally. */
+.about-tag-cloud-panel{overflow:hidden;margin-top:18px}
+.about-tag-cloud{display:flex;flex-wrap:wrap;align-items:center;gap:7px;min-height:118px;padding:2px 0 1px}
+.about-tag-cloud span{display:inline-flex;align-items:center;min-height:25px;padding:5px 8px;border:1px solid #34463a;border-radius:999px;background:linear-gradient(120deg,#17221c,#17202a);color:#b4c9a1;font:650 8px/1.2 var(--mono);letter-spacing:.015em;animation:about-tag-drift 4.8s ease-in-out infinite;will-change:transform}
+.about-tag-cloud span:nth-child(3n){border-color:#35475a;color:#a8c6df;animation-duration:5.7s}
+.about-tag-cloud span:nth-child(4n){color:#d0c49a;animation-duration:6.2s}
+.about-tag-cloud span:nth-child(2n){animation-delay:-1.7s}
+.about-tag-cloud span:nth-child(5n){animation-delay:-2.8s}
+@keyframes about-tag-drift{0%,100%{transform:translate3d(0,0,0)}50%{transform:translate3d(0,-4px,0)}}
+@media(max-width:1250px){.rule-helper-card{grid-column:1/-1}}
+@media(max-width:980px){.about-grid .secondary-column>.about-tag-cloud-panel{grid-column:1/-1}}
+@media(max-width:650px){.rule-helper-card{grid-column:1}.rule-helper-fields{grid-template-columns:minmax(0,1fr)}.rule-helper-actions{align-items:flex-start;flex-direction:column}.rule-helper-button{align-self:flex-start}}
+@media(prefers-reduced-motion:reduce){.about-tag-cloud span{animation:none;will-change:auto}}
+
+/* RULEOPS About topic cloud height adjustment v2 */
+/* The original sidebar cloud was too short. 294px overall is roughly one
+   Choosing-a-mode guidance block taller than the previous panel. */
+.about-tag-cloud-panel{
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+  min-height:294px;
+}
+.about-tag-cloud{
+  flex:1 1 auto;
+  min-height:250px;
+  align-content:center;
+}
+
+
+
+/* RULEOPS About sidebar fixed-gap and flexible-cloud alignment v2 */
+/* Keep every card gap identical. Let the topic cloud absorb remaining height
+   instead of distributing spare space between the sidebar cards. */
+@media (min-width:981px){
+  .about-grid>.secondary-column{
+    display:flex;
+    flex-direction:column;
+    align-self:stretch;
+    justify-content:flex-start;
+    gap:14px;
+    min-height:0;
+  }
+  .about-grid>.secondary-column>.about-tag-cloud-panel{
+    flex:1 1 294px;
+    min-height:294px;
+    margin-top:0;
+    box-sizing:border-box;
+  }
+}

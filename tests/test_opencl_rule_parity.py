@@ -30,6 +30,7 @@ RULE_CASES = {
     "*01": "abcd", "$!": "abc", "^!": "abc", "@a": "banana",
     "e-": "hELLO-wORLD", "sax": "banana", "i2X": "abcd", "o1X": "abcd",
     "v2-": "abcd", "B1!": "AZ", "31-": "a-b-c",
+    "N0sX": "mississippi", "N1eo": "seeds", "N3aX": "banana", "NAaX": "a" * 11,
 }
 
 

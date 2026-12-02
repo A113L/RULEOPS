@@ -651,6 +651,19 @@ def _py_apply_single_rule(rule, word):
             if out and 97 <= out[0] <= 122:
                 out[0] &= ~0x20
             w = out
+        elif cmd == 'N' and len(rule) >= 4:
+            # Hashcat NnXY: replace the zero-based nth occurrence of X with Y.
+            # The index is decoded with the same base-36 helper as other positions.
+            occurrence_index = _dg(rule[1])
+            match_byte, replacement_byte = ord(rule[2]), ord(rule[3])
+            if occurrence_index >= 0:
+                seen = 0
+                for index, value in enumerate(w):
+                    if value == match_byte:
+                        if seen == occurrence_index:
+                            w[index] = replacement_byte
+                            break
+                        seen += 1
         elif cmd == 'x' and len(rule)>=3:
             n, m = _dg(rule[1]), _dg(rule[2])
             if n >= 0 and m >= 0 and n + m <= len(w): w = w[n:n + m]

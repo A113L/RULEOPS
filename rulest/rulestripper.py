@@ -315,6 +315,18 @@ def _py_apply_single_rule(rule: str, word: str) -> Optional[str]:
         elif cmd in ('v', 'B') and len(rule)==3:
             p, ch = dg(rule[1]), ord(rule[2])
             w = apply_hashcat8_operator(cmd, w, p, ch)
+        elif cmd == 'N' and len(rule)==4:
+            # Hashcat 8.1 NnXY: replace the zero-based nth matching byte.
+            occurrence = dg(rule[1])
+            match_byte, replacement_byte = ord(rule[2]), ord(rule[3])
+            if occurrence >= 0:
+                seen = 0
+                for index, value in enumerate(w):
+                    if value == match_byte:
+                        if seen == occurrence:
+                            w[index] = replacement_byte
+                            break
+                        seen += 1
         elif cmd == 'e' and len(rule)>=2:
             sep = ord(rule[1]); out = []; upper_next = True
             for c in w:

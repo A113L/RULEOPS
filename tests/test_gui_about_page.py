@@ -131,3 +131,10 @@ def test_storage_intelligence_scrollbar_is_narrow_and_theme_scoped():
     css = (root / "web" / "styles.css").read_text(encoding="utf-8")
     assert '.storage-intelligence-panel::-webkit-scrollbar{width:7px;height:7px;}' in css
     assert '.storage-intelligence-panel{\n  scrollbar-width:thin;' in css
+
+
+def test_about_rule_helper_and_tag_cloud_describe_nth_replacement() -> None:
+    html = (app.ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    assert "zero-based NnXY replacement" in html
+    for tag in ("N-th Replace", "Nth Occurrence", "Rule Validation", "OpenCL Kernels", "Hashcat 8.1"):
+        assert f"<span>{tag}</span>" in html

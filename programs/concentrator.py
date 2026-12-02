@@ -1460,6 +1460,7 @@ _ONE_ARG_OPS_MIN  = frozenset([
     '+', '-', '.', ',', "'", 'z', 'Z', 'y', 'Y', 'e',
 ])
 _TWO_ARG_OPS_MIN  = frozenset(['s', 'i', 'o', 'x', 'O', '*', '3', 'v', 'B'])
+_THREE_ARG_OPS_MIN = frozenset(['N'])
 
 # Sentinel prefix for rules with unsupported opcodes.
 # Each such rule gets a UNIQUE signature ('__UNSUPPORTED__', rule_text) so that
@@ -1624,6 +1625,20 @@ def _min_apply_single(rule: str, word: str) -> Optional[str]:
             a = _min_arg_ord(rule, 1)
             b = _min_arg_ord(rule, 2 if rule[1] != '\\' else 5)
             w = [b if c == a else c for c in w]
+        elif cmd == 'N' and len(rule) >= 4:
+            # NnXY: replace the zero-based nth matching byte, if present.
+            occurrence = dg(rule[1])
+            _match_arg, replacement_pos = _min_read_arg_char(rule, 2)
+            match_byte = _min_arg_ord(rule, 2)
+            replacement_byte = _min_arg_ord(rule, replacement_pos)
+            if occurrence >= 0:
+                seen = 0
+                for index, value in enumerate(w):
+                    if value == match_byte:
+                        if seen == occurrence:
+                            w[index] = replacement_byte
+                            break
+                        seen += 1
         elif cmd == 'i' and len(rule) >= 3:
             p, ch = dg(rule[1]), _min_arg_ord(rule, 2)
             if 0 <= p <= len(w): w.insert(p, ch)
@@ -1731,6 +1746,12 @@ def _min_tokenize_rule(chain: str) -> List[str]:
             arg2, i3 = _min_read_arg_char(chain, i2)
             tokens.append(c + arg1 + arg2)
             i = i3
+        elif c in _THREE_ARG_OPS_MIN:
+            arg1, i2 = _min_read_arg_char(chain, i + 1)
+            arg2, i3 = _min_read_arg_char(chain, i2)
+            arg3, i4 = _min_read_arg_char(chain, i3)
+            tokens.append(c + arg1 + arg2 + arg3)
+            i = i4
         else:
             tokens.append(chain[i:])   # unknown — consume rest; _apply_single returns None
             break

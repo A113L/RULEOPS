@@ -50,6 +50,7 @@ RULEST_GPU_OPERATORS = frozenset(
     | ONE_CHAR_OPS
     | TWO_CHAR_OPS
     | NUM_CHAR_OPS
+    | NTH_REPLACE_OPS
 )
 
 

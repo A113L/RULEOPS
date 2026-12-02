@@ -314,6 +314,21 @@ static int apply_single_command(const unsigned char* in, int in_len,
         }
         return changed;
     }
+    if (cmd_len == 4 && cmd[0] == 'N') {
+        unsigned int occurrence = char_to_pos(cmd[1]);
+        *out_len = in_len;
+        for (int i=0;i<in_len;i++) out[i]=in[i];
+        if (occurrence != 0xFFFFFFFFU) {
+            unsigned int seen = 0;
+            for (int i=0;i<in_len;i++) {
+                if (in[i] == cmd[2]) {
+                    if (seen == occurrence) { out[i] = cmd[3]; changed = 1; break; }
+                    seen++;
+                }
+            }
+        }
+        return changed;
+    }
     *out_len = in_len; for (int i=0;i<in_len;i++) out[i]=in[i]; return 0;
 }
 void apply_hashcat_rule(const unsigned char* word, int word_len,
@@ -327,9 +342,9 @@ void apply_hashcat_rule(const unsigned char* word, int word_len,
     int pos = 0;
     while (pos < rule_len) {
         unsigned char cmd_char = rule[pos];
-        int cmd_len = 1;
-        if (cmd_char=='s'||cmd_char=='x'||cmd_char=='O'||cmd_char=='i'||cmd_char=='o'||
-            cmd_char=='*'||cmd_char=='3'||cmd_char=='v'||cmd_char=='B'||cmd_char=='%'||cmd_char=='=') {
+        int cmd_len = (cmd_char == 'N') ? 4 : 1;
+        if (cmd_char != 'N' && (cmd_char=='s'||cmd_char=='x'||cmd_char=='O'||cmd_char=='i'||cmd_char=='o'||
+            cmd_char=='*'||cmd_char=='3'||cmd_char=='v'||cmd_char=='B'||cmd_char=='%'||cmd_char=='=')) {
             cmd_len = 3;
         } else if (pos+1 < rule_len && (cmd_char=='T'||cmd_char=='D'||cmd_char=='L'||cmd_char=='R'||
                     cmd_char=='+'||cmd_char=='-'||cmd_char=='.'||cmd_char==','||cmd_char=='\''||

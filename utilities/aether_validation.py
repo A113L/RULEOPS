@@ -30,6 +30,7 @@ AETHER_TWO_BASE36 = frozenset("xO*")
 AETHER_ONE_CHAR = frozenset("$^@e")
 AETHER_TWO_CHAR = frozenset("s")
 AETHER_NUM_CHAR = frozenset("iovB3")
+AETHER_NTH_REPLACE = frozenset("N")
 
 
 @dataclass
@@ -70,6 +71,7 @@ def _parse_rule(rule: str) -> tuple[str, str, int, list[tuple[str, str]]]:
             or (op in AETHER_ONE_CHAR and len(args) == 1)
             or (op in AETHER_TWO_CHAR and len(args) == 2)
             or (op in AETHER_NUM_CHAR and len(args) == 2)
+            or (op in AETHER_NTH_REPLACE and len(args) == 3)
         )
         if not supported:
             return (

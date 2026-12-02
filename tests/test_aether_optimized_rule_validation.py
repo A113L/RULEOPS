@@ -20,12 +20,12 @@ def test_optimized_output_validation_keeps_only_valid_aether_rules():
 
     result = validate_rule_records(records)
 
-    assert [item["rule"] for item in result["valid_rules"]] == ["c @0 vD|", "h", "B1!"]
-    assert result["summary"]["benchmarkable_rules"] == 3
+    assert [item["rule"] for item in result["valid_rules"]] == ["c @0 vD|", "h", "B1!", "N0ab"]
+    assert result["summary"]["benchmarkable_rules"] == 4
     assert result["summary"]["invalid_rules"] == 1
     assert result["summary"]["cli_only_rules"] == 1
-    assert result["summary"]["unsupported_rules"] == 1
-    assert [item["record_number"] for item in result["issues"]] == [4, 5, 6]
+    assert result["summary"]["unsupported_rules"] == 0
+    assert [item["record_number"] for item in result["issues"]] == [4, 5]
 
 
 def test_optimized_output_validation_rejects_multiline_and_non_string_records():
@@ -91,15 +91,15 @@ def test_optimizer_writes_only_finally_validated_rules(tmp_path):
         line for line in optimized_path.read_text(encoding="utf-8").splitlines()
         if line and not line.lstrip().startswith("#")
     ]
-    assert saved_rules == ["u", "h"]
+    assert saved_rules == ["u", "N0ab", "h"]
 
     optimization_report = json.loads(
         (tmp_path / "optimized_rules_optimization_report.json").read_text(encoding="utf-8")
     )
-    assert [item["rule"] for item in optimization_report["selected_rules"]] == ["u", "h"]
+    assert [item["rule"] for item in optimization_report["selected_rules"]] == ["u", "N0ab", "h"]
     validation = optimization_report["rule_validation"]
-    assert validation["summary"]["benchmarkable_rules"] == 2
-    assert len(validation["rejected_rules"]) == 3
+    assert validation["summary"]["benchmarkable_rules"] == 3
+    assert len(validation["rejected_rules"]) == 2
 
 
 def test_aether_python38_annotations_and_validation_failure_artifacts_are_safe():

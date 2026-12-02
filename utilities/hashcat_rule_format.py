@@ -28,6 +28,7 @@ OPERATOR_ARGS: Dict[str, List[str]] = {
     's': ['char', 'char'],
     'i': ['num', 'char'], 'o': ['num', 'char'], '=': ['num', 'char'], '%': ['num', 'char'],
     '3': ['num', 'char'], 'v': ['num', 'char'], 'B': ['num', 'char'],
+    'N': ['num', 'char', 'char'],
     'X': ['num', 'num', 'num'],
     'e': ['char'],
 }

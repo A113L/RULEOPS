@@ -40,9 +40,10 @@ def test_supported_hashcat_chains_are_benchmarkable() -> None:
 
 
 def test_hashcat_8_operations_not_implemented_by_aether_are_separated() -> None:
-    for rule in ("N1eo", "~s?dX"):
-        result = _result(rule)
-        assert result["status"] == "unsupported", (rule, result)
+    assert _result("~s?dX")["status"] == "unsupported"
+    assert _result("N1eo")["status"] == "valid"
+    assert _result("NAaX")["status"] == "valid"
+    assert _result("N1e")["status"] == "invalid"
 
 
 def test_cli_only_rules_are_separated_from_rule_file_syntax() -> None:
@@ -125,6 +126,12 @@ def test_aether_kernel_executes_chains_and_has_room_for_hashcat_rule_lines() -> 
     assert "self.max_rule_len = 256" in source
     assert "apply_hashcat_rule(word, word_len, rule, rule_len" in source
     assert "cmd_char == ' ' || cmd_char == '\\t'" in source
+
+
+def test_nth_replace_is_benchmarkable_by_aether() -> None:
+    assert _result("N1eo")["status"] == "valid"
+    assert _result("NAaX")["status"] == "valid"
+    assert _result("N1e")["status"] == "invalid"
 
 
 def test_space_separated_hashcat_rule_chains_validate_as_one_rule() -> None:

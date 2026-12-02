@@ -612,6 +612,20 @@ def _apply_single(
             a = _arg_ord(rule, 1)
             b = _arg_ord(rule, pos2)
             w = [b if c == a else c for c in w]
+        elif cmd == 'N' and len(rule) >= 4:
+            # NnXY replaces only the zero-based nth occurrence of X with Y.
+            occurrence, match_pos = parg(rule, 1)
+            _match_arg, replacement_pos = _read_arg_char(rule, match_pos)
+            match_byte = _arg_ord(rule, match_pos)
+            replacement_byte = _arg_ord(rule, replacement_pos)
+            if occurrence >= 0:
+                seen = 0
+                for index, value in enumerate(w):
+                    if value == match_byte:
+                        if seen == occurrence:
+                            w[index] = replacement_byte
+                            break
+                        seen += 1
         elif cmd == 'i' and len(rule) >= 3:
             p, pos2 = parg(rule, 1)
             ch = _arg_ord(rule, pos2)
@@ -694,6 +708,7 @@ _ONE_ARG_OPS  = frozenset([
     'e',   # title-case by separator  (technically ≥1, but only 1 sep char)
 ])
 _TWO_ARG_OPS  = frozenset(['s', 'i', 'o', 'x', 'O', '*', '3', 'v', 'B'])
+_THREE_ARG_OPS = frozenset(['N'])
 
 
 def _read_arg_char(chain: str, pos: int) -> Tuple[str, int]:
@@ -758,6 +773,13 @@ def tokenize_rule(chain: str) -> List[str]:
             arg2, i3 = _read_arg_char(chain, i2)
             tokens.append(c + arg1 + arg2)
             i = i3
+
+        elif c in _THREE_ARG_OPS:
+            arg1, i2 = _read_arg_char(chain, i + 1)
+            arg2, i3 = _read_arg_char(chain, i2)
+            arg3, i4 = _read_arg_char(chain, i3)
+            tokens.append(c + arg1 + arg2 + arg3)
+            i = i4
 
         else:
             # Unknown opcode — consume the rest of the line as one token

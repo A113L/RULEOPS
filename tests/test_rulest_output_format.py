@@ -38,3 +38,7 @@ def test_cli_and_ui_expose_expanded_output_format():
     assert "output_format: 'line'" in js
     assert '"output_format": "--output-format"' in app_source
     assert 'Output format must be' in app_source
+
+
+def test_nth_replace_expands_as_a_three_argument_operator() -> None:
+    assert expand_hashcat_rule("N1eol") == "N1eo l"

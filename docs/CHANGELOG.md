@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased] — Hashcat 8.1 NnXY support across RULEOPS
+
+- Implemented `NnXY` (replace the zero-based nth occurrence of `X` with `Y`) in the RULEST and Rulestripper CPU interpreters, Rule Minimizer, and Concentrator.
+- Enabled NnXY in RULEST, Aether, Rule Ranker and CELF OpenCL interpreters and GPU-rule validation; added NnXY generation and CPU parity regression vectors.
+- Extended Concentrator's expanded-rule formatter/parser and Aether preflight validation for the three-operand command.
+- Updated the About Rule Helper description and expanded the About Tag Cloud with N-th replacement, occurrence, validation, OpenCL and Hashcat 8.1 topics.
+- Added regression coverage for valid and malformed NnXY commands, missing occurrences, base-36 index A, combined chains and About-page copy.
+
 ## [Unreleased] — Published ruleset quality benchmark
 
 - Added an English, charted comparison of RULEOPS-attributed rulesets against the remaining entries in the A113L benchmark, stratified by ruleset size and tool family. Included nine Sapphire rulesets as Concentrator-derived based on project-owner provenance clarification; documented source revision, duplicate rows, assumptions and limitations. See [Ruleset quality benchmark](engineering/RULESET_QUALITY_BENCHMARK.md).

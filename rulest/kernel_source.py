@@ -38,6 +38,7 @@ class GPUCompatibleRulesGenerator:
                 rules.add(f'v{n}{ch}')
                 rules.add(f'B{n}{ch}')
         for sep in '-_.,;:|/\\+*&^%$#@!~`': rules.add(f'e{sep}')
+        rules.update(('N0sX', 'N1sX', 'N0e3', 'N1e3', 'N0a@', 'N1a@', 'N0o0', 'N1eo', 'NAaX'))
         chars2 = string.ascii_letters+string.digits+'!@#$%^&*()_+-=[]{}|;:,.<>?/~'
         for n in digits:
             for sep in chars2: rules.add(f'3{n}{sep}')
@@ -376,6 +377,17 @@ int apply(const unsigned char *rs, int rl,
                 if (out[found+1] >= 'a' && out[found+1] <= 'z') out[found+1] -= 32;
                 else if (out[found+1] >= 'A' && out[found+1] <= 'Z') out[found+1] += 32;
                 changed = 1;
+            }}
+        }}
+    }} else if (rl == 4 && cmd == 'N') {{
+        int occurrence = dpos(rs[1]);
+        if (occurrence >= 0) {{
+            int seen = 0;
+            for (int i = 0; i < *ol; i++) {{
+                if (out[i] == rs[2]) {{
+                    if (seen == occurrence) {{ out[i] = rs[3]; changed = 1; break; }}
+                    seen++;
+                }}
             }}
         }}
     }}

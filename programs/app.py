@@ -4449,6 +4449,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self.require_authenticated(api=path.startswith("/api/")):
             return
 
+        if path == "/rule-helper.js":
+            self.serve_static("rule-helper.js", "text/javascript; charset=utf-8")
+            return
+
+
         if path == "/app.js":
             self.serve_static("app.js", "text/javascript; charset=utf-8")
         elif path == "/email-rule-extractor.html":
@@ -4811,6 +4816,8 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_tools_cancel()
         elif parsed.path == "/api/tools/topn-seeds":
             self.handle_topn_seeds()
+        elif parsed.path == "/api/rule-helper/apply":
+            self.handle_rule_helper_apply()
         elif parsed.path == "/api/control":
             self.handle_control()
         elif parsed.path == "/api/logs/clear":
@@ -4825,6 +4832,30 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_delete_duplicate_run_directories()
         else:
             self.send_error(404)
+
+    def handle_rule_helper_apply(self):
+        """Preview a Hashcat rule chain using RULEST's shared CPU reference."""
+        data = self.read_json_body(16 * 1024)
+        if self._body_read_failed:
+            return
+        if not isinstance(data, dict):
+            self.send_json({"error": "Expected a JSON object containing word and rule."}, 400)
+            return
+        word = data.get("word")
+        rule = data.get("rule")
+        if not isinstance(word, str) or not isinstance(rule, str):
+            self.send_json({"error": "Word Input and Rule Input must both be text values."}, 400)
+            return
+        try:
+            from utilities.rule_helper import apply_hashcat_rule
+            preview = apply_hashcat_rule(word, rule)
+        except ValueError as exc:
+            self.send_json({"error": str(exc)}, 400)
+            return
+        except Exception as exc:
+            self.send_json({"error": f"Rule preview failed: {type(exc).__name__}: {exc}"}, 500)
+            return
+        self.send_json({"ok": True, **preview})
 
     def require_authenticated(self, api=False, csrf=False):
         session = get_session(self)

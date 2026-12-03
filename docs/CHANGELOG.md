@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Documentation
+
+- Added a dedicated Rule Minimizer guide with probe-signature semantics, byte-level `L` / `BNX` collision example, CLI/UI usage, Unicode mode and interpreter limitations. Added direct Rule Minimizer and Rulestripper documentation links to the HTML documentation index.
+
 ## v2.7.0 — 2026-12-02
 
 ### Hashcat 8.1 NnXY support across RULEOPS

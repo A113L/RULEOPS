@@ -604,6 +604,8 @@ Full option list: `python programs/concentrator.py --help`.
 
 Rulestripper attempts to decompose TARGET words into BASE words and the Hashcat transformations that connect them. It is a multiprocessing CPU tool with shared memory; do not confuse it with RULEST's GPU search.
 
+For the extraction model, enabled families, positional limits, shared-memory design and detailed output semantics, see [Rulestripper quick decomposition](../engineering/RULESTRIPPER_QUICK_DECOMPOSITION.md).
+
 ### 7.1 Rulestripper in the UI
 
 Add a **BASE wordlist** and a **TARGET wordlist**. BASE is normalized to lowercase, as described by the UI field.
@@ -654,6 +656,8 @@ Full option list: `python programs/cli/run_rulestripper.py --help`.
 ## 8. Rule Minimizer — reducing equivalent rules
 
 Rule Minimizer compares rule signatures: for each rule, it computes transformation results on a set of test words. If two rules produce the same set of results for all probe words, it keeps the earlier rule in the file and removes the later one. This preserves the original ordering/ranking.
+
+For the detailed probe model, `LN` / `BNX` collision example, complete option reference, interpreter limits and output semantics, see the dedicated [Rule Minimizer guide](MINIMIZER.md).
 
 **Important limitation:** identical signatures on a finite probe set are not formal proof of equivalence for every possible word. For unusual datasets, add representative probe words or a probe file.
 

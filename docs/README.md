@@ -13,6 +13,8 @@ repository [README](../README.md).
 | Use all RULEOPS tools through the UI or CLI | [User guide — CLI + UI](guides/USER_GUIDE.md) |
 | Import a curated Hashcat rule file into RULEST CELF | [RULEST CELF seed files](guides/RULEST_CELF_SEEDS.md) |
 | Use the Rule Ranker CLI and web workflows | [Rule Ranker guide](guides/RANKER.md) |
+| Reduce behaviorally duplicate Hashcat rules with probe signatures | [Rule Minimizer guide](guides/MINIMIZER.md) |
+| Extract rule chains from BASE and TARGET wordlists | [Rulestripper quick decomposition](engineering/RULESTRIPPER_QUICK_DECOMPOSITION.md) |
 | Understand CELF exact scoring in Rule Ranker | [Rule Ranker CELF internals](engineering/CELF_RANKER.md) |
 | Profile Rule Ranker CELF runs | [CELF profiling](engineering/CELF_PROFILING.md) |
 | Compare published RULEOPS ruleset results with other benchmark entries | [Ruleset quality benchmark](engineering/RULESET_QUALITY_BENCHMARK.md) |
@@ -26,6 +28,7 @@ repository [README](../README.md).
 |---|---|
 | [User guide — CLI + UI](guides/USER_GUIDE.md) | End-to-end instructions for all UI tools, CLI commands, workflows, storage and troubleshooting |
 | [Rule Ranker](guides/RANKER.md) | `rank`, `handler` and `postprocess` commands, common pipelines, test coverage and web integration |
+| [Rule Minimizer](guides/MINIMIZER.md) | Probe signatures, input-dependent collisions, CLI and Control Center usage, multibyte mode, interpreter limits and output semantics |
 | [RULEST CELF seed files](guides/RULEST_CELF_SEEDS.md) | CLI and UI steps for adding a curated rules file as CELF candidates; validation, limits and the difference from Stage S seeds |
 | [Reusable input library](guides/INPUT_LIBRARY.md) | Persistent wordlist/rule storage, duplicate handling, selectors and cleanup behavior |
 | [PCFG corpus profile](guides/PCFG_PROFILE.md) | Input formats, profile fields, weighted metrics and profile comparisons |
@@ -44,6 +47,7 @@ repository [README](../README.md).
 | [Performance diagnostics](engineering/PERFORMANCE_DIAGNOSTICS.md) | Progress reporting for operations whose total work is not known in advance and safe performance comparisons |
 | [Ruleset quality benchmark](engineering/RULESET_QUALITY_BENCHMARK.md) | Published recovery and efficiency comparison by ruleset size and RULEOPS tool family |
 | [Aether benchmarking methodology](engineering/AETHER_BENCHMARKING.md) | GPU Kernel Time, End-to-End Time, throughput, statistical filtering, operator estimates and fastest-first selection |
+| [Rulestripper quick decomposition](engineering/RULESTRIPPER_QUICK_DECOMPOSITION.md) | BASE/TARGET decomposition model, extraction families, CLI options, performance design and output semantics |
 
 ## Operations and maintenance
 
@@ -68,7 +72,7 @@ docs/
 ├── README.md                 # this index
 ├── CHANGELOG.md              # chronological project history
 ├── index.html                # project website / landing page
-├── guides/                   # how-to and user-facing references
+├── guides/                   # how-to and user-facing references (including MINIMIZER.md)
 ├── engineering/              # algorithm, GPU and performance details
 └── operations/               # deployment, security and runtime behavior
 ```

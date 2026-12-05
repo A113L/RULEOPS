@@ -315,11 +315,18 @@ def load_candidate_rules(args):
     """
     rules = []
     if args.rules_file:
+        from utilities.hashcat_rule_validation import parse_hashcat_rule
         with open(args.rules_file, 'r', encoding='utf-8', errors='surrogateescape') as f:
             for line in f:
                 r = line.rstrip("\r\n")
-                if r and r != ':' and not r.startswith('#'):
-                    rules.append(r)
+                if not r or r == ':' or r.startswith('#'):
+                    continue
+                # A-string operands may contain spaces and other bytes. Keep
+                # valid A rules intact, but never let an unterminated/malformed
+                # A atom fall through to the legacy conservative scanner.
+                if 'A' in r and not parse_hashcat_rule(r).valid:
+                    continue
+                rules.append(r)
     elif args.ranking_csv:
         with open(args.ranking_csv, 'r', encoding='utf-8', newline='') as f:
             reader = csv.DictReader(f)

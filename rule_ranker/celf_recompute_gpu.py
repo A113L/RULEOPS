@@ -359,7 +359,6 @@ static int apply_single_command(const unsigned char* in, int in_len,
             payload[payload_len++] = cmd[i++];
         }}
         if (!closed || i != cmd_len || payload_len == 0) return 0;
-        if (cmd[1] != 'z' && insert_pos + payload_len - 1 > 35) return 0;
         if (in_len + payload_len >= MAX_OUTPUT_LEN) return -2;
         for (int i = 0; i < insert_pos; i++) out[i] = in[i];
         for (int i = 0; i < payload_len; i++) out[insert_pos + i] = payload[i];

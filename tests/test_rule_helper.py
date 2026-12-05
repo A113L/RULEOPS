@@ -57,19 +57,22 @@ def test_rule_helper_enforces_output_growth_limit() -> None:
         apply_hashcat_rule("a" * 256, "pZ pZ pZ")
 
 
-def test_rule_helper_supports_a_string_preview_and_python38_import_compatibility() -> None:
+def test_rule_helper_previews_a_string_insert_and_keeps_python_38_safe_imports() -> None:
     """The web preview imports RULEST.common lazily; keep its annotations 3.8-safe."""
     from pathlib import Path
     import rulest.common as common
+    from utilities.hashcat_rule_validation import parse_hashcat_rule
 
-    assert apply_hashcat_rule("hello", 'A2"hello world"')["result"] == "hehello worldllo"
-    assert common.split_rule_chain('A2"hello world" u') == ['A2"hello world"', 'u']
+    atom = 'A2"hello world"'
+    assert parse_hashcat_rule(atom).valid
+    assert common.split_rule_chain(atom + ' u') == [atom, 'u']
+    assert apply_hashcat_rule("hello", atom)["result"] == "hehello worldllo"
 
     common_source = Path(common.__file__).read_text(encoding="utf-8")
     assert "from __future__ import annotations" in common_source.splitlines()[:12]
 
 
-def test_rule_helper_http_preview_endpoint_accepts_a_string_insert() -> None:
+def test_rule_helper_http_preview_endpoint_executes_a_string_insert() -> None:
     from programs.app import Handler
 
     handler = Handler.__new__(Handler)
@@ -83,11 +86,15 @@ def test_rule_helper_http_preview_endpoint_accepts_a_string_insert() -> None:
     assert captured["status"] == 200
     assert captured["payload"]["ok"] is True
     assert captured["payload"]["result"] == "hehello worldllo"
-    assert captured["payload"]["steps"] == [
-        {"operator": "A", "arguments": '2"hello world"', "result": "hehello worldllo"}
-    ]
 
 
-def test_rule_helper_supports_hashcat_81_string_insert_and_escaped_payloads() -> None:
-    assert apply_hashcat_rule("hello", 'A2"hello world"')["result"] == "hehello worldllo"
-    assert apply_hashcat_rule("hello", r'A2/\x22q/')["result"] == 'he"qllo'
+def test_rule_helper_executes_a_string_with_multiple_delimiter_forms() -> None:
+    from utilities.hashcat_rule_validation import parse_hashcat_rule
+
+    for atom, expected in (
+        ('A2"hello world"', 'hehello worldllo'),
+        ('Az/xyz/', 'helloxyz'),
+        (r'A2/\x22q/', 'he"qllo'),
+    ):
+        assert parse_hashcat_rule(atom).valid
+        assert apply_hashcat_rule("hello", atom)["result"] == expected

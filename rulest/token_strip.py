@@ -19,6 +19,7 @@ from multiprocessing.shared_memory import SharedMemory
 from array import array
 from collections import defaultdict
 
+
 from tqdm import tqdm
 
 from . import worker_state
@@ -33,7 +34,9 @@ from .common import (
 )
 from .hashing import fast_fnv1a_hash_64
 from .tokenstrip_hashset import FlatHashSet64
-from utilities.hashcat_rule_ops import extract_hashcat_string_insert_rules
+
+# Stage-0 Token-Strip budget applies to ordinary reverse-extracted rules only.
+DEFAULT_TOKEN_STRIP_MAX_RULES = 2_500_000
 
 # ---------------------------------------------------------------------------
 # Compact Bloom filter for base-wordlist membership (Stage 0 only)
@@ -557,7 +560,7 @@ _P0_WORKER_CONFIG = None
 
 
 def _worker_init_p0(membership_spec, data_name, offsets_name, word_count, byte_length,
-                    word_encoding, max_depth, min_len, max_amb, max_pre, max_suf, string_insert_only=False):
+                    word_encoding, max_depth, min_len, max_amb, max_pre, max_suf):
     """Attach workers to the shared membership index and packed target words."""
     global _P0_WORD_BUFFER, _P0_WORKER_CONFIG
     if isinstance(membership_spec, tuple) and membership_spec:
@@ -578,10 +581,7 @@ def _worker_init_p0(membership_spec, data_name, offsets_name, word_count, byte_l
     _P0_WORD_BUFFER = PackedWordBuffer.attach(
         data_name, offsets_name, word_count, byte_length, encoding=word_encoding
     )
-    _P0_WORKER_CONFIG = (
-        max_depth, min_len, max_amb, max_pre, max_suf,
-        bool(string_insert_only), word_encoding,
-    )
+    _P0_WORKER_CONFIG = (max_depth, min_len, max_amb, max_pre, max_suf, word_encoding)
     # Shared memory must be closed in every spawned worker.  The owner process
     # alone unlinks the segments after the Pool has shut down.
     atexit.register(_worker_close_p0)
@@ -604,7 +604,7 @@ def _worker_close_p0():
 
 
 def _process_one_word_p0(word, base_set, max_depth, min_len, max_amb, max_pre, max_suf,
-                         string_insert_only=False, word_encoding="utf-8"):
+                         word_encoding="utf-8"):
     found = set()
     if not word:
         return found
@@ -613,16 +613,6 @@ def _process_one_word_p0(word, base_set, max_depth, min_len, max_amb, max_pre, m
     except (UnicodeEncodeError, LookupError):
         return found
     if word_byte_length > MAX_WORD_LEN:
-        return found
-    if max_depth >= 1:
-        # A-string extraction is data-driven: derive every valid insertion
-        # from real BASE/TARGET pairs rather than a tiny built-in sample list.
-        # It deliberately ignores the token-strip min-stem preference; a
-        # one-byte BASE stem is still a valid Hashcat A source.
-        found.update(extract_hashcat_string_insert_rules(
-            word, base_set, min_stem_len=1, encoding=word_encoding,
-        ))
-    if string_insert_only:
         return found
     nd = sum(1 for c in word if c.isdigit())
     na = sum(1 for c in word if c.isalpha())
@@ -649,8 +639,7 @@ def _process_range_p0(word_range):
     start, stop = word_range
     if _P0_WORD_BUFFER is None or _P0_WORKER_CONFIG is None:
         raise RuntimeError("Stage-0 worker was not initialized")
-    (max_depth, min_len, max_amb, max_pre, max_suf,
-     string_insert_only, word_encoding) = _P0_WORKER_CONFIG
+    (max_depth, min_len, max_amb, max_pre, max_suf, word_encoding) = _P0_WORKER_CONFIG
     base_set = worker_state.p0_worker_base_set
     found = set()
     processed_stop = start
@@ -660,7 +649,6 @@ def _process_range_p0(word_range):
         word = _P0_WORD_BUFFER[index]
         found.update(_process_one_word_p0(
             word, base_set, max_depth, min_len, max_amb, max_pre, max_suf,
-            string_insert_only=string_insert_only,
             word_encoding=word_encoding,
         ))
         processed_stop = index + 1
@@ -703,28 +691,32 @@ def _generate_toggle_chain_seeds(max_depth):
 def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=4,
                               max_prefix_len=4, max_suffix_len=4, max_leet_ambiguity=3,
                               workers=0, chunk_size=0, bloom_mb=0, start_method=None,
-                              string_insert_only=False):
+                              max_rules=DEFAULT_TOKEN_STRIP_MAX_RULES):
     """Extract Stage-0 rules using shared-memory word and membership buffers.
 
     Target tasks contain only ``(start, stop)`` word-index ranges.  When the
     loader supplied a :class:`SharedWordList`, workers attach directly to its
     existing UTF-8/Latin-1 byte and uint64-offset segments without repacking it.
-    The base-word membership table is also shared; no Python ``set[str]`` is
-    pickled into each Windows ``spawn`` worker. A-string extraction is part of
-    the normal pass; ``string_insert_only`` selects the same workers for the
-    always-on RULEST A-string stage without running broader Token-Strip modes.
+    The base-word membership table is also shared, so no Python ``set[str]`` is
+    pickled into each Windows ``spawn`` worker. This Stage-0 pass generates
+    ordinary reverse-extracted rules only. Hashcat 8.1 A-string insertions are
+    generated exclusively by the dedicated Stage-S family and never consume
+    this Stage-0 rule budget.
     """
     if max_depth <= 0:
         max_depth = MAX_HASHCAT_CHAIN
     n_workers = safe_worker_count(workers or mp.cpu_count())
     n_words = len(target_words)
-    if n_words == 0:
+    max_rules = max(0, int(max_rules))
+    if n_words == 0 or max_rules == 0:
         return []
     if start_method is None:
         start_method = "fork" if hasattr(os, "fork") else "spawn"
     if chunk_size <= 0:
         chunk_size = max(500, n_words // (n_workers * 4) + 1)
-    chunk_size = max(1, int(chunk_size))
+    # Keep worker-return payloads bounded so the parent never has to retain a
+    # large overshoot past the configured global rule budget.
+    chunk_size = max(1, min(int(chunk_size), 512))
 
     # The previous fast RULEST path used CPython's native set[str] for exact
     # membership. Its hashing/probing runs in optimized C, whereas FlatHashSet64
@@ -828,7 +820,6 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
             max_leet_ambiguity,
             max_prefix_len,
             max_suffix_len,
-            string_insert_only,
         )
         with ctx.Pool(
             processes=n_workers,
@@ -845,7 +836,7 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
                 t0 = time.time()
                 words_done = 0
                 quit_draining = False
-                for start, stop, result in pool.imap_unordered(
+                for start, stop, result in pool.imap(
                     _process_range_p0,
                     _iter_word_ranges(n_words, chunk_size),
                     chunksize=1,
@@ -862,6 +853,13 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
                         refresh=False,
                     )
                     pbar.update(completed_words)
+                    if len(found) >= max_rules:
+                        # Keep a deterministic prefix and stop scheduling more
+                        # work. A-string candidates are generated only in Stage S.
+                        found = set(sorted(found)[:max_rules])
+                        pool.terminate()
+                        log_info(f"[S0]    Token-Strip reached its {max_rules:,}-rule budget")
+                        break
                     if _kb.poll() and not quit_draining:
                         # Stop accepting new work, but drain tasks already queued.
                         # Each worker sees the shared q command at its next word
@@ -881,7 +879,7 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
                 base_set.membership_index = None
         worker_state.p0_worker_base_set = set()
 
-    return sorted(found)
+    return sorted(found)[:max_rules]
 
 def _log_token_strip_stats(n_words, rules, inject_sbd):
     if not rules:

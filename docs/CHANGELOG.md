@@ -2,15 +2,16 @@
 
 ## [Unreleased]
 
-### Hashcat 8.1 AN"STR" string insertion across RULEOPS
+### Hashcat 8.1 A-string support and Stage-S-only candidate generation
 
-- Replaced RULEST's fixed A-string sample list with data-driven extraction from every BASE/TARGET pair. RULEST now scans candidate byte spans at valid Hashcat positions and on append, even when the optional Token-Strip heuristics are disabled.
-- Unified reverse A-string extraction between RULEST Stage 0 and Rulestripper. Extraction covers one- through 31-byte payloads, short BASE stems, safe per-payload delimiters, UTF-8 or the active wordlist byte encoding, and byte-exact `\xHH` output.
-- Preserved Hashcat's actual rule-file constraints rather than imposing extra application-specific limits: A-string payload bytes count toward Hashcat's 31-operation maximum; numeric insertion positions remain 0..Z, with `z` used for append.
-- Implemented shared parsing and byte-exact application of `AN<delimiter>STR<delimiter>`, including arbitrary delimiters, embedded spaces, UTF-8 payloads, `\xHH` escapes and Hashcat's escaped-delimiter termination rule.
-- Enabled string insertion in RULEST and Rulestripper CPU interpreters, Rule Minimizer, Concentrator, Rule Helper, Rule Ranker post-processing, Aether validation and the RULEST, Rule Ranker, CELF and Aether OpenCL interpreters.
-- Preserved A-string operands in rule-file loading, seed/CELF loading, chain tokenization, GPU packing and result serialization; updated the Rule Helper, Aether and About-page capability descriptions.
-- Added regression coverage for compact and chained rules, delimiter-as-space, escaped delimiters, UTF-8 payloads, CPU program parity, file loaders and OpenCL source compilation.
+- Keep `AN<delimiter>STR<delimiter>` as a supported Hashcat 8.1 rule atom in the shared parser, tokenizer and validator. Parsing preserves embedded whitespace, custom delimiters, literal UTF-8 payloads and `\xHH` byte escapes; payload positions and lengths remain byte-oriented and subject to Hashcat's 31-operation rule limit.
+- Preserve execution for explicitly supplied A-string rules in the CPU interpreters used by RULEST, Rule Helper preview, Rulestripper replay, Rule Minimizer and Concentrator, and in the OpenCL interpreters used by RULEST, Rule Ranker/CELF and Aether. Rulestripper can replay supplied A-string atoms but deliberately does not reverse-extract every possible inserted substring.
+- Generate automatic A-string candidates only in RULEST's dedicated **Stage S · A-String Insertion** family. Stage 0 / Token-Strip does not generate A-string candidates, and the generated Stage-S family is not injected into the Stage-1 atomic sweep. Explicit A-string rules supplied by the user remain valid inputs and can be evaluated through the normal supported single-rule paths.
+- Rank a broad baseline of common password/token, name, keyboard, sequence, date and numeric strings together with TARGET-derived byte fragments and multi-word windows. Expand selected payloads across Hashcat insertion positions `0`–`Z` plus append position `z`; do not exhaustively enumerate all substrings from every BASE/TARGET pair.
+- Add the independent `--stage-s-a-string-max-rules` budget (default **500,000**, maximum **2,500,000**, with `0` disabling this family). `--token-strip-max-rules` remains a separate budget for ordinary Stage-0 Token-Strip rules. The Control Center exposes an independent Stage-S family switch and numeric limit; `--disable-stage-s-a-strings` disables only A-string generation.
+- Stream the Stage-S family to OpenCL in bounded batches. Multi-GPU runs shard compact payloads across devices, and BASE/Bloom buffers are reused between batches instead of materializing or uploading the complete expanded rule family at once.
+- Score generated A-string candidates in their dedicated Stage-S GPU pass and merge their hit counts into the run results. Keep these generated atoms out of random Stage-2/GA chain composition. This generation path is separate from Rule Ranker/CELF execution of explicitly supplied A-string candidates.
+- Added regression coverage for parsing and execution, Stage-S-only generation, Token-Strip isolation, explicit user-supplied A rules, payload ranking, batch streaming, multi-GPU dispatch and OpenCL interpreter parity.
 
 ### Documentation
 

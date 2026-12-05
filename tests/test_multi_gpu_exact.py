@@ -79,3 +79,33 @@ def test_shutdown_releases_run_references_before_terminating_workers():
     multi.shutdown()
 
     assert events == ["release", "release", "terminate", "terminate"]
+
+
+def test_multi_gpu_chain_readiness_prepares_only_the_requested_chain_pool():
+    class ReadinessEngine:
+        def __init__(self):
+            self.bloom_buf = None
+            self.program = None
+            self.calls = []
+
+        def upload_bloom_filter(self, bloom):
+            self.calls.append(("bloom", bloom))
+            self.bloom_buf = object()
+
+        def compile_kernel(self):
+            self.calls.append(("compile",))
+            self.program = object()
+            return True
+
+        def prepare_rule_pool(self, chains):
+            self.calls.append(("prepare", list(chains)))
+
+        def ensure_rules_ready(self, _rules):
+            raise AssertionError("must not upload the full Stage-1 rule pool")
+
+    engine = ReadinessEngine()
+    MultiGPUEngine._ensure_engine_ready(MultiGPUEngine({}), engine, "bloom", ["u c", "A2\"payload\""])
+
+    assert ("bloom", "bloom") in engine.calls
+    assert ("compile",) in engine.calls
+    assert ("prepare", ["u c", "A2\"payload\""]) in engine.calls

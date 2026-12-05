@@ -56,12 +56,12 @@ questions:
 
 | Tool | Purpose |
 |---|---|
-| **RULEST** | Generates candidate rule sets from BASE/TARGET wordlist pairs (automatic Hashcat 8.1 A-string extraction, optional broader Token-Strip pass and genetic-algorithm refinement), GPU-accelerated. |
+| **RULEST** | Generates candidate rule sets from BASE/TARGET wordlist pairs (optional Token-Strip pass and genetic-algorithm refinement), GPU-accelerated. Hashcat 8.1 A-string insertions are generated only as a dedicated Stage-S family and evaluated in bounded OpenCL batches. |
 | **Rule Ranker** | Scores a candidate `.rule` file against a wordlist + cracked-password list; supports an adaptive multi-armed-bandit (MAB) mode and a legacy exhaustive mode. |
 | **Ranker CELF optimizer** | Runs greedy/CELF max-coverage selection over ranked candidates using GPU recomputation for exact marginal-coverage scoring and host-side candidate coordination. |
 | **Concentrator** | Extracts, generates, and cleans rule collections from existing material. |
 | **Aether** | Benchmarks Hashcat rule throughput on an OpenCL GPU using device-side event profiling, reports separate GPU Kernel Time and host End-to-End Time metrics, produces per-file dashboards, and can build a fastest-first ruleset under a cumulative GPU-kernel-time budget. |
-| **Rulestripper** | Empirically derives rule chains by decomposing TARGET words into BASE-word stems and transformations (14 extraction modes). |
+| **Rulestripper** | Empirically derives rule chains by decomposing TARGET words into BASE-word stems and transformations (multiple extraction modes). |
 | **PCFG Corpus Profiler** | Produces aggregate-only length and character-class statistics for password-security auditing; it does not emit candidate values or rules. |
 | **Rule Minimizer** | Removes functionally/behaviorally equivalent rules by comparing their output over a probe word set. |
 | **Email Rule Extractor** | Browser-only utility that derives candidate rules from email-address-style naming patterns. |
@@ -71,18 +71,35 @@ job monitor, run-storage manager, download area); each is also runnable as a
 standalone CLI.
 
 
-Hashcat 8.0 byte-oriented rule operators (`h`, `H`, `S`, `vNX`, `BNX`) and
-Hashcat 8.1 operators (`NnXY`, `AN"STR"` string insertion) are supported by the
-shared RULEOPS CPU interpreters. `AN"STR"` supports arbitrary delimiters,
-embedded whitespace, UTF-8 payloads and `\xHH` byte escapes; payload length and
-insertion positions are measured in bytes. RULEST and Rulestripper reverse-extract
-A-string rules from actual BASE/TARGET pairs instead of relying on a fixed sample
-list. RULEST runs this focused extraction pass by default, even when the optional
-Token-Strip heuristics are disabled. The extractor honours Hashcat's native
-31-operation and insertion-position constraints. OpenCL execution is supported in
-RULEST, Rule Ranker, CELF and Aether. Aether preflight validation separately
-identifies malformed, CLI-only, and valid rules that its interpreter cannot
-execute.
+Hashcat 8.0 byte-oriented rule operators (`h`, `H`, `S`, `vNX`, `BNX`),
+Hashcat 8.1 `NnXY`, and `AN<delimiter>STR<delimiter>` are supported by the
+relevant RULEOPS CPU/OpenCL backends. A-string rules support literal UTF-8
+payloads, `\xHH` byte escapes, custom delimiters, and embedded whitespace.
+
+RULEST does **not** generate A-string candidates in Stage 0 / Token-Strip or
+Stage 1. Hashcat 8.1 `AN<delimiter>STR<delimiter>` candidates are generated
+exclusively by a dedicated **Stage-S A-String Insertion family**. Its separate
+`--stage-s-a-string-max-rules` budget defaults to **500,000 rules** (maximum
+2,500,000) and is independent of `--token-strip-max-rules`, which applies only
+to ordinary Stage-0 reverse extraction. The UI provides a separate A-string
+family switch; the CLI equivalent is `--disable-stage-s-a-strings`.
+
+The Stage-S family ranks a broad set of common password/token priors (names,
+common password fragments, keyboard patterns, sequences, seasons, months,
+numeric/date patterns and other tokens) together with byte fragments and
+multi-word windows observed in TARGET. Selected payloads are expanded across
+Hashcat positions `0`–`Z` and append position `z`. The family is streamed to
+OpenCL in bounded rule batches; it does not materialize the full expanded pool
+or upload millions of rules at once. Multi-GPU runs shard compact payloads
+between devices, with each device evaluating its own bounded batches against
+BASE. A-string atoms remain independent candidates and are not injected into
+random Stage-2/GA chains.
+
+The shared parser, validators and CPU/OpenCL interpreters continue to support
+explicitly supplied A-string rules in Rule Helper, Rule Ranker, CELF, Aether,
+Concentrator, Minimizer and Rulestripper. Rulestripper can replay supplied
+A-string rules, but does not exhaustively reverse-extract every possible
+inserted substring.
 
 ## Architecture overview
 

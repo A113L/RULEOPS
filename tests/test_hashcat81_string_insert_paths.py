@@ -4,99 +4,116 @@ from argparse import Namespace
 
 
 def test_a_operator_parsing_and_hashcat_delimiter_semantics() -> None:
-    from utilities.hashcat_rule_validation import parse_hashcat_rule, tokenize_hashcat_rule
-    from utilities.hashcat_rule_ops import parse_hashcat_string_insert, apply_hashcat_string_insert
+    from utilities.hashcat_rule_validation import (
+        parse_hashcat_rule, tokenize_hashcat_rule, validate_rule_for_gpu,
+    )
 
-    # An escaped byte equal to the delimiter closes the A operand; it is not
-    # inserted into the payload. Any following opcode starts a new atom.
     escaped_close_chain = r'A2"foo\x22u'
     parsed = parse_hashcat_rule(escaped_close_chain)
     assert parsed.valid, parsed.reason
     assert tokenize_hashcat_rule(escaped_close_chain) == (r'A2"foo\x22', 'u')
-    assert parse_hashcat_string_insert(r'A2"foo\x22') == (2, b'foo')
-    assert bytes(apply_hashcat_string_insert(b'hello', r'A2"foo\x22')) == b'hefoollo'
+    assert validate_rule_for_gpu(escaped_close_chain)
 
-    # Use a different delimiter when the quote byte itself must be payload.
-    assert parse_hashcat_string_insert(r'A2/\x22q/') == (2, b'"q')
-    assert bytes(apply_hashcat_string_insert(b'hello', r'A2/\x22q/')) == b'he"qllo'
+    # A different delimiter allows a literal quote byte inside the payload.
+    assert parse_hashcat_rule(r'A2/\x22q/').valid
+    assert validate_rule_for_gpu(r'A2/\x22q/')
 
     # A space may be the delimiter and must survive file-line trimming.
     spaced = 'A2 x '
     assert parse_hashcat_rule(spaced).valid
     assert tokenize_hashcat_rule(spaced) == (spaced,)
-    assert parse_hashcat_string_insert(spaced) == (2, b'x')
-    assert bytes(apply_hashcat_string_insert(b'hello', spaced)) == b'hexllo'
+    assert validate_rule_for_gpu(spaced)
 
-    # The escaped delimiter at the beginning is an empty payload, which Hashcat
-    # rejects rather than treating as a literal inserted quote.
+    # An escaped delimiter at the beginning closes an empty payload, invalid.
     assert not parse_hashcat_rule(r'A2"\x22').valid
 
 
-def test_a_operator_works_across_cpu_programs_and_rule_helper() -> None:
-    from programs.concentrator import _min_apply_single, _min_apply_chain, HashcatRuleCleaner, _rule_tokens
+def test_a_operator_executes_across_cpu_programs_and_rule_helper() -> None:
+    from programs.concentrator import (
+        _min_apply_single, _min_apply_chain, HashcatRuleCleaner, _rule_tokens,
+    )
     from programs.minimizer import apply_chain as minimizer_apply_chain
     from rulest.common import py_apply_chain as rulest_apply_chain
     from rulest.rulestripper import py_apply_chain as rulestripper_apply_chain
     from utilities.hashcat_rule_format import expand_hashcat_rule
     from utilities.rule_helper import apply_hashcat_rule
+    from utilities.hashcat_rule_validation import parse_hashcat_rule
 
     atom = 'A2"x y"'
+    assert parse_hashcat_rule(atom).valid
+    assert _rule_tokens('A2 x ') == ['A2 x ']
+    assert HashcatRuleCleaner.validate_rule('A2 x ')
+    assert expand_hashcat_rule(atom) == atom
+
     expected = 'hex yllo'
     assert rulest_apply_chain(atom, 'hello') == expected
     assert rulestripper_apply_chain(atom, 'hello') == expected
     assert _min_apply_chain(atom, 'hello') == expected
     assert minimizer_apply_chain(atom, 'hello') == expected
     assert _min_apply_single(atom, 'hello') == expected
-    assert _rule_tokens('A2 x ') == ['A2 x ']
-    assert HashcatRuleCleaner.validate_rule('A2 x ')
-    assert expand_hashcat_rule(atom) == atom
+    assert apply_hashcat_rule('hello', atom)['result'] == expected
 
-    unicode_result = apply_hashcat_rule('hello', 'A2"맕맕"')['result']
-    assert unicode_result == 'he맕맕llo'
-    assert apply_hashcat_rule('hello', r'A2/\x22q/')['result'] == 'he"qllo'
+    # UTF-8 literal payloads and escaped bytes remain byte-exact in preview.
+    assert apply_hashcat_rule('hello', 'A2"맕맕"')['result'] == 'he맕맕llo'
+    assert apply_hashcat_rule('hello', r'A2/hello\x20world/') ['result'] == 'hehello worldllo'
 
 
-def test_a_operator_is_preserved_by_rule_file_loaders(tmp_path) -> None:
+def test_a_operator_is_supported_by_ranker_celf_and_aether_loaders(tmp_path) -> None:
     from rule_ranker.ranker import load_rules
     from rule_ranker.ranker_postprocess import load_candidate_rules
     from rulest.celf_seed_rules import load_celf_seed_rules
     from utilities.aether_validation import validate_rule_file
+    from utilities.hashcat_rule_validation import validate_rule_for_gpu
 
     rules_path = tmp_path / 'a_string.rule'
-    rules_path.write_text('A2 x \nA2"맕맕"\nA2"foo\\x22u\n', encoding='utf-8')
+    rules_path.write_text(
+        'A2 x \nA2"맕맕"\nA2"foo\\x22u\nA2"unterminated\nc\n',
+        encoding='utf-8',
+    )
+    valid = ['A2 x ', 'A2"맕맕"', 'A2"foo\\x22u', 'c']
+    assert all(validate_rule_for_gpu(rule) for rule in valid)
 
-    # Rule Ranker and post-processing preserve UTF-8 bytes and trailing-space
-    # delimiters when loading their .rule inputs.
     ranked = load_rules(str(rules_path))
-    assert [item['rule_data'] for item in ranked] == ['A2 x ', 'A2"맕맕"', r'A2"foo\x22u']
+    assert {item['rule_data'] for item in ranked} == set(valid)
 
     candidate_rules = load_candidate_rules(Namespace(
         rules_file=str(rules_path), ranking_csv=None, candidates=None,
     ))
-    assert candidate_rules == ['A2 x ', 'A2"맕맕"', r'A2"foo\x22u']
+    assert set(candidate_rules) == set(valid)
 
     celf_rules, stats = load_celf_seed_rules([rules_path], max_rules=10)
-    assert celf_rules == ['A2 x ', 'A2"맕맕"', r'A2"foo\x22u']
-    assert stats.valid == 3
+    assert set(celf_rules) == set(valid)
+    assert stats.valid == len(valid)
 
-    # RULEST's optional Stage-S seed loader must retain trailing-space
-    # delimiters and raw UTF-8 A payloads too.
     from rulest.extractor import GPUExtractor
     from rulest.common import HashcatRuleValidator
     extractor = GPUExtractor.__new__(GPUExtractor)
     extractor.seed_rules_file = str(rules_path)
     extractor.validator = HashcatRuleValidator()
-    assert extractor.load_seed_rules() == ['A2 x ', 'A2"맕맕"', r'A2"foo\x22u']
+    assert set(extractor.load_seed_rules()) == set(valid)
 
-    aether_report = validate_rule_file(rules_path)
-    assert aether_report['summary']['benchmarkable_rules'] == 3
-    assert aether_report['summary']['invalid_rules'] == 0
-    assert aether_report['summary']['unsupported_rules'] == 0
+    report = validate_rule_file(rules_path)
+    assert report['summary']['benchmarkable_rules'] == len(valid)
+    assert report['summary']['invalid_rules'] == 1
+    assert report['summary']['unsupported_rules'] == 0
 
 
-def test_a_operator_is_reported_in_frontend_capability_copy() -> None:
+def test_a_operator_opencl_interpreters_include_real_execution_branches() -> None:
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
-    html = (root / 'web' / 'index.html').read_text(encoding='utf-8')
-    assert 'AN&lt;delimiter&gt;STR&lt;delimiter&gt;' in html
-    assert 'NnXY' in html
+    sources = {
+        'Aether': (root / 'programs' / 'aether.py').read_text(encoding='utf-8'),
+        'Rule Ranker': (root / 'rule_ranker' / 'ranker.py').read_text(encoding='utf-8'),
+        'CELF': (root / 'rule_ranker' / 'celf_recompute_gpu.py').read_text(encoding='utf-8'),
+        'RULEST': (root / 'rulest' / 'kernel_source.py').read_text(encoding='utf-8'),
+    }
+    assert "cmd_char == 'A'" in sources['Aether']
+    assert "cmd_char == 'A'" in sources['Rule Ranker']
+    assert "cmd_char == 'A'" in sources['CELF']
+    assert "cmd == 'A'" in sources['RULEST']
+
+
+def test_rulestripper_does_not_exhaustively_reverse_extract_a_strings() -> None:
+    from rulest.rulestripper import _extract_hashcat8_mode
+    assert not any(rule.startswith('A') for rule in _extract_hashcat8_mode('hexyllo', {'hello'}, 1, 3))
+    assert not any(rule.startswith('A') for rule in _extract_hashcat8_mode('helloxy', {'hello'}, 1, 3))

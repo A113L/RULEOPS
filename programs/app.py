@@ -175,12 +175,14 @@ VALUE_OPTIONS = {
     "max_chains": "--max-chains", "bloom_mb": "--bloom-mb",
     "topn_n": "--topn-n", "topn_max_seeds": "--topn-max-seeds",
     "topn_inject_cap": "--topn-inject-cap",
+    "stage_s_a_string_max_rules": "--stage-s-a-string-max-rules",
     "token_strip_min_stem": "--token-strip-min-stem",
     "token_strip_max_prefix": "--token-strip-max-prefix",
     "token_strip_max_suffix": "--token-strip-max-suffix",
     "token_strip_min_leet_amb": "--token-strip-min-leet-amb",
     "token_strip_workers": "--token-strip-workers",
     "token_strip_chunk_size": "--token-strip-chunk-size",
+    "token_strip_max_rules": "--token-strip-max-rules",
     "token_strip_bloom_mb": "--token-strip-bloom-mb",
     "genetic_generations": "--genetic-generations", "genetic_pop": "--genetic-pop",
     "genetic_elite": "--genetic-elite", "select_mode": "--select-mode",
@@ -3158,6 +3160,10 @@ def build_command(options: dict, run_dir: Path):
     for key, flag in BOOL_OPTIONS.items():
         if options.get(key):
             cmd.append(flag)
+    # The A-string family is enabled by default; the UI exposes a positive
+    # switch while the CLI flag is deliberately negative.
+    if options.get("stage_s_a_string_enabled", True) is False:
+        cmd.append("--disable-stage-s-a-strings")
     # Minimization remains enabled by default for backwards compatibility.
     # The UI exposes a positive toggle, while the CLI uses --no-minimize.
     if options.get("minimize_rules", True) is False:

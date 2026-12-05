@@ -60,11 +60,11 @@ def test_shared_parser_recognizes_every_rulest_backend_operator() -> None:
         "i0x": "i",
         "o0x": "o",
         "v0x": "v",
-        "A0/x/": "A",
         "B0x": "B",
         "30x": "3",
         "N1eo": "N",
         "NAaX": "N",
+        'A2"xy"': "A",
     }
     assert {rule[0] for rule in examples} == RULEST_GPU_OPERATORS
     for rule in examples:
@@ -108,6 +108,7 @@ def test_rule_file_class_operators_are_valid_and_gpu_profile_rejects_unimplement
         assert not validate_rule_for_gpu(rule)  # RULEST does not implement class operators
 
     assert is_valid_hashcat_rule_syntax("A0/xy/")
+    assert parse_hashcat_rule("A0/xy/").valid
     assert validate_rule_for_gpu("A0/xy/")
     assert is_valid_hashcat_rule_syntax("N1eo")
     assert validate_rule_for_gpu("N1eo")
@@ -127,8 +128,10 @@ def test_hashcat_expanded_operation_limit_is_31() -> None:
 
 def test_insert_string_rejects_positions_beyond_z_but_z_append_is_valid() -> None:
     assert parse_hashcat_rule("AZ/x/").valid
-    assert not parse_hashcat_rule("AZ/xy/").valid
+    # Z is the final base-36 insertion position (35); lowercase z means append.
+    assert parse_hashcat_rule("AZ/xy/").valid
     assert parse_hashcat_rule("Az/xy/").valid
+    assert not parse_hashcat_rule("Aa/xy/").valid
 
 
 def test_literal_space_operand_is_not_discarded_as_a_separator() -> None:

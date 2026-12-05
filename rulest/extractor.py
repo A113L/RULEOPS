@@ -1,9 +1,9 @@
 """
 GPUExtractor: the top-level pipeline orchestrator. Wires together device
-selection, Stage 0 (token-strip), Stage 1 (single-rule GPU sweep), Stage S
-(built-in numeric/pattern seed families A-Q), Stage 2 (rule-chain GPU search),
-and Stage 3 (--genetic) into one `extract_rules()` call, and owns the
-single-vs-multi-GPU decision.
+selection, Stage 0 (ordinary Token-Strip), Stage 1 (single-rule GPU sweep),
+Stage S (built-in seed families A-Q plus the dedicated A-string insertion
+family), Stage 2 (rule-chain GPU search), and Stage 3 (--genetic) into one
+`extract_rules()` call, and owns the single-vs-multi-GPU decision.
 """
 import time
 from collections import Counter, defaultdict
@@ -23,6 +23,7 @@ from .token_strip import (
     extract_token_strip_rules, _log_token_strip_stats, _generate_toggle_chain_seeds,
 )
 from .profiling import stage_profiler
+from .a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES, select_top_a_string_payloads
 
 class GPUExtractor:
     def __init__(self, base_count, target_count, max_depth, device_spec=None,
@@ -32,7 +33,9 @@ class GPUExtractor:
                  token_strip=False, token_strip_min_stem=4, token_strip_max_prefix=4,
                  token_strip_max_suffix=4, token_strip_min_leet_amb=3,
                  token_strip_workers=0, token_strip_chunk_size=0,
-                 token_strip_bloom_mb=0, rng_seed=None,
+                 token_strip_bloom_mb=0, token_strip_max_rules=2_500_000,
+                 stage_s_a_string_max_rules=DEFAULT_STAGE_S_A_STRING_MAX_RULES,
+                 stage_s_a_string_enabled=True, rng_seed=None,
                  topn_seeds=False, topn_n=400000, topn_max_seeds=150000, topn_complementary=False,
                  topn_adaptive=True, topn_profile=None, topn_inject_cap=100000):
         self.base_count = base_count
@@ -56,6 +59,9 @@ class GPUExtractor:
         self.token_strip_workers = token_strip_workers
         self.token_strip_chunk_size = token_strip_chunk_size
         self.token_strip_bloom_mb = token_strip_bloom_mb
+        self.token_strip_max_rules = max(0, int(token_strip_max_rules))
+        self.stage_s_a_string_max_rules = max(0, int(stage_s_a_string_max_rules))
+        self.stage_s_a_string_enabled = bool(stage_s_a_string_enabled)
         self.topn_seeds = bool(topn_seeds)
         # NOTE: 0 (or a negative number) is the documented "unlimited" value
         # for both of these (Web UI fields, CLI --topn-n/--topn-max-seeds,
@@ -149,7 +155,7 @@ class GPUExtractor:
             log_section("STAGE 0 — Token-Strip Rule Extraction (Core + Insert)")
             with stage_profiler.track("STAGE 0 — Token-Strip", unit="word") as _s0t:
                 n_base = len(base_words)
-                log_info(f"[S0]    {len(target_words):,} target words  base {n_base:,}  min-stem={self.token_strip_min_stem}  prefix={self.token_strip_max_prefix}  suffix={self.token_strip_max_suffix}  leet-amb={self.token_strip_min_leet_amb}  bloom-mb={self.token_strip_bloom_mb}")
+                log_info(f"[S0]    {len(target_words):,} target words  base {n_base:,}  min-stem={self.token_strip_min_stem}  prefix={self.token_strip_max_prefix}  suffix={self.token_strip_max_suffix}  leet-amb={self.token_strip_min_leet_amb}  bloom-mb={self.token_strip_bloom_mb}  max-rules={self.token_strip_max_rules:,}")
                 s0_max_depth = min(self.user_max_depth, MAX_HASHCAT_CHAIN)
                 # Pass the raw list so token_strip can build either an exact set
                 # or a compact Bloom filter (avoids a temporary full set[str]
@@ -161,7 +167,8 @@ class GPUExtractor:
                                                    max_leet_ambiguity=self.token_strip_min_leet_amb,
                                                    workers=self.token_strip_workers,
                                                    chunk_size=self.token_strip_chunk_size,
-                                                   bloom_mb=self.token_strip_bloom_mb)
+                                                   bloom_mb=self.token_strip_bloom_mb,
+                                                   max_rules=self.token_strip_max_rules)
                 if _kb.poll():
                     log_warn("[S0] Early exit — skipping later stages after preserving completed Stage 0 work")
                     stage_profiler.note("STAGE 0 — Token-Strip", extra="partial: early exit")
@@ -192,35 +199,6 @@ class GPUExtractor:
                     all_seeds = list(all_seeds) + ts_chains
                 n_s0_chains_to_stage2 += len(ts_chains)
                 _s0t.set_count(len(target_words))
-
-        else:
-            # Hashcat 8.1 A-string extraction is a target-dependent inverse
-            # operation, not a finite collection of built-in sample rules.
-            # Run this narrow Stage-0 pass even when the optional Token-Strip
-            # heuristics are disabled, so all RULEST users get arbitrary
-            # A-string extraction from their actual BASE/TARGET wordlists.
-            if len(base_words) and len(target_words):
-                log_section("STAGE 0 — Hashcat A-String Extraction")
-                with stage_profiler.track("STAGE 0 — Hashcat A Strings", unit="word") as _a0t:
-                    a_rules = extract_token_strip_rules(
-                        target_words,
-                        base_words,
-                        max_depth=1,
-                        min_stem_len=1,
-                        max_prefix_len=0,
-                        max_suffix_len=0,
-                        max_leet_ambiguity=0,
-                        workers=self.token_strip_workers,
-                        chunk_size=self.token_strip_chunk_size,
-                        bloom_mb=self.token_strip_bloom_mb,
-                        string_insert_only=True,
-                    )
-                    if _kb.poll():
-                        log_warn("[A-STRING] Early exit — preserving completed A-string extraction")
-                    ts_singles.extend(a_rules)
-                    ts_extra_singles = [r for r in ts_singles if r not in builtin_set]
-                    _a0t.set_count(len(target_words))
-                log_info(f"[A-STRING] Extracted {len(a_rules):,} data-driven Hashcat A-string rules")
 
         if _kb.poll():
             log_warn("[QUIT] Stage 0 finished at a safe boundary — skipping GPU stages")
@@ -423,7 +401,18 @@ class GPUExtractor:
         extra_seeds = [s for s in all_seeds if len(split_rule_chain(s)) <= 1]
         extra_valid = [s for s in extra_seeds if s not in builtin_set]
         rules_phase1 = list(dict.fromkeys(rules + ts_extra_singles + extra_valid))
-        seed_chains = [s for s in all_seeds if 1 < len(split_rule_chain(s)) <= self.user_max_depth]
+        from utilities.hashcat_rule_validation import contains_a_string_operator
+        # Explicitly supplied A-string rules remain supported as atomic
+        # Stage-1/CELF candidates. Automatically generated A-string candidates
+        # are evaluated only by the dedicated Stage-S family. Do not mix A
+        # payload operations into Stage-2 or GA chains: that would expand the
+        # family combinatorially.
+        rules_phase2 = [rule for rule in rules_phase1 if not contains_a_string_operator(rule)]
+        seed_chains = [
+            s for s in all_seeds
+            if 1 < len(split_rule_chain(s)) <= self.user_max_depth
+            and not contains_a_string_operator(s)
+        ]
 
         # Split seed_chains for accurate Stage 2 logging
         n_seed_topn = sum(1 for s in seed_chains if s in topn_injected_set)
@@ -482,8 +471,47 @@ class GPUExtractor:
 
         seed_hits = Counter()
         if self.builtin_seeds and not _kb.poll():
-            log_section("STAGE S — Seed Extraction (families A-Q)")
+            log_section("STAGE S — Seed Extraction (families A-Q + A-String insertion)")
             with stage_profiler.track("STAGE S — Seed Extraction") as _sst:
+                stage_s_rule_count = 0
+                # A-string insertion is a distinct Stage-S family. It is never
+                # generated by Stage 0 or added to the Stage-1 atomic sweep.
+                # Select only ranked payloads on the host, then let each GPU
+                # expand/evaluate them in bounded batches (37 positions/payload).
+                if self.stage_s_a_string_enabled and self.stage_s_a_string_max_rules > 0 and not _kb.poll():
+                    a_encoding = getattr(target_words, "word_encoding", "utf-8")
+                    a_payloads = select_top_a_string_payloads(
+                        target_words,
+                        max_rules=self.stage_s_a_string_max_rules,
+                        rule_fraction=1.0,
+                        encoding=a_encoding,
+                    )
+                    stage_s_rule_count = min(
+                        len(a_payloads) * 37,
+                        self.stage_s_a_string_max_rules - (self.stage_s_a_string_max_rules % 37),
+                    )
+                    if stage_s_rule_count:
+                        log_info(
+                            f"[SEED-A]  Selected {len(a_payloads):,} top payloads → "
+                            f"{stage_s_rule_count:,} positional rules (0–Z + append); "
+                            "streamed to GPU in bounded batches"
+                        )
+                        a_string_hits = self.gpu_engine.process_a_string_family(
+                            base_words, a_payloads, bloom_filter,
+                            max_rules=self.stage_s_a_string_max_rules,
+                        )
+                        all_counts.update(a_string_hits)
+                        log_info(
+                            f"[SEED-A]  {bold(green(str(len(a_string_hits))))} A-string rules "
+                            "produced BASE→TARGET hits"
+                        )
+                    else:
+                        log_info("[SEED-A]  No valid A-string payloads selected")
+                elif not self.stage_s_a_string_enabled:
+                    log_info("[SEED-A]  A-string family disabled (--disable-stage-s-a-strings)")
+                elif self.stage_s_a_string_max_rules <= 0:
+                    log_info("[SEED-A]  A-string family disabled (limit=0)")
+
                 sbd = self.gpu_engine.build_numeric_seed_families(max_depth=seed_pass_depth)
                 if _kb.poll():
                     log_warn("[SEED] Early exit during seed-family generation — skipping seed GPU scan")
@@ -556,7 +584,7 @@ class GPUExtractor:
                 if not _kb.quit_requested:
                     seed_hits = self.gpu_engine.run_seed_extraction_pass(base_words, sbd, bloom_filter, rules_phase1)
                     all_counts.update(seed_hits)
-                _sst.set_count(sum(len(v) for v in sbd.values()), unit="chain")
+                _sst.set_count(sum(len(v) for v in sbd.values()) + stage_s_rule_count, unit="rule/chain")
                 self._note_gpu_phase("STAGE S — Seed Extraction")
             ts = time.time()
         else:
@@ -642,7 +670,7 @@ class GPUExtractor:
             # finishes suspiciously fast with an almost-empty result.
             self.gpu_engine.params = self.params
             with stage_profiler.track("STAGE 2 — Rule Chain Search", unit="chain") as _s2t:
-                chains = self.gpu_engine.process_all_words_chain_rules(base_words, rules_phase1, self.user_max_depth,
+                chains = self.gpu_engine.process_all_words_chain_rules(base_words, rules_phase2, self.user_max_depth,
                                                                        bloom_filter, single, seed_chains=seed_chains,
                                                                        prebuilt_sbd=sbd)
                 _s2t.set_count(sum(depth_budgets.values()))
@@ -654,7 +682,7 @@ class GPUExtractor:
 
         if self.genetic and self.user_max_depth >= 2 and not _kb.poll() and not no_gpu_left:
             log_section("STAGE 3 — Genetic Algorithm Rule Evolution")
-            rule_pool = HashcatRuleValidator.validate_rules_for_gpu(rules_phase1)
+            rule_pool = HashcatRuleValidator.validate_rules_for_gpu(rules_phase2)
             hot_rules = [r for r,_ in sorted(single.items(), key=lambda kv:-kv[1])]
             t_now = time.time()
             remaining = max(0.0, self.params['TARGET_SECONDS'] - (t_now - t0))
@@ -679,7 +707,7 @@ class GPUExtractor:
             # otherwise be unprepared here).
             if isinstance(self.gpu_engine, MultiGPUEngine) and len(self.gpu_engine.engines) > 1:
                 for eng in self.gpu_engine.engines:
-                    self.gpu_engine._ensure_engine_ready(eng, bloom_filter, rules_phase1)
+                    self.gpu_engine._ensure_engine_ready(eng, bloom_filter, rules_phase2)
                 self.gpu_engine._prune_disabled()
             evolver = GeneticRuleEvolver(self.gpu_engine, base_words, rule_pool, self.user_max_depth,
                                          pop_size=self.genetic_pop, elite_frac=self.genetic_elite,

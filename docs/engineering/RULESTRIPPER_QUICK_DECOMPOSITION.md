@@ -276,6 +276,8 @@ In the Rulestripper panel, select **BASE wordlist** and **TARGET wordlist**, con
 
 Rulestripper is a **candidate-chain extractor**, not a coverage optimizer.
 
+Hashcat 8.1 `AN<delimiter>STR<delimiter>` atoms are supported by the shared parser and CPU interpreter, including delimiter boundaries, embedded whitespace, UTF-8 payloads and `\xHH` bytes. Rulestripper can replay supplied A-string atoms but deliberately does not reverse-extract every possible substring from BASE/TARGET pairs: that exhaustive search previously caused unbounded atomic-rule growth. RULEST generates A-string candidates only in the dedicated Stage-S A-String Insertion family, ranking common and corpus-derived top strings under the independent `--stage-s-a-string-max-rules` cap (default 500,000; maximum 2,500,000). The UI exposes an independent family switch and the CLI offers `--disable-stage-s-a-strings`. Stage 0 / Token-Strip does not generate A atoms.
+
 - A returned stem-derived chain has been constructed from a BASE membership candidate and replayed to the exact TARGET word during extraction.
 - The output is the union of unique chains across all TARGET entries. It does not include per-target provenance.
 - Toggle-chain seeds are separate predefined candidates and should not be confused with observed decompositions.

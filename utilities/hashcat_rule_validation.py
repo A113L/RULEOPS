@@ -1,8 +1,9 @@
 """Shared Hashcat 8 rule parser and backend-compatibility helpers.
 
-The parser models the current upstream Hashcat rule-file grammar.  Syntax
-validation is intentionally separate from backend support: a rule can be a
-valid Hashcat command and still be unavailable in RULEST, Rule Ranker or Aether.
+The parser models the current upstream Hashcat rule-file grammar. Syntax
+validation is intentionally separate from backend support: each backend's
+supported operator set is declared explicitly and kept in parity with its
+CPU reference and OpenCL interpreter.
 
 Reference: https://github.com/hashcat/hashcat/blob/master/docs/rules.txt
 """
@@ -320,8 +321,6 @@ def parse_hashcat_rule(rule: str, *, max_operations: int = HASHCAT_MAX_RULE_OPER
                 return RuleParse(False, "Operator 'A' has an unterminated string operand.", op_count, tuple(signatures))
             if byte_count == 0:
                 return RuleParse(False, "Operator 'A' requires a non-empty string operand.", op_count, tuple(signatures))
-            if number != "z" and _base36_value(number) + byte_count - 1 > 35:
-                return RuleParse(False, "Operator 'A' string would insert beyond position Z (35).", op_count, tuple(signatures))
             args = rule[args_start:pos]
             op_count += byte_count
             signatures.append((op, args))
@@ -371,6 +370,20 @@ def tokenize_hashcat_rule(rule: str) -> tuple[str, ...] | None:
     if not parsed.valid:
         return None
     return tuple(operator + args for operator, args in parsed.signatures)
+
+
+def contains_a_string_operator(rule: str) -> bool:
+    """Return True when a rule contains a valid or malformed Hashcat A atom.
+
+    This is used to keep A-string atoms out of Stage-2 chain combinatorics.
+    A strings remain supported for atomic execution in Stage 1 and CELF.
+    """
+    if "A" not in rule:
+        return False
+    parsed = parse_hashcat_rule(rule)
+    if any(operator == "A" for operator, _args in parsed.signatures):
+        return True
+    return not parsed.valid and "Operator 'A'" in parsed.reason
 
 
 def is_valid_hashcat_rule_syntax(rule: str, *, allow_cli_only: bool = False) -> bool:

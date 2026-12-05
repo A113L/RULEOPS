@@ -24,7 +24,7 @@ def test_word_range_tasks_are_lazy_integer_ranges():
     assert list(tasks) == [(0, 2), (2, 4), (4, 5)]
 
 
-def test_unordered_pool_progress_uses_completed_range(monkeypatch):
+def test_ordered_pool_progress_uses_completed_range(monkeypatch):
     progress = {}
 
     class RecordingProgress:
@@ -55,10 +55,11 @@ def test_unordered_pool_progress_uses_completed_range(monkeypatch):
             token_strip._worker_close_p0()
             return False
 
-        def imap_unordered(self, function, tasks, chunksize=1):
+        def imap(self, function, tasks, chunksize=1):
             assert chunksize == 1
-            # Deliberately complete the short final range first.
-            for task in reversed(list(tasks)):
+            # Match multiprocessing.Pool.imap ordering used to make capped
+            # Token-Strip output deterministic across worker scheduling.
+            for task in tasks:
                 yield function(task)
 
         def terminate(self):
@@ -82,7 +83,7 @@ def test_unordered_pool_progress_uses_completed_range(monkeypatch):
 
     assert {"c", "E", "u"}.issubset(set(result))
     assert progress["total"] == 5
-    assert progress["updates"] == [1, 2, 2]
+    assert progress["updates"] == [2, 2, 1]
     assert sum(progress["updates"]) == progress["total"]
 
 

@@ -237,7 +237,9 @@ Use **Detect GPUs** to refresh the device list. A detailed diagnostic report is 
 
 #### Step 3 — Optional stages
 
-**Stage 0 · Token Strip** — enable **Enable Stage 0** to run the CPU stage that detects stem and insertion patterns. Parameters include minimum stem length, maximum prefix/suffix length, leet-ambiguity threshold, worker count, chunk size, and Bloom-filter memory for BASE membership checks.
+**Stage 0 · Token Strip** — enable **Enable Stage 0** to run the CPU stage that detects ordinary stem, affix, leet and boundary transformations. Its maximum generated-rule budget applies only to ordinary Token-Strip output; Hashcat A-string insertion rules are not generated here.
+
+**Stage S · A-String Insertion** — the dedicated Stage-S family ranks common password/token priors together with TARGET-derived byte fragments and multi-word windows, then expands selected payloads across Hashcat positions `0`–`Z` and append position `z`. The **Enable A-string family** switch controls this family independently of the other built-in Stage-S families. Its separate maximum defaults to 500,000 rules (maximum 2,500,000). Turn the switch off or set the limit to `0` to disable only this family. Candidates are streamed to OpenCL in bounded batches and are not mixed into Stage 0, Stage 1 generation or random Stage-2/GA chains.
 
 **Top-N Seed Injection** — runs in memory during a RULEST run. When enabled, the engine analyzes the first `Top-N passwords` TARGET entries (`0` in the CLI means scan the entire file), generates a bounded seed pool, and injects it into later stages. Available settings include:
 
@@ -347,9 +349,11 @@ Common CLI options:
 | `-c`, `--max-chains` | Chain limit; `0` = default behavior. |
 | `-B`, `--bloom-mb` | Bloom-filter memory in MB; `0` = automatic. |
 | `-r`, `--seed-rules` | Stage S seed file. |
-| `-n`, `--no-builtin-seeds` | Disables built-in seed families. |
+| `-n`, `--no-builtin-seeds` | Disables all built-in Stage-S seed families, including A-string insertion. |
 | `--no-minimize` | Skips final signature minimization. |
-| `--token-strip` | Enables Stage 0; parameters: `--token-strip-min-stem`, `--token-strip-max-prefix`, `--token-strip-max-suffix`, `--token-strip-min-leet-amb`, `--token-strip-workers`, `--token-strip-chunk-size`, `--token-strip-bloom-mb`. |
+| `--token-strip` | Enables Stage 0 ordinary Token-Strip; parameters: `--token-strip-min-stem`, `--token-strip-max-prefix`, `--token-strip-max-suffix`, `--token-strip-min-leet-amb`, `--token-strip-workers`, `--token-strip-chunk-size`, `--token-strip-bloom-mb`, `--token-strip-max-rules`. |
+| `--stage-s-a-string-max-rules` | Stage-S-only A-string insertion candidate cap; default `500000`, maximum `2500000`, `0` disables this family. |
+| `--disable-stage-s-a-strings` | Disables only the Stage-S A-string family while leaving other built-in seed families enabled. |
 | `--topn-seeds` | Enables Top-N Seed Injection. Options: `--topn-n`, `--topn-max-seeds`, `--topn-complementary`, `--topn-no-adaptive-budget`, `--topn-profile`, `--topn-inject-cap`. |
 | `-g`, `--genetic` | Enables Stage 3; `-G`, `-P`, and `-E` set generations, population, and elite ratio. |
 | `-M`, `--select-mode` | `frequency` or `greedy`. |

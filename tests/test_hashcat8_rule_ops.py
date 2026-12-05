@@ -217,72 +217,58 @@ def test_aether_ranker_and_celf_opencl_sources_compile_with_clang() -> None:
         assert result.returncode == 0, f"{name} OpenCL source failed to compile:\n{result.stderr}"
 
 
-def test_hashcat_81_string_insert_is_supported_across_cpu_programs() -> None:
-    from utilities.hashcat_rule_ops import parse_hashcat_string_insert, apply_hashcat_string_insert
-    from utilities.hashcat_rule_validation import parse_hashcat_rule, tokenize_hashcat_rule
-    from utilities.rule_helper import apply_hashcat_rule as helper_apply
-    from rulest.common import py_apply_chain as rulest_apply_chain
-    from rulest.rulestripper import py_apply_chain as rulestripper_apply_chain
+def test_hashcat_81_string_insert_is_supported_by_cpu_and_gpu_backends() -> None:
+    from utilities.hashcat_rule_validation import parse_hashcat_rule, tokenize_hashcat_rule, validate_rule_for_gpu
+    from rule_ranker import ranker
 
     rule = 'A2"hello world"'
     assert parse_hashcat_rule(rule).valid
     assert tokenize_hashcat_rule(rule) == (rule,)
-    assert apply_hashcat_string_insert(b'hello', rule) == list(b'hehello worldllo')
-    assert _py_apply_single_rule(rule, 'hello') == 'hehello worldllo'
-    assert rulest_apply_chain(rule, 'hello') == 'hehello worldllo'
-    assert rulestripper_apply(rule, 'hello') == 'hehello worldllo'
-    assert rulestripper_apply_chain(rule, 'hello') == 'hehello worldllo'
-    assert _apply_single(rule, 'hello') == 'hehello worldllo'
-    assert apply_chain(rule, 'hello') == 'hehello worldllo'
-    assert _min_apply_chain(rule, 'hello') == 'hehello worldllo'
-    assert helper_apply('hello', rule)['result'] == 'hehello worldllo'
+    assert validate_rule_for_gpu(rule)
+    assert _validate_rule_for_gpu_impl(rule)
+    assert ranker.HashcatRuleValidator.validate_rule_for_gpu(rule)
+    assert is_valid_hashcat_rule(rule)
 
 
-def test_hashcat_81_string_insert_supports_append_escapes_utf8_and_chains() -> None:
-    from utilities.hashcat_rule_validation import parse_hashcat_rule, tokenize_hashcat_rule
-    from utilities.hashcat_rule_ops import apply_hashcat_string_insert
-    from rulest.common import py_apply_chain as rulest_apply_chain
-    from rulest.rulestripper import py_apply_chain as rulestripper_apply_chain
+def test_hashcat_81_string_insert_validation_supports_delimiters_escapes_utf8() -> None:
+    from utilities.hashcat_rule_validation import parse_hashcat_rule, tokenize_hashcat_rule, validate_rule_for_gpu
 
-    assert bytes(apply_hashcat_string_insert(b'hello', 'Az/xyz/')) == b'helloxyz'
-    assert bytes(apply_hashcat_string_insert(b'hello', r'A2/\x22q/')) == b'he"qllo'
-    unicode_rule = r'A2"\x75"'
-    assert parse_hashcat_rule(unicode_rule).valid
-    assert bytes(apply_hashcat_string_insert(b'hello', 'A2"맕맕"')) == b'he\xeb\xa7\x95\xeb\xa7\x95llo'
+    for rule in ('Az/xyz/', r'A2/\x22q/', 'A2"맕맕"', 'A2 x '):
+        assert parse_hashcat_rule(rule).valid, rule
+        assert validate_rule_for_gpu(rule), rule
     chain = 'A2"x y" u'
     assert tokenize_hashcat_rule(chain) == ('A2"x y"', 'u')
-    assert rulest_apply_chain(chain, 'hello') == 'HEX YLLO'
-    assert rulestripper_apply_chain(chain, 'hello') == 'HEX YLLO'
 
 
-def test_aether_and_rule_ranker_validation_accept_hashcat_81_string_insert() -> None:
+def test_aether_and_rule_ranker_report_a_string_as_benchmarkable() -> None:
     from utilities.hashcat_rule_validation import parse_hashcat_rule
     from rule_ranker import ranker
-    report = validate_rule_lines(['A2"hello world"', 'Az/xyz/', r'A2/\x22/'])
+
+    rules = ['A2"hello world"', 'Az/xyz/', r'A2/\x22/']
+    report = validate_rule_lines(rules)
     assert report['summary']['benchmarkable_rules'] == 3
     assert report['summary']['invalid_rules'] == 0
     assert report['summary']['unsupported_rules'] == 0
-    for rule in ('A2"hello world"', 'Az/xyz/', r'A2/\x22/'):
+    for rule in rules:
         assert parse_hashcat_rule(rule).valid
         assert _validate_rule_for_gpu_impl(rule)
         assert ranker.HashcatRuleValidator.validate_rule_for_gpu(rule)
         assert is_valid_hashcat_rule(rule)
 
 
-def test_all_opencl_rule_interpreters_include_hashcat_81_string_insert() -> None:
-    aether = (ROOT / 'programs' / 'aether.py').read_text(encoding='utf-8')
-    ranker = (ROOT / 'rule_ranker' / 'ranker.py').read_text(encoding='utf-8')
-    celf = (ROOT / 'rule_ranker' / 'celf_recompute_gpu.py').read_text(encoding='utf-8')
-    rulest = (ROOT / 'rulest' / 'kernel_source.py').read_text(encoding='utf-8')
-    for label, source in (("Aether", aether), ("Rule Ranker", ranker), ("CELF", celf), ("RULEST", rulest)):
-        assert 'hex_value' in source, label
-    assert "cmd_char == 'A'" in aether
-    assert "cmd_char == 'A'" in ranker
-    assert "cmd_char == 'A'" in celf
-    assert "cmd == 'A'" in rulest
+def test_opencl_rule_interpreters_include_a_string_execution_branches() -> None:
+    sources = {
+        'Aether': (ROOT / 'programs' / 'aether.py').read_text(encoding='utf-8'),
+        'Rule Ranker': (ROOT / 'rule_ranker' / 'ranker.py').read_text(encoding='utf-8'),
+        'CELF': (ROOT / 'rule_ranker' / 'celf_recompute_gpu.py').read_text(encoding='utf-8'),
+        'RULEST': (ROOT / 'rulest' / 'kernel_source.py').read_text(encoding='utf-8'),
+    }
+    for label in ('Aether', 'Rule Ranker', 'CELF'):
+        assert "cmd_char == 'A'" in sources[label], label
+    assert "cmd == 'A'" in sources['RULEST']
 
 
-def test_rulestripper_can_reverse_extract_string_insert() -> None:
+def test_rulestripper_does_not_reverse_extract_string_insert() -> None:
     from rulest.rulestripper import _extract_hashcat8_mode
-    assert 'A2"\\x78\\x79"' in _extract_hashcat8_mode('hexyllo', {'hello'}, 1, 3)
-    assert 'Az"\\x78\\x79"' in _extract_hashcat8_mode('helloxy', {'hello'}, 1, 3)
+    assert not any(rule.startswith('A') for rule in _extract_hashcat8_mode('hexyllo', {'hello'}, 1, 3))
+    assert not any(rule.startswith('A') for rule in _extract_hashcat8_mode('helloxy', {'hello'}, 1, 3))

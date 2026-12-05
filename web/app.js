@@ -71,7 +71,7 @@ const defaults = {
   max_depth: 2, target_hours: 0.5, max_chains: 0, rng_seed: '', bloom_mb: 0, device: '', output_name: 'rulest_output.txt',
   bloom_no_shard: false, allow_reject_rules: false, no_builtin_seeds: false,
   minimize_rules: true,
-  topn_seeds: false, topn_complementary: true, topn_adaptive: true, topn_n: 400000, topn_max_seeds: 150000, topn_inject_cap: 100000,
+  topn_seeds: false, topn_complementary: true, topn_adaptive: true, topn_n: 400000, topn_max_seeds: 150000, topn_inject_cap: 100000, stage_s_a_string_enabled: true, stage_s_a_string_max_rules: 500000,
   token_strip: false, token_strip_min_stem: 4, token_strip_max_prefix: 4,
   token_strip_max_suffix: 4, token_strip_min_leet_amb: 3, token_strip_workers: 0, token_strip_chunk_size: 0,
   token_strip_bloom_mb: 0,
@@ -343,6 +343,9 @@ function setDefaults() {
   for (let d = 2; d <= 10; d++) $(`depth${d}_chains`).value = '';
   toggleStage('token', false);
   toggleStage('genetic', false);
+  const stageSAEnabled = $('stage_s_a_string_enabled');
+  const stageSAMaxRules = $('stage_s_a_string_max_rules');
+  if (stageSAEnabled && stageSAMaxRules) stageSAMaxRules.disabled = !stageSAEnabled.checked;
 }
 function collectConfig() {
   const config = {};
@@ -2147,6 +2150,7 @@ async function startRun() {
     ['token_strip_workers', 0, Infinity, 'Worker processes cannot be negative.'],
     ['token_strip_chunk_size', 0, Infinity, 'Chunk size cannot be negative.'],
     ['token_strip_bloom_mb', -1, Infinity, 'Base Bloom size must be −1 (auto), 0 (exact set), or a positive MB value.'],
+    ['stage_s_a_string_max_rules', 0, 2500000, 'Stage S A-string rule limit must be between 0 and 2,500,000.'],
   ];
   if (Number(config.max_depth) < 1 || Number(config.max_depth) > 31) { toast('Maximum depth must be between 1 and 31.', true); return; }
   if (config.genetic && Number(config.max_depth) < 2) { toast('Genetic Algorithm requires Maximum depth ≥ 2. Increase Maximum depth or switch Genetic off.', true); return; }
@@ -2749,6 +2753,10 @@ function initializeApp() {
     });
   }
   $('token_strip').addEventListener('change', e => toggleStage('token', e.target.checked));
+  const stageSAEnabled = $('stage_s_a_string_enabled');
+  const stageSAMaxRules = $('stage_s_a_string_max_rules');
+  const updateStageSAControls = () => { if (stageSAMaxRules) stageSAMaxRules.disabled = !stageSAEnabled.checked; };
+  if (stageSAEnabled) { stageSAEnabled.addEventListener('change', updateStageSAControls); updateStageSAControls(); }
   $('genetic').addEventListener('change', e => toggleStage('genetic', e.target.checked));
   $('reset-defaults').addEventListener('click', () => { setDefaults(); updateAetherCorpusModeHint(); toast('All configuration values reset to defaults.'); });
   $('advanced-trigger').addEventListener('click', () => {

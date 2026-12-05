@@ -439,10 +439,53 @@ class MultiGPUEngine:
                 _position=self.engines.index(eng), _label=self._engine_label(self.engines.index(eng), eng)),
             slices, kind='words')
 
-    def _ensure_engine_ready(self, eng, bloom_filter, phase1_rules):
-        if eng.bloom_buf is None: eng.upload_bloom_filter(bloom_filter)
-        if not eng.program: eng.compile_kernel()
-        if not eng.rule_index: eng.ensure_rules_ready(phase1_rules)
+    def _ensure_engine_ready(self, eng, bloom_filter, chain_pool):
+        """Prepare only the atomic rule pool required by this chain batch.
+
+        Stage 1 may contain millions of ordinary Token-Strip atoms. Uploading
+        that full candidate list here
+        would bypass Stage-1 batching and can exceed a device allocation
+        limit. Chain kernels need only the atoms referenced by the bounded
+        chain pool that will run on this engine.
+        """
+        if eng.bloom_buf is None:
+            eng.upload_bloom_filter(bloom_filter)
+        if not eng.program:
+            eng.compile_kernel()
+        eng.prepare_rule_pool(chain_pool)
+
+    def process_a_string_family(self, base_words, payloads, bloom_filter, *,
+                                max_rules=500_000, batch_size=8_192):
+        """Evaluate Stage-S A-string payloads in parallel without sending an
+        expanded multi-million-rule list to every GPU worker. Payloads are
+        split between devices; each device sees the full BASE and streams its
+        own bounded positional-rule batches through the OpenCL interpreter.
+        """
+        if not payloads or not self.engines:
+            return Counter()
+        self._prune_disabled()
+        if not self.engines:
+            return Counter()
+        if len(self.engines) == 1:
+            return self.engines[0].process_a_string_family(
+                base_words, payloads, bloom_filter, max_rules=max_rules,
+                batch_size=batch_size,
+            )
+        payload_slices = self.weighted_split(list(payloads), kind='a-payloads')
+        sizes_str = "/".join(f"{len(part):,}" for part in payload_slices)
+        log_info(
+            f"[GPU]  STAGE S A-String split across {len(self.engines)} GPUs "
+            f"({sizes_str} payloads; each GPU evaluates its slice against full BASE)"
+        )
+        merged = self._parallel_run(
+            lambda eng, part: eng.process_a_string_family(
+                base_words, part, bloom_filter,
+                max_rules=len(part) * 37, batch_size=batch_size, _silent=True,
+            ),
+            payload_slices, kind='a-payloads',
+        )
+        self._prune_disabled()
+        return merged
 
     def run_seed_extraction_pass(self, base_words, sbd, bloom_filter, phase1_rules):
         if len(self.engines) == 1:
@@ -465,8 +508,10 @@ class MultiGPUEngine:
                 if eng.queue is not None:
                     eng._safe_queue_finish()
             time.sleep(0.5)
+        # Seed extraction has its own compact chain list; never upload the
+        # Stage-1 atomic candidate pool (which can contain up to 2.5M rules).
         for eng in self.engines:
-            self._ensure_engine_ready(eng, bloom_filter, phase1_rules)
+            self._ensure_engine_ready(eng, bloom_filter, multi)
         self._prune_disabled()
         if not self.engines:
             log_error("[SEED]    All GPUs became unresponsive — aborting seed pass")
@@ -499,8 +544,12 @@ class MultiGPUEngine:
                 base_words, rules, max_depth, bloom_filter, single_counter, seed_chains, prebuilt_sbd)
         # Generate chains once on the primary engine, then split across GPUs
         primary = self.engines[0]
-        if primary.bloom_buf is None: primary.upload_bloom_filter(bloom_filter)
-        if not primary.rule_index: primary.ensure_rules_ready(rules)
+        if primary.bloom_buf is None:
+            primary.upload_bloom_filter(bloom_filter)
+        if not primary.program:
+            primary.compile_kernel()
+        # Chain generation filters A-string atoms before building the Stage-2
+        # pool. It does not need (and must not upload) the full Stage-1 list.
         chains = primary.generate_informed_chains(rules, single_counter, max_depth, seed_chains, prebuilt_sbd)
         if not chains: return Counter()
         if len(self.engines) > 1:
@@ -508,14 +557,20 @@ class MultiGPUEngine:
                 if eng.queue is not None:
                     eng._safe_queue_finish()
             time.sleep(0.5)
-        for eng in self.engines[1:]:
-            self._ensure_engine_ready(eng, bloom_filter, rules)
         self._prune_disabled()
+        if not self.engines:
+            log_error("[S2]    All GPUs became unresponsive — aborting chain pass")
+            return Counter()
         if len(self.engines) == 1:
-            result = primary._run_chains_against_words(base_words, chains, "  STAGE 2 ")
+            only = self.engines[0]
+            self._ensure_engine_ready(only, bloom_filter, chains)
+            result = only._run_chains_against_words(base_words, chains, "  STAGE 2 ")
             log_info(f"[S2]    {bold(green(str(len(result))))} unique chain rules passed bloom filter")
             return result
         chain_slices = self.weighted_split(chains, kind='chains')
+        for eng, chain_slice in zip(self.engines, chain_slices):
+            if chain_slice:
+                self._ensure_engine_ready(eng, bloom_filter, chain_slice)
         sizes_str = "/".join(f"{len(s):,}" for s in chain_slices)
         log_info(f"[GPU]  STAGE 2 split across {len(self.engines)} GPUs ({sizes_str} chains; "
                  f"one progress bar per device)")

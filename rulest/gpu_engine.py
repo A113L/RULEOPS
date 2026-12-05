@@ -786,130 +786,273 @@ class GPUEngine:
 
     def process_all_words_single_rule(self, base_words, rules, bloom_filter, _silent=False,
                                        _shared_combos=None, _shared_lock=None, _position=None,
-                                       _label=None):
-        self.upload_bloom_filter(bloom_filter)
-        if not self.compile_kernel(): return Counter()
-        # Refresh GPU rules list
-        self.gpu_rules = HashcatRuleValidator.validate_rules_for_gpu(rules)
-        self.rule_index = {r:i for i,r in enumerate(self.gpu_rules)}
+                                       _label=None, _reuse_base_cache=False,
+                                       _reuse_bloom_filter=False, _log_summary=True,
+                                       _stage_label=None):
+        """Evaluate atomic rules in bounded GPU batches.
+
+        Rule pools can contain large Token-Strip candidate sets. A-String family
+        candidates are evaluated separately in Stage S, never mixed into Stage 0.
+        Uploading the whole pool at once can exceed a device's single-allocation
+        limit, while the old per-hit output buffer silently truncated busy
+        batches. This path chunks both dimensions and returns per-rule hit
+        counters from the kernel, so VRAM use is independent of total hits.
+        """
+        if not _reuse_bloom_filter or self.bloom_buf is None:
+            self.upload_bloom_filter(bloom_filter)
+        if not self.program and not self.compile_kernel():
+            return Counter()
+
+        valid_rules = HashcatRuleValidator.validate_rules_for_gpu(rules)
+        if not valid_rules:
+            self.gpu_rules = []
+            self.rule_index = {}
+            return Counter()
+
         counter = Counter()
-        bs = self.params['WORDS_PER_BATCH']
-        ncols = shutil.get_terminal_size((80,24)).columns
-        t0 = time.time(); words_done = 0; hits_total = 0; nr = len(self.gpu_rules)
-        desc = f"  STAGE 1 [{_label}] " if _label else "  STAGE 1 "
-        # Only built when --profile is on (RULEST_CELF_PROFILE=1): the same
-        # host/GPU-event breakdown CELF already reports, now for STAGE 1 too.
-        # Stored on self so extractor.py can fold it into the unified
-        # per-stage profiling table right after this call returns.
+        base_batch_default = max(1, int(self.params.get('WORDS_PER_BATCH', 5000)))
+        rule_batch_size = max(256, min(16_384, int(self.params.get('SINGLE_RULES_PER_BATCH', 8192))))
+        max_work_items = max(262_144, int(self.params.get('SINGLE_MAX_WORK_ITEMS', 8_000_000)))
+        total_rules = len(valid_rules)
+        total_words = len(base_words)
+        total_combos = total_rules * total_words
+        ncols = shutil.get_terminal_size((80, 24)).columns
+        t0 = time.time()
+        hits_total = 0
+        processed_combos = 0
+        stage_title = _stage_label or "STAGE 1"
+        desc = f"  {stage_title} [{_label}] " if _label else f"  {stage_title} "
         _profile = GpuPhaseProfile() if os.environ.get("RULEST_CELF_PROFILE") == "1" else None
         self._last_gpu_phase_profile = _profile
-        # Flatten BASE once and take offset/length views for each batch. This is
-        # especially important for SharedWordList: it avoids decoding/slicing
-        # millions of Python strings and rebuilding NumPy offsets on every GPU
-        # launch. The same cache is reused by STAGE S / STAGE 2 later in the run.
-        preflattened = True
-        try:
-            self.set_base_words(base_words)
-        except OverflowError as exc:
-            # Preserve support for exceptionally large (>2 GiB packed) wordlists:
-            # process those in bounded batches rather than requiring one full
-            # int32-offset GPU view in host RAM.
-            log_warn(f"[S1]    Full BASE flatten unavailable ({exc}); using bounded batches")
-            preflattened = False
-        with tqdm(total=len(base_words), desc=green(desc), unit="word", ncols=ncols,
+
+        # Flatten BASE once and reuse host-side views for every rule batch.
+        if not _reuse_base_cache:
+            try:
+                self.set_base_words(base_words)
+            except OverflowError as exc:
+                log_warn(f"[{stage_title}] Full BASE flatten unavailable ({exc}); using bounded batches")
+        preflattened = self._base_words_precomputed is not None
+
+        with tqdm(total=total_combos, desc=green(desc), unit="combo", ncols=ncols,
                   bar_format=STANDARD_PROGRESS_BAR_FORMAT,
                   disable=_silent, position=_position, leave=True) as pbar:
-            for i in range(0, len(base_words), bs):
-                if _kb.poll(): break
-                end = min(i + bs, len(base_words))
-                bd = (self.get_word_batch_data(i, end) if preflattened
-                      else self.prepare_words_data(base_words[i:end]))
-                batch_len = bd["num_words"]
-                if batch_len:
-                    found = self._run_single_kernel(bd, _profile=_profile)
+            for rule_start in range(0, total_rules, rule_batch_size):
+                if _kb.poll():
+                    break
+                rule_batch = valid_rules[rule_start:rule_start + rule_batch_size]
+                nr = len(rule_batch)
+                self.gpu_rules = rule_batch
+                self.rule_index = {rule: index for index, rule in enumerate(rule_batch)}
+                # Bound the NDRange as well as the rule buffers. On smaller GPUs
+                # this automatically reduces the number of BASE words per launch.
+                word_batch_size = max(1, min(base_batch_default, max_work_items // max(1, nr)))
+
+                for word_start in range(0, total_words, word_batch_size):
+                    if _kb.poll():
+                        break
+                    word_end = min(word_start + word_batch_size, total_words)
+                    batch = (self.get_word_batch_data(word_start, word_end) if preflattened
+                             else self.prepare_words_data(base_words[word_start:word_end]))
+                    batch_len = int(batch["num_words"])
+                    if batch_len <= 0:
+                        continue
+
+                    found = self._run_single_kernel(batch, _profile=_profile)
                     if found:
                         self._consecutive_errors = 0
                         counter.update(found)
-                        hits_total += len(found)
+                        if isinstance(found, Counter):
+                            hits_total += sum(int(value) for value in found.values())
+                        else:
+                            hits_total += len(found)
                     elif self.queue is None:
                         self._consecutive_errors += 1
-                        if self._consecutive_errors >= self._MAX_CONSECUTIVE_ERRORS: break
-                    words_done += batch_len
-                    elapsed = time.time()-t0
+                        if self._consecutive_errors >= self._MAX_CONSECUTIVE_ERRORS:
+                            break
+
                     delta = batch_len * nr
+                    processed_combos += delta
                     if _shared_combos is not None and _shared_lock is not None:
                         with _shared_lock:
                             _shared_combos[0] += delta
                         combos_for_speed = _shared_combos[0]
                     else:
-                        combos_for_speed = words_done * nr
-                    spd = _fmt_speed(combos_for_speed / elapsed if elapsed>0 else 0)
+                        combos_for_speed = processed_combos
+                    elapsed = time.time() - t0
+                    speed = _fmt_speed(combos_for_speed / elapsed if elapsed > 0 else 0)
                     pbar.set_postfix({
                         "rules": cyan(f"{len(counter):,}"),
                         "hits": cyan(f"{hits_total:,}"),
-                        "spd": green(spd),
+                        "rule-batch": f"{rule_start + 1:,}-{rule_start + nr:,}",
+                        "spd": green(speed),
                     }, refresh=False)
-                pbar.update(batch_len)
-        log_info(f"[S1]    {bold(green(str(len(counter))))} unique rules passed bloom filter")
+                    pbar.update(delta)
+
+                if _kb.poll() or (self.queue is None and self._consecutive_errors >= self._MAX_CONSECUTIVE_ERRORS):
+                    break
+
+        if _log_summary:
+            log_info(
+                f"[{stage_title}] {bold(green(str(len(counter))))} unique rules passed bloom filter "
+                f"({total_rules:,} rules in batches of ≤{rule_batch_size:,}; "
+                f"{processed_combos:,}/{total_combos:,} combinations scanned)"
+            )
         return counter
 
+    def process_a_string_family(self, base_words, payloads, bloom_filter, *,
+                                max_rules=500_000, batch_size=8_192, _silent=False):
+        """Evaluate the dedicated Stage-S A-string family without materializing
+        all expanded rules or uploading the whole family to a device at once.
+
+        The parent selects a compact list of ranked payload bytes. This method
+        expands at most ``batch_size`` A<position>"payload" rules at a time,
+        reuses the BASE and Bloom buffers, and lets the ordinary single-rule
+        kernel keep its bounded BASE×rule NDRange and per-rule hit counters.
+        """
+        from .a_string_family import iter_a_string_rule_batches, A_STRING_RULES_PER_PAYLOAD
+
+        payloads = list(payloads or ())
+        rule_limit = max(0, int(max_rules))
+        rule_limit -= rule_limit % A_STRING_RULES_PER_PAYLOAD
+        total_rules = min(len(payloads) * A_STRING_RULES_PER_PAYLOAD, rule_limit)
+        if total_rules <= 0 or not base_words:
+            return Counter()
+        if self.bloom_buf is None:
+            self.upload_bloom_filter(bloom_filter)
+        if not self.program and not self.compile_kernel():
+            return Counter()
+
+        try:
+            self.set_base_words(base_words)
+        except OverflowError as exc:
+            # Keep the low-RAM bounded-word-upload fallback. The per-batch
+            # evaluator will use prepare_words_data() when the full BASE view
+            # cannot be flattened in host memory.
+            log_warn(f"[STAGE S A-STRING] Full BASE flatten unavailable ({exc}); using bounded word uploads")
+
+        result = Counter()
+        total_combos = total_rules * len(base_words)
+        batch_size = max(37, int(batch_size))
+        pbar = tqdm(
+            total=total_combos, desc=green("  STAGE S [A-STRING] "), unit="combo",
+            ncols=shutil.get_terminal_size((80, 24)).columns,
+            bar_format=STANDARD_PROGRESS_BAR_FORMAT, disable=_silent, leave=True,
+        )
+        processed_combos = 0
+        try:
+            for batch_index, rule_batch in enumerate(iter_a_string_rule_batches(
+                payloads, max_rules=total_rules, batch_size=batch_size,
+            )):
+                if _kb.poll():
+                    break
+                hits = self.process_all_words_single_rule(
+                    base_words, rule_batch, bloom_filter, _silent=True,
+                    _reuse_base_cache=True, _reuse_bloom_filter=True,
+                    _log_summary=False, _stage_label="STAGE S A-STRING",
+                )
+                result.update(hits)
+                delta = len(rule_batch) * len(base_words)
+                processed_combos += delta
+                pbar.update(delta)
+                pbar.set_postfix({
+                    "rules": cyan(f"{min((batch_index + 1) * batch_size, total_rules):,}"),
+                    "hits": cyan(f"{sum(result.values()):,}"),
+                }, refresh=False)
+        finally:
+            pbar.close()
+        log_info(
+            f"[SEED-A]  {bold(green(str(len(result))))} unique A-string rules passed bloom filter "
+            f"({total_rules:,} candidate rules; {processed_combos:,}/{total_combos:,} combinations scanned)"
+        )
+        return result
+
     def _run_single_kernel(self, bd, _profile=None):
+        """Run one bounded BASE × rule batch and return per-rule hit counts."""
         if not self.context or not self.queue or not self.kernel_single:
-            return []
-        mf = cl.mem_flags; bufs = []
+            return Counter()
+        mf = cl.mem_flags
+        bufs = []
+        nr = int(bd["num_rules"])
+        if nr <= 0 or int(bd["num_words"]) <= 0:
+            return Counter()
         _alloc_t0 = time.perf_counter() if _profile is not None else None
         try:
-            def B(arr, f=mf.READ_ONLY):
-                b = cl.Buffer(self.context, f|mf.COPY_HOST_PTR, hostbuf=arr); bufs.append(b); return b
-            bb = B(bd['words_flat']); bbo = B(bd['word_offsets']); bbl = B(bd['word_lengths'])
+            def B(arr, flags=mf.READ_ONLY):
+                buffer = cl.Buffer(self.context, flags | mf.COPY_HOST_PTR, hostbuf=arr)
+                bufs.append(buffer)
+                return buffer
+
+            bb = B(bd["words_flat"])
+            bbo = B(bd["word_offsets"])
+            bbl = B(bd["word_lengths"])
             rb, rbo, rbl = self._get_rules_buffers(mf)
-            outs = self.safe_output_buffer_size(bd['num_words'], bd['num_rules'])
-            fo = cl.Buffer(self.context, mf.WRITE_ONLY, outs*MAX_CHAIN_STRING_LEN); bufs.append(fo)
-            fc = cl.Buffer(self.context, mf.READ_WRITE, 4); bufs.append(fc)
+            hit_counts_buf = cl.Buffer(self.context, mf.READ_WRITE, max(4, nr * 4))
+            bufs.append(hit_counts_buf)
+
             if _profile is not None:
                 _host_alloc_s = time.perf_counter() - _alloc_t0
                 _enqueue_t0 = time.perf_counter()
-                _h2d_events = []; _kernel_events = []; _d2h_events = []
-            ev = cl.enqueue_copy(self.queue, fc, np.array([0], dtype=np.int32))
-            if _profile is not None: _h2d_events.append(ev)
-            tot = bd['num_words'] * bd['num_rules']
-            gs = ((tot+self.local_work_size-1)//self.local_work_size)*self.local_work_size
-            self.kernel_single.set_args(bb, bbo, bbl, rb, rbo, rbl, self.bloom_buf,
-                                        np.int32(bd['num_words']), np.int32(bd['num_rules']), fo, fc)
-            kev = cl.enqueue_nd_range_kernel(self.queue, self.kernel_single, (gs,), (self.local_work_size,))
+                _h2d_events = []
+                _kernel_events = []
+                _d2h_events = []
+
+            zero_counts = np.zeros(nr, dtype=np.uint32)
+            init_event = cl.enqueue_copy(self.queue, hit_counts_buf, zero_counts)
             if _profile is not None:
-                _kernel_events.append(kev)
+                _h2d_events.append(init_event)
+
+            total = int(bd["num_words"]) * nr
+            global_size = ((total + self.local_work_size - 1) // self.local_work_size) * self.local_work_size
+            self.kernel_single.set_args(
+                bb, bbo, bbl, rb, rbo, rbl, self.bloom_buf,
+                np.int32(bd["num_words"]), np.int32(nr), hit_counts_buf,
+            )
+            kernel_event = cl.enqueue_nd_range_kernel(
+                self.queue, self.kernel_single, (global_size,), (self.local_work_size,)
+            )
+            if _profile is not None:
+                _kernel_events.append(kernel_event)
                 _host_enqueue_s = time.perf_counter() - _enqueue_t0
                 _wait_t0 = time.perf_counter()
+
             if not self._safe_queue_finish():
                 self._reset_gpu(RuntimeError("queue.finish() timed out or failed"))
-                return []
-            if _profile is not None: _wait_wall_s = time.perf_counter() - _wait_t0
-            cnt = np.zeros(1, dtype=np.int32); cev = cl.enqueue_copy(self.queue, cnt, fc)
-            if _profile is not None: _d2h_events.append(cev)
-            n = min(cnt[0], outs); out = []
-            if n>0:
-                data = np.zeros(n*MAX_CHAIN_STRING_LEN, dtype=np.uint8)
-                dev = cl.enqueue_copy(self.queue, data, fo)
-                if _profile is not None: _d2h_events.append(dev)
-                for i in range(n):
-                    r = bytes(data[i*MAX_CHAIN_STRING_LEN:(i+1)*MAX_CHAIN_STRING_LEN]).split(b'\0')[0].decode('utf-8', errors='surrogateescape')
-                    if r: out.append(r)
+                return Counter()
             if _profile is not None:
-                _profile.add_call(items=bd['num_words'] * bd['num_rules'],
-                                   host_alloc=_host_alloc_s, host_enqueue=_host_enqueue_s,
-                                   wait=_wait_wall_s, kernel_events=_kernel_events,
-                                   h2d_events=_h2d_events, d2h_events=_d2h_events)
-            return out
-        except Exception as e:
-            log_warn(f"Single kernel error: {e}")
-            if not self._reset_gpu(e):
+                _wait_wall_s = time.perf_counter() - _wait_t0
+
+            counts = np.zeros(nr, dtype=np.uint32)
+            copy_event = cl.enqueue_copy(self.queue, counts, hit_counts_buf)
+            if _profile is not None:
+                _d2h_events.append(copy_event)
+            # PyOpenCL host copies are blocking by default; explicitly wait to
+            # make the lifetime of the array and profiling event unambiguous.
+            copy_event.wait()
+
+            if _profile is not None:
+                _profile.add_call(
+                    items=total, host_alloc=_host_alloc_s, host_enqueue=_host_enqueue_s,
+                    wait=_wait_wall_s, kernel_events=_kernel_events,
+                    h2d_events=_h2d_events, d2h_events=_d2h_events,
+                )
+
+            rules = self.gpu_rules
+            return Counter({
+                rules[index]: int(value)
+                for index, value in enumerate(counts)
+                if value and index < len(rules)
+            })
+        except Exception as exc:
+            log_warn(f"Single kernel error: {exc}")
+            if not self._reset_gpu(exc):
                 log_error("GPU reset failed - aborting batch")
-            return []
+            return Counter()
         finally:
-            for b in bufs:
-                try: b.release()
-                except Exception: pass
+            for buffer in bufs:
+                try:
+                    buffer.release()
+                except Exception:
+                    pass
 
     def _gen_random_chains(self, depth, count, valid, hot, existing, new_set):
         gen = set(); max_att = count * MAX_ATTEMPTS_MULTIPLIER
@@ -1244,9 +1387,9 @@ class GPUEngine:
         if self.bloom_buf is None: self.upload_bloom_filter(bloom_filter)
         if not self.program:
             if not self.compile_kernel(): return Counter()
-        if not self.rule_index:
-            self.gpu_rules = HashcatRuleValidator.validate_rules_for_gpu(phase1_rules)
-            self.rule_index = {r:i for i,r in enumerate(self.gpu_rules)}
+        # Do not lazily upload phase1_rules here: Stage 1 may contain up to
+        # 2.5M bounded Token-Strip candidates. Seed extraction uses its own
+        # small multi-rule pool below and must never inherit the Stage-1 atom set.
         multi = []
         for depth, chains in sorted(sbd.items()):
             if depth >= 2:
@@ -1254,6 +1397,10 @@ class GPUEngine:
         if not multi:
             log_info("[SEED]    No multi-depth seeds")
             return Counter()
+        # Stage S A-string candidates are evaluated by their own bounded family
+        # pass. Seed chains use a much smaller operator vocabulary; upload only
+        # atoms referenced by these chains, never a Stage-1 candidate pool.
+        self.prepare_rule_pool(multi)
         total = sum(len(v) for d,v in sbd.items() if d>=2)
         d_levels = sorted(d for d in sbd if d>=2)
         depth_range_str = (f"d{d_levels[0]}–d{d_levels[-1]}" if len(d_levels) > 1
@@ -1268,10 +1415,15 @@ class GPUEngine:
 
     def generate_informed_chains(self, rules, single_found, max_depth, seed_chains=None, prebuilt_sbd=None):
         max_depth = min(max_depth, MAX_HASHCAT_CHAIN)
+        from utilities.hashcat_rule_validation import contains_a_string_operator
         valid = []
         for position, rule in enumerate(rules):
             if position % 4096 == 0 and _kb.poll(): return []
-            if HashcatRuleValidator.validate_rule_for_gpu(rule):
+            # Automatically generated A-string candidates are evaluated by
+            # their dedicated Stage-S family. Explicit A atoms may still be
+            # supplied to other paths, but are never expanded into Stage-2
+            # random chains where they would multiply combinatorially.
+            if not contains_a_string_operator(rule) and HashcatRuleValidator.validate_rule_for_gpu(rule):
                 valid.append(rule)
         if not valid or _kb.poll(): return []
         found_s = set(single_found.keys()) if single_found else set()
@@ -1294,7 +1446,7 @@ class GPUEngine:
             for position, sc in enumerate(seed_chains):
                 if position % 4096 == 0 and _kb.poll(): return []
                 parts = split_rule_chain(sc)
-                if len(parts) >= 2:
+                if len(parts) >= 2 and not any(contains_a_string_operator(part) for part in parts):
                     chains.add(sc)
                     for part in parts:
                         if part in valid_set and part not in found_s:
@@ -1322,6 +1474,9 @@ class GPUEngine:
             self.rule_index = {r:i for i,r in enumerate(self.gpu_rules)}
         chains = self.generate_informed_chains(rules, single_counter, max_depth, seed_chains, prebuilt_sbd)
         if not chains: return Counter()
+        # Stage-2's rule index is rebuilt from the actual chain atoms. This
+        # avoids retaining/uploading a multi-million-rule Stage-1 buffer.
+        self.prepare_rule_pool(chains)
         _profile = GpuPhaseProfile() if os.environ.get("RULEST_CELF_PROFILE") == "1" else None
         self._last_gpu_phase_profile = _profile
         counter = self._run_chains_against_words(base_words, chains, "  STAGE 2 ", _silent,
@@ -3008,7 +3163,11 @@ class GPUEngine:
         selection.py) calls this once per batch, right before
         evaluate_population(), specifically to close that gap.
         """
-        atomic = sorted({tok for c in chains for tok in split_rule_chain(c)})
+        from utilities.hashcat_rule_validation import contains_a_string_operator
+        atomic = sorted({
+            tok for chain in chains for tok in split_rule_chain(chain)
+            if not contains_a_string_operator(tok)
+        })
         self.gpu_rules = atomic
         self.rule_index = {r: i for i, r in enumerate(atomic)}
         return True

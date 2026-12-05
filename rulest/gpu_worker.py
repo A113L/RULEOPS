@@ -372,6 +372,17 @@ class ProcessEngineProxy:
         return self._call('process_all_words_single_rule', base_words, rules, bloom_filter,
                            _silent=_silent, _position=_position, _label=_label) or Counter()
 
+    def process_a_string_family(self, base_words, payloads, bloom_filter, *,
+                                max_rules=500_000, batch_size=8_192, _silent=False):
+        result = self._call(
+            'process_a_string_family', base_words, payloads, bloom_filter,
+            max_rules=max_rules, batch_size=batch_size, _silent=_silent,
+        )
+        if result is not None:
+            self._compiled = True
+            self._bloom_ready = True
+        return result or Counter()
+
     def run_seed_extraction_pass(self, base_words, sbd, bloom_filter, phase1_rules, _silent=False,
                                   _position=None, _label=None):
         return self._call('run_seed_extraction_pass', base_words, sbd, bloom_filter,

@@ -39,9 +39,9 @@ class GPUCompatibleRulesGenerator:
                 rules.add(f'B{n}{ch}')
         for sep in '-_.,;:|/\\+*&^%$#@!~`': rules.add(f'e{sep}')
         rules.update(('N0sX', 'N1sX', 'N0e3', 'N1e3', 'N0a@', 'N1a@', 'N0o0', 'N1eo', 'NAaX'))
-        # Hashcat 8.1 A-string rules are data-dependent and are extracted
-        # from BASE/TARGET pairs in Stage 0; a global static sample list would
-        # hide valid payloads and falsely suggest that only those strings exist.
+        # Hashcat 8.1 A-string rules are generated exclusively by the dedicated
+        # corpus-aware Stage-S A-String family. Keep them out of Stage 0 and
+        # this static global atomic seed set.
         chars2 = string.ascii_letters+string.digits+'!@#$%^&*()_+-=[]{}|;:,.<>?/~'
         for n in digits:
             for sep in chars2: rules.add(f'3{n}{sep}')
@@ -441,7 +441,7 @@ __kernel void find_single_rules_gpu(
     __global const unsigned char *bw, __global const int *bo, __global const int *bl,
     __global const unsigned char *rs, __global const int *ro, __global const int *rl,
     __global const uchar *bf, const int nw, const int nr,
-    __global char *found, __global volatile int *cnt)
+    __global volatile uint *hit_counts)
 {{
     int gid = get_global_id(0);
     if (gid >= nw * nr) return;
@@ -452,12 +452,10 @@ __kernel void find_single_rules_gpu(
     int ol; apply(rr, rlen, iw, wl, ow, &ol);
     int same = (ol == wl); for (int i = 0; i < wl && same; i++) if (ow[i] != iw[i]) same = 0;
     if (!same && ol > 0 && bloom(bf, ow, ol)) {{
-        int idx = atomic_inc(cnt);
-        if (idx < MAX_CHAINS_TO_FIND) {{
-            __global char *p = found + idx * MAX_CHAIN_STRING_LEN;
-            for (int i = 0; i < rlen && i < MAX_CHAIN_STRING_LEN-1; i++) p[i] = rr[i];
-            p[rlen] = '\0';
-        }}
+        // Count per-rule matches rather than writing one rule string per hit.
+        // This avoids MAX_CHAINS_TO_FIND truncation and keeps the Stage-1
+        // output buffer proportional to nr, even for millions of candidates.
+        atomic_inc(hit_counts + ri);
     }}
 }}
 

@@ -95,7 +95,6 @@ from .shared_target_postings import SharedTargetLookup, SharedTargetPostings
 from .common import safe_worker_count, HashcatRuleValidator, should_exclude_rule
 from utilities.hashcat_rule_ops import (
     apply_hashcat8_operator, apply_hashcat_string_insert,
-    extract_hashcat_string_insert_rules,
 )
 from utilities.hashcat_rule_validation import tokenize_hashcat_rule
 
@@ -912,11 +911,6 @@ def _extract_hashcat8_mode(
         if len(candidate_bytes) >= min_stem_len:
             n_char = str(n) if n < 10 else chr(ord("A") + n - 10)
             check(candidate_bytes, "v" + n_char + chr(marker))
-
-    # Hashcat 8.1 AN"STR" extraction is shared with RULEST Stage 0. Do not
-    # apply the ordinary min-stem preference here: even a one-byte BASE word
-    # can be a valid source for an A-string insertion.
-    found.update(extract_hashcat_string_insert_rules(word, base_set, min_stem_len=1))
 
     return found
 

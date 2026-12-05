@@ -20,6 +20,7 @@ import pyopencl as cl
 
 from .common import log_warn, _BLOOM_ALREADY_ON_GPU, _kb
 from .gpu_engine import GPUEngine
+from .a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES
 
 _WORKER_HEARTBEAT_SECS  = 3     # how often the child pings "still alive"
 _WORKER_HANG_TIMEOUT    = 480   # no heartbeat for this long -> declare the
@@ -373,7 +374,7 @@ class ProcessEngineProxy:
                            _silent=_silent, _position=_position, _label=_label) or Counter()
 
     def process_a_string_family(self, base_words, payloads, bloom_filter, *,
-                                max_rules=500_000, batch_size=8_192, _silent=False):
+                                max_rules=DEFAULT_STAGE_S_A_STRING_MAX_RULES, batch_size=8_192, _silent=False):
         result = self._call(
             'process_a_string_family', base_words, payloads, bloom_filter,
             max_rules=max_rules, batch_size=batch_size, _silent=_silent,

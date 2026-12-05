@@ -22,31 +22,71 @@ def test_a_string_syntax_and_runtime_support() -> None:
     assert apply_hashcat_rule('hello', 'A2"world"')['result'] == 'heworldllo'
 
 
-def test_stage_s_a_string_family_is_bounded_and_corpus_aware() -> None:
+def test_stage_s_a_string_family_uses_only_curated_top_strings_and_unicode() -> None:
     from rulest.a_string_family import generate_top_a_string_rules
     from utilities.hashcat_rule_ops import parse_hashcat_string_insert
 
+    # TARGET is deliberately full of unique material; the curated family must
+    # not mine those arbitrary words or multi-word substrings.
     targets = (
-        ['SummerHoliday2025', 'dragonfruit2024', 'welcome to the jungle',
-         'prefix hello world inserted suffix beyond thirty one bytes',
-         'company2024', 'password123', 'letmein'] * 12
+        ["dragonfruit2024", "company2024", "welcome to the jungle",
+         "prefix hello world inserted suffix", "not-a-curated-target-token"] * 50
     )
-    rules = generate_top_a_string_rules(targets, max_rules=37_000, rule_fraction=1.0)
+    rules = generate_top_a_string_rules(targets, max_rules=120_000, rule_fraction=1.0)
 
-    assert len(rules) <= 37_000
+    assert len(rules) <= 120_000
     assert len(rules) == len(set(rules))
-    assert all(rule.startswith('A') for rule in rules)
-    payloads = {parse_hashcat_string_insert(rule)[1] for rule in rules[::37]}
-    decoded = {payload.decode('utf-8', errors='replace') for payload in payloads}
-    # The family is not a year-only list: corpus-derived fragments and common
-    # password strings are represented alongside broad numeric variants.
-    assert any('dragon' in item.lower() for item in decoded)
-    assert any('welcome' in item.lower() for item in decoded)
-    assert any('password' in item.lower() for item in decoded)
-    assert any(item.isdigit() for item in decoded)
-    # Multi-word payloads are sampled across whitespace boundaries, not only
-    # as whole short TARGET lines or as isolated word tokens.
-    assert any('hello world' in item.lower() for item in decoded)
+    assert all(rule.startswith("A") for rule in rules)
+    payloads = {parse_hashcat_string_insert(rule)[1] for rule in rules}
+    decoded = {payload.decode("utf-8", errors="strict") for payload in payloads}
+    assert "dragon" in decoded
+    assert "welcome" in decoded
+    assert "password" in decoded
+    assert any(item.isdigit() and len(item) == 4 for item in decoded)
+    assert "0101" in decoded
+    assert "😀" in decoded
+    assert "❤️" in decoded
+    assert "✓" in decoded
+    assert "™" in decoded
+    assert "dragonfruit2024" not in decoded
+    assert "hello world" not in decoded
+    assert "not-a-curated-target-token" not in decoded
+
+
+def test_a_string_curated_inventory_is_bounded_and_utf8_even_for_legacy_codec() -> None:
+    from rulest.a_string_family import (
+        A_STRING_MAX_PAYLOAD_BYTES, A_STRING_RULES_PER_PAYLOAD,
+        CURATED_A_STRING_PAYLOADS, DEFAULT_STAGE_S_A_STRING_MAX_RULES,
+        MAX_STAGE_S_A_STRING_RULES,
+        select_top_a_string_payloads,
+    )
+
+    selected = select_top_a_string_payloads(["a target-only word"], encoding="latin-1")
+    assert selected == list(CURATED_A_STRING_PAYLOADS)
+    assert all(1 <= len(payload) <= A_STRING_MAX_PAYLOAD_BYTES for payload in selected)
+    assert MAX_STAGE_S_A_STRING_RULES == len(selected) * A_STRING_RULES_PER_PAYLOAD
+    assert MAX_STAGE_S_A_STRING_RULES >= 120_000
+    assert any("😀".encode("utf-8") in payload for payload in selected)
+    assert len(selected) >= 3_244
+    assert DEFAULT_STAGE_S_A_STRING_MAX_RULES == MAX_STAGE_S_A_STRING_RULES
+
+
+def test_a_string_inventory_covers_multilingual_unicode_and_composed_emoji() -> None:
+    from rulest.a_string_family import (
+        A_STRING_RULES_PER_PAYLOAD, CURATED_A_STRING_PAYLOADS,
+        DEFAULT_STAGE_S_A_STRING_MAX_RULES, select_top_a_string_payloads,
+    )
+
+    payloads = select_top_a_string_payloads(max_rules=DEFAULT_STAGE_S_A_STRING_MAX_RULES)
+    decoded = {value.decode("utf-8") for value in payloads}
+    assert len(payloads) * A_STRING_RULES_PER_PAYLOAD == 213_675
+    for value in (
+        "password", "hello world", "welcome home", "2026", "0101",
+        "😀", "🫠", "👨‍👩‍👧‍👦", "🏳️‍🌈", "€", "→",
+        "Ж", "ش", "अ", "あ", "一", "가", "مرحبا بالعالم",
+    ):
+        assert value in decoded, value
+    assert len(CURATED_A_STRING_PAYLOADS) == len(payloads)
 
 
 def test_token_strip_does_not_generate_a_string_family() -> None:
@@ -60,6 +100,13 @@ def test_token_strip_does_not_generate_a_string_family() -> None:
     assert len(rules) <= 3_700
     assert rules
     assert not any(rule.startswith('A') for rule in rules)
+
+    unlimited_rules = extract_token_strip_rules(
+        targets, {'password'}, max_depth=1, min_stem_len=1,
+        workers=1, chunk_size=2, start_method='spawn', max_rules=0,
+    )
+    assert unlimited_rules
+    assert not any(rule.startswith('A') for rule in unlimited_rules)
 
 
 def test_rulestripper_does_not_exhaustively_reverse_extract_a_strings() -> None:
@@ -81,21 +128,24 @@ def test_global_gpu_rule_generator_does_not_duplicate_dynamic_a_family() -> None
     assert not any(rule.startswith('A') for rule in generated)
 
 
-def test_stage_s_a_string_family_is_budgeted_separately_from_token_strip() -> None:
+def test_stage_s_a_string_family_is_bounded_separately_from_unlimited_token_strip() -> None:
     from pathlib import Path
-    from rulest.a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES
+    from rulest.a_string_family import (
+        DEFAULT_STAGE_S_A_STRING_MAX_RULES, MAX_STAGE_S_A_STRING_RULES,
+    )
     from rulest.token_strip import DEFAULT_TOKEN_STRIP_MAX_RULES
 
     root = Path(__file__).resolve().parents[1]
-    cli = (root / 'rulest' / 'cli.py').read_text(encoding='utf-8')
-    web = (root / 'web' / 'index.html').read_text(encoding='utf-8')
-    assert DEFAULT_STAGE_S_A_STRING_MAX_RULES == 500_000
-    assert DEFAULT_TOKEN_STRIP_MAX_RULES == 2_500_000
-    assert "default=500_000" in cli
+    cli = (root / "rulest" / "cli.py").read_text(encoding="utf-8")
+    web = (root / "web" / "index.html").read_text(encoding="utf-8")
+    assert DEFAULT_STAGE_S_A_STRING_MAX_RULES == MAX_STAGE_S_A_STRING_RULES
+    assert DEFAULT_TOKEN_STRIP_MAX_RULES == 0
+    assert "default=DEFAULT_STAGE_S_A_STRING_MAX_RULES" in cli
     assert "--stage-s-a-string-max-rules" in cli
     assert "--disable-stage-s-a-strings" in cli
-    assert 'max="2500000" step="10000" value="2500000" id="token_strip_max_rules"' in web
-    assert 'max="2500000" step="1" value="500000" id="stage_s_a_string_max_rules"' in web
+    assert 'max="213675" step="37" value="213675" id="stage_s_a_string_max_rules"' in web
+    assert 'min="0" step="10000" value="0" id="token_strip_max_rules"' in web
+    assert "0 = unlimited" in web
     assert 'id="stage_s_a_string_enabled"' in web
 
 

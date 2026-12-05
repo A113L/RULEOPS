@@ -35,8 +35,8 @@ from .common import (
 from .hashing import fast_fnv1a_hash_64
 from .tokenstrip_hashset import FlatHashSet64
 
-# Stage-0 Token-Strip budget applies to ordinary reverse-extracted rules only.
-DEFAULT_TOKEN_STRIP_MAX_RULES = 2_500_000
+# 0 means no global rule-count cap; positive values remain optional user limits.
+DEFAULT_TOKEN_STRIP_MAX_RULES = 0
 
 # ---------------------------------------------------------------------------
 # Compact Bloom filter for base-wordlist membership (Stage 0 only)
@@ -708,7 +708,7 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
     n_workers = safe_worker_count(workers or mp.cpu_count())
     n_words = len(target_words)
     max_rules = max(0, int(max_rules))
-    if n_words == 0 or max_rules == 0:
+    if n_words == 0:
         return []
     if start_method is None:
         start_method = "fork" if hasattr(os, "fork") else "spawn"
@@ -853,7 +853,7 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
                         refresh=False,
                     )
                     pbar.update(completed_words)
-                    if len(found) >= max_rules:
+                    if max_rules > 0 and len(found) >= max_rules:
                         # Keep a deterministic prefix and stop scheduling more
                         # work. A-string candidates are generated only in Stage S.
                         found = set(sorted(found)[:max_rules])
@@ -879,7 +879,7 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
                 base_set.membership_index = None
         worker_state.p0_worker_base_set = set()
 
-    return sorted(found)[:max_rules]
+    return sorted(found) if max_rules <= 0 else sorted(found)[:max_rules]
 
 def _log_token_strip_stats(n_words, rules, inject_sbd):
     if not rules:

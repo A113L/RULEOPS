@@ -12,6 +12,7 @@ from typing import List
 from .common import log_info, log_warn, log_error, bold, green
 from .gpu_engine import GPUEngine
 from .gpu_worker import ProcessEngineProxy
+from .a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES
 
 class MultiGPUEngine:
     """Wraps N GPUEngine instances and splits work across them.
@@ -455,7 +456,7 @@ class MultiGPUEngine:
         eng.prepare_rule_pool(chain_pool)
 
     def process_a_string_family(self, base_words, payloads, bloom_filter, *,
-                                max_rules=500_000, batch_size=8_192):
+                                max_rules=DEFAULT_STAGE_S_A_STRING_MAX_RULES, batch_size=8_192):
         """Evaluate Stage-S A-string payloads in parallel without sending an
         expanded multi-million-rule list to every GPU worker. Payloads are
         split between devices; each device sees the full BASE and streams its

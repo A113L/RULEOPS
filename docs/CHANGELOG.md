@@ -2,16 +2,23 @@
 
 ## [Unreleased]
 
+### Expanded Stage-S A-string Unicode inventory
+
+- Expanded the fixed A-string inventory from the initial 709 payloads / 26,233 rules to **5,775 UTF-8 payloads / 213,675 positional rules**. The full inventory is enabled by default.
+- Added curated multilingual phrases, additional common strings, composed emoji sequences, all assigned symbol-category characters from the selected emoji blocks, 1,200 sampled Unicode symbols/punctuation marks and 1,200 letters sampled across major writing systems. Freeze the Unicode 15.1 code-point selections in a data module so the UI/CLI rule cap is identical across Python builds.
+- Interleave text, emoji, symbol and script groups so the default inventory covers every category instead of exhausting the budget on one group. Every selected payload still expands to all 37 Hashcat A positions (`0`–`Z` plus append `z`).
+- Keep runtime bounded by streaming batches; do not mine TARGET or materialize the complete expanded rule family. Update the CLI, Control Center defaults/range, guide and regression tests.
+
 ### Hashcat 8.1 A-string support and Stage-S-only candidate generation
 
 - Keep `AN<delimiter>STR<delimiter>` as a supported Hashcat 8.1 rule atom in the shared parser, tokenizer and validator. Parsing preserves embedded whitespace, custom delimiters, literal UTF-8 payloads and `\xHH` byte escapes; payload positions and lengths remain byte-oriented and subject to Hashcat's 31-operation rule limit.
 - Preserve execution for explicitly supplied A-string rules in the CPU interpreters used by RULEST, Rule Helper preview, Rulestripper replay, Rule Minimizer and Concentrator, and in the OpenCL interpreters used by RULEST, Rule Ranker/CELF and Aether. Rulestripper can replay supplied A-string atoms but deliberately does not reverse-extract every possible inserted substring.
 - Generate automatic A-string candidates only in RULEST's dedicated **Stage S · A-String Insertion** family. Stage 0 / Token-Strip does not generate A-string candidates, and the generated Stage-S family is not injected into the Stage-1 atomic sweep. Explicit A-string rules supplied by the user remain valid inputs and can be evaluated through the normal supported single-rule paths.
-- Rank a broad baseline of common password/token, name, keyboard, sequence, date and numeric strings together with TARGET-derived byte fragments and multi-word windows. Expand selected payloads across Hashcat insertion positions `0`–`Z` plus append position `z`; do not exhaustively enumerate all substrings from every BASE/TARGET pair.
-- Add the independent `--stage-s-a-string-max-rules` budget (default **500,000**, maximum **2,500,000**, with `0` disabling this family). `--token-strip-max-rules` remains a separate budget for ordinary Stage-0 Token-Strip rules. The Control Center exposes an independent Stage-S family switch and numeric limit; `--disable-stage-s-a-strings` disables only A-string generation.
+- Generate A-string payloads only from a fixed, priority-ordered inventory of popular password phrases, keyboard patterns, years, common date strings, emoji and popular Unicode symbols. The inventory contains 709 UTF-8 payloads and expands to 26,233 positional rules (`0`–`Z` plus append position `z`); arbitrary TARGET words, substrings and multi-word windows are never scanned or mined.
+- Set the Stage-S A-string rule budget to the size of the fixed inventory (default/maximum **26,233**, with `0` disabling this family). Keep `--token-strip-max-rules` independent for ordinary Stage-0 rules, but remove its former **2,500,000** default ceiling: `0` (default) now means unlimited, while a positive value remains an optional early-stop cap. Update the Control Center with the bounded A-string inventory and the unlimited-by-default Token-Strip control.
 - Stream the Stage-S family to OpenCL in bounded batches. Multi-GPU runs shard compact payloads across devices, and BASE/Bloom buffers are reused between batches instead of materializing or uploading the complete expanded rule family at once.
 - Score generated A-string candidates in their dedicated Stage-S GPU pass and merge their hit counts into the run results. Keep these generated atoms out of random Stage-2/GA chain composition. This generation path is separate from Rule Ranker/CELF execution of explicitly supplied A-string candidates.
-- Added regression coverage for parsing and execution, Stage-S-only generation, Token-Strip isolation, explicit user-supplied A rules, payload ranking, batch streaming, multi-GPU dispatch and OpenCL interpreter parity.
+- Added regression coverage for parsing and execution, Stage-S-only generation, static curated candidate selection, UTF-8 emoji/symbol payloads, Token-Strip isolation and unlimited mode, explicit user-supplied A rules, batch streaming, multi-GPU dispatch and OpenCL interpreter parity.
 
 ### Documentation
 

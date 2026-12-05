@@ -40,7 +40,7 @@ class GPUCompatibleRulesGenerator:
         for sep in '-_.,;:|/\\+*&^%$#@!~`': rules.add(f'e{sep}')
         rules.update(('N0sX', 'N1sX', 'N0e3', 'N1e3', 'N0a@', 'N1a@', 'N0o0', 'N1eo', 'NAaX'))
         # Hashcat 8.1 A-string rules are generated exclusively by the dedicated
-        # corpus-aware Stage-S A-String family. Keep them out of Stage 0 and
+        # fixed-inventory Stage-S A-String family. Keep them out of Stage 0 and
         # this static global atomic seed set.
         chars2 = string.ascii_letters+string.digits+'!@#$%^&*()_+-=[]{}|;:,.<>?/~'
         for n in digits:

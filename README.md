@@ -79,21 +79,24 @@ payloads, `\xHH` byte escapes, custom delimiters, and embedded whitespace.
 RULEST does **not** generate A-string candidates in Stage 0 / Token-Strip or
 Stage 1. Hashcat 8.1 `AN<delimiter>STR<delimiter>` candidates are generated
 exclusively by a dedicated **Stage-S A-String Insertion family**. Its separate
-`--stage-s-a-string-max-rules` budget defaults to **500,000 rules** (maximum
-2,500,000) and is independent of `--token-strip-max-rules`, which applies only
-to ordinary Stage-0 reverse extraction. The UI provides a separate A-string
-family switch; the CLI equivalent is `--disable-stage-s-a-strings`.
+`--stage-s-a-string-max-rules` budget defaults to the complete fixed inventory:
+**5,775 UTF-8 payloads / 213,675 positional rules** (the full inventory is enabled by default). The expanded inventory includes popular phrases, years, dates, broad emoji coverage, Unicode symbols and sampled characters from major writing systems. The default budget is category-balanced and emits each selected payload at all 37 positions. It is generated in bounded batches and does not scan TARGET.
 
-The Stage-S family ranks a broad set of common password/token priors (names,
-common password fragments, keyboard patterns, sequences, seasons, months,
-numeric/date patterns and other tokens) together with byte fragments and
-multi-word windows observed in TARGET. Selected payloads are expanded across
-Hashcat positions `0`–`Z` and append position `z`. The family is streamed to
-OpenCL in bounded rule batches; it does not materialize the full expanded pool
-or upload millions of rules at once. Multi-GPU runs shard compact payloads
-between devices, with each device evaluating its own bounded batches against
-BASE. A-string atoms remain independent candidates and are not injected into
-random Stage-2/GA chains.
+It includes popular password phrases, keyboard patterns, years, common dates,
+emoji sequences, Unicode symbols and sampled characters from major writing
+systems; arbitrary TARGET words and substrings are not scanned. It is independent
+of `--token-strip-max-rules`, which applies only to ordinary
+Stage-0 reverse extraction. Token-Strip now defaults to no rule-count cap
+(`--token-strip-max-rules 0`); a positive value sets an optional early-stop
+limit. The UI provides a separate A-string family switch; the CLI equivalent
+is `--disable-stage-s-a-strings`.
+
+Selected curated payloads are expanded across Hashcat positions `0`–`Z` and
+append position `z`. The family is streamed to OpenCL in bounded rule batches;
+it does not mine TARGET or materialize an expanded corpus-derived pool.
+Multi-GPU runs shard compact payloads between devices, with each device
+evaluating its own bounded batches against BASE. A-string atoms remain
+independent candidates and are not injected into random Stage-2/GA chains.
 
 The shared parser, validators and CPU/OpenCL interpreters continue to support
 explicitly supplied A-string rules in Rule Helper, Rule Ranker, CELF, Aether,

@@ -1,30 +1,28 @@
-"""Bounded, corpus-aware Hashcat 8.1 A-string candidate family generation.
+"""Deterministic, curated Hashcat 8.1 A-string candidate family.
 
-This module deliberately generates *top strings* rather than reverse-extracting
-all possible substrings from every BASE/TARGET pair.  Each selected payload is
-expanded across Hashcat's 36 positional arguments and the append position,
-subject to an explicit rule budget.
+The automatic family intentionally uses a fixed, bounded inventory of high-prior
+strings and Unicode payloads. It does not scan TARGET words or mine arbitrary substrings: doing so
+can turn A-string generation into a large CPU/memory job before GPU evaluation
+has even started. Every selected UTF-8 payload expands across Hashcat's 36
+positional arguments and append position, in bounded GPU batches.
 """
 from __future__ import annotations
 
-import re
-from collections import Counter
 from typing import Iterable, Optional
 
 from utilities.hashcat_rule_ops import build_hashcat_string_insert_rule
+from .a_string_unicode_data import (
+    EMOJI_CODEPOINTS, SCRIPT_CODEPOINTS, SYMBOL_CODEPOINTS,
+)
 
 A_STRING_POSITION_CODES = tuple("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") + ("z",)
 A_STRING_POSITION_VALUES = tuple(range(36)) + (None,)
 A_STRING_RULES_PER_PAYLOAD = len(A_STRING_POSITION_CODES)
 A_STRING_MAX_PAYLOAD_BYTES = 31
-DEFAULT_TOKEN_STRIP_MAX_RULES = 2_500_000
 DEFAULT_A_STRING_RULE_FRACTION = 1.0
-DEFAULT_STAGE_S_A_STRING_MAX_RULES = 500_000
 
-# Broad baseline candidates: common passwords/tokens, names, seasons, months,
-# weekdays, keyboard patterns, and common suffix fragments.  The corpus-derived
-# candidates below are ranked alongside these; this is intentionally not a
-# year-only or 2026-only family.
+# High-prior password/token strings. Keep this inventory intentional and
+# deterministic: no TARGET-derived words or arbitrary substring expansion.
 _COMMON_STRINGS = """
 password Password PASSWORD pass Pass PASS admin Admin ADMIN administrator
 root ROOT user User USER login Login LOGIN welcome Welcome WELCOME letmein
@@ -33,34 +31,34 @@ password123 p@ssw0rd p@ssword passw0rd pass123 iloveyou trustno1 sunshine
 shadow master dragon monkey football baseball princess michael jordan
 charlie ashley daniel jessica thomas jennifer hunter soccer hockey batman
 superman starwars pokemon matrix hello Hello HELLO world World WORLD
-computer internet access freedom whatever cheese pepper cheese burger
+computer internet access freedom whatever cheese pepper cheeseburger
 summer Summer SUMMER winter Winter WINTER spring Spring autumn family
 family123 flower flowers purple orange silver golden lucky angel angels
-lovely sunshine sunshine1 welcome1 welcome123 changeme default test Test
-TEST testing guest Guest GUEST server database oracle postgres support
-security secure secret123 qwerty123 qazwsx zxcvbn asdfgh 1q2w3e4r
-1qaz2wsx qazwsx123 letmein123 iloveyou1 monkey123 dragon123 master123
-football1 baseball1 baseball123 soccer123 hockey123 sunshine123 princess1
-starwars1 pokemon1 batman1 superman1 shadow1 killer123 computer123
-pass pass1 pass123 pass1234 pass12345 password! Password! password!
-password@ Password@ password@ admin123 Admin123 administrator123 root123
-welcome! Welcome! welcome! secret! Secret! test123 test1234 test12345
-qwerty1 qwerty12 qwerty1234 qwerty! 123qwe 123abc abcdef abcdefg
-abcdef123 letmein! iloveyou! changeme1 default1 user123 user1 guest123
-company company1 business marketing finance manager manager1 service
-customer client employee masterkey access1 login123 login1 system system1
-network network1 windows Windows WINDOWS linux Linux LINUX ubuntu Ubuntu
-apple Apple APPLE google Google GOOGLE microsoft Microsoft amazon Amazon
-facebook twitter instagram youtube tiktok netflix spotify minecraft
-football basketball baseball soccer tennis golf cricket welcomehome
+lovely sunshine1 welcome1 welcome123 changeme default test Test TEST testing
+guest Guest GUEST server database oracle postgres support security secure
+secret123 qwerty123 qazwsx zxcvbn asdfgh 1q2w3e4r 1qaz2wsx qazwsx123
+letmein123 iloveyou1 monkey123 dragon123 master123 football1 baseball1
+baseball123 soccer123 hockey123 sunshine123 princess1 starwars1 pokemon1
+batman1 superman1 shadow1 killer123 computer123 pass1 pass1234 pass12345
+password! Password! password! password@ Password@ admin123 Admin123
+administrator123 root123 welcome! Welcome! welcome! secret! Secret!
+test123 test1234 test12345 qwerty1 qwerty12 qwerty1234 qwerty! 123qwe
+123abc abcdef abcdefg abcdef123 letmein! iloveyou! changeme1 default1
+user123 user1 guest123 company company1 business marketing finance manager
+manager1 service customer client employee masterkey access1 login123 login1
+system system1 network network1 windows Windows WINDOWS linux Linux LINUX
+ubuntu Ubuntu apple Apple APPLE google Google GOOGLE microsoft Microsoft
+amazon Amazon facebook twitter instagram youtube tiktok netflix spotify
+minecraft football basketball baseball soccer tennis golf cricket
 newyork london paris berlin tokyo sydney chicago dallas boston canada
 america America USA canada1 mexico australia england ireland france germany
-january february march april may june july august september october november december
-jan feb mar apr jun jul aug sep oct nov dec monday tuesday wednesday thursday friday saturday sunday
-mon tue wed thu fri sat sun weekday weekend holiday christmas halloween birthday
-winter2025 summer2025 spring2025 autumn2025 newyear newyear1
-password2024 password2025 password2026 admin2024 admin2025 admin2026
-welcome2024 welcome2025 welcome2026 qwerty2024 qwerty2025 qwerty2026
+january february march april may june july august september october november
+december jan feb mar apr jun jul aug sep oct nov dec monday tuesday
+wednesday thursday friday saturday sunday mon tue wed thu fri sat sun
+weekday weekend holiday christmas halloween birthday winter2025 summer2025
+spring2025 autumn2025 newyear newyear1 password2024 password2025 password2026
+admin2024 admin2025 admin2026 welcome2024 welcome2025 welcome2026
+qwerty2024 qwerty2025 qwerty2026
 """.split()
 
 _KEYBOARD_AND_SEQUENCE_STRINGS = (
@@ -76,159 +74,202 @@ _KEYBOARD_AND_SEQUENCE_STRINGS = (
     "!@#$", "!@#$%", "!!!", "!!", "@@@", "###", "123!", "1234!", "12345!",
 )
 
-_RUN_RE = re.compile(rb"[A-Za-z0-9]+|[^A-Za-z0-9\s]+")
-_LONG_WINDOW_SIZES = (9, 10, 12, 16, 20, 24, 28, 31)
+# Emoji are individual UTF-8 payloads (including commonly used composed
+# sequences). Hashcat's A operator is byte-oriented, so they are inserted as
+# their exact UTF-8 byte sequence by build_hashcat_string_insert_rule().
+_EMOJI_STRINGS = (
+    "😀", "😂", "🤣", "😊", "😍", "🥰", "😘", "😎", "😭", "😇",
+    "😈", "🤔", "😴", "😜", "🤗", "🤩", "😡", "🥳", "😱", "💀",
+    "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🩷", "💕",
+    "💖", "💗", "💘", "💝", "💯", "💪", "🙏", "👍", "👏", "🙌",
+    "🔥", "✨", "⭐", "🌟", "⚡", "💥", "🎉", "🎂", "🎁", "🎄",
+    "🌈", "☀️", "🌙", "🌹", "🍀", "🐱", "🐶", "🚀", "🌍", "☕",
+    "✅", "❌", "❗", "❓", "👑", "💎", "🔒", "🔑", "💻", "📱",
+    "❤️❤️", "😂😂", "🔥🔥", "😊😊", "💯💯", "✨✨", "👍👍", "🙏🙏",
+)
+
+# Popular typographic, currency, mathematical, card/suit, directional and
+# status symbols. They remain separate payloads so each can be positioned.
+_UNICODE_SYMBOLS = (
+    "©", "®", "™", "€", "£", "¥", "$", "§", "¶", "•", "…", "—", "–",
+    "·", "×", "÷", "±", "°", "µ", "∞", "≠", "≤", "≥", "≈", "√", "π",
+    "Ω", "Δ", "✓", "✔", "✕", "✗", "★", "☆", "♥", "♡", "♦", "♣", "♠",
+    "♪", "♫", "→", "←", "↑", "↓", "↔", "⇒", "⇧", "⌘", "⌥", "⚠", "☢",
+    "☣", "☯", "☮", "✈", "✉", "☕", "※", "〒", "々", "・", "「", "」",
+    "『", "』", "【", "】", "✓✓", "★★", "♥♥", "♡♡", "→→", "!!!",
+)
+
+# A bounded set of commonly reused calendar strings. Month/day pairs are
+# generated only when they are valid calendar dates; longer year+date strings
+# are deliberately limited to familiar milestone dates rather than a Cartesian
+# product of every year and every day.
+_COMMON_DATE_STRINGS = (
+    "0101", "0102", "0115", "0214", "0229", "0308", "0317", "0401",
+    "0501", "0525", "0601", "0701", "0704", "0714", "0808", "0901",
+    "0911", "1001", "1031", "1101", "1111", "1125", "1224", "1225",
+    "1230", "1231", "0101", "1402", "1703", "2501", "3110", "2412",
+    "2512", "3112", "01011990", "01011995", "01011999", "01012000",
+    "01012001", "01012010", "01012020", "01012021", "01012022",
+    "01012023", "01012024", "01012025", "01012026", "12251990",
+    "12252000", "12252024", "12311999", "12312000", "12312024",
+    "19900101", "19991231", "20000101", "20100101", "20200101",
+    "20210101", "20220101", "20230101", "20240101", "20250101", "20260101",
+)
+
+_COMMON_YEAR_STRINGS = tuple(str(year) for year in range(1900, 2037))
+
+# Additional high-frequency phrases are kept as literal seeds. They are not
+# mined from TARGET, and multiword phrases remain intact UTF-8 A operands.
+_POPULAR_PHRASES = (
+    "hello world", "i love you", "love you", "happy birthday",
+    "happy new year", "merry christmas", "thank you", "good morning",
+    "good night", "best friend", "welcome home", "open sesame", "let me in",
+    "i love u", "iloveyouforever", "forever yours", "truly yours",
+    "no password", "no entry", "live laugh love", "life is good",
+    "lovely day", "beautiful day", "forever love", "justin bieber",
+    "one direction", "starbucks coffee", "god bless", "in god we trust",
+    "love forever", "my password", "my secret", "top secret",
+    "welcome back", "see you later", "good luck", "have a nice day",
+    "bonjour tout le monde", "buenos dias", "buenas noches", "te quiero",
+    "passwort vergessen", "bienvenido a casa", "mot de passe",
+    "привет мир", "я тебя люблю", "добро пожаловать",
+    "你好世界", "我爱你", "欢迎回来", "こんにちは世界", "ありがとう",
+    "안녕하세요", "사랑해", "환영합니다", "مرحبا بالعالم",
+    "السلام عليكم", "كلمة السر", "नमस्ते दुनिया", "שלום עולם",
+    "ברוך הבא", "გამარჯობა მსოფლიო",
+    "iloveyou2", "iloveyou123", "loveyou", "forever123",
+    "mypassword", "mypassword1", "changeme123", "defaultpassword",
+    "adminadmin", "administrator1", "rootroot", "passw0rd123",
+    "p@ssword123", "password!", "password@", "password#",
+    "password123!", "welcomehome", "welcome2025", "welcome2026",
+    "hello123", "hello1234", "world123", "freedom123", "freedom2024",
+    "freedom2025", "sunshine2024", "sunshine2025", "football2024",
+    "football2025", "baseball2024", "baseball2025", "soccer2024",
+    "trustnoone", "masterkey1", "superuser", "sysadmin", "qwerty!@#",
+    "qwerty2023", "monkey2024", "dragon2024", "princess2024",
+    "shadow2024", "sunshine!", "letmein!1", "iloveyou!1",
+    "bonjour", "hola", "gracias", "tequiero", "amor", "passwort",
+    "contrasena", "bienvenido", "motdepasse", "senha", "benvenuto",
+    "salut", "hola123", "gracias123", "привет", "здравствуйте",
+    "любовь", "пароль", "пароль123", "你好", "密码", "欢迎",
+    "さようなら", "パスワード", "비밀번호", "مرحبا", "नमस्ते",
+    "שלום", "ברוך הבא", "გამარჯობა",
+)
+
+# Static Unicode 15.1 code-point selections live in a separate data module.
+# Freezing them keeps the inventory count and UI/CLI limits deterministic across
+# Python builds with different unicodedata versions.
+
+# Common composed sequences supplement the broad single-codepoint emoji
+# inventory (family, profession, flag and skin-tone forms).
+_COMPOSED_EMOJI_STRINGS = (
+    "🫶", "🫡", "🫠", "🥹", "🫶🏻", "🫶🏼", "🫶🏽", "🫶🏾", "🫶🏿",
+    "👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿", "🙏🏻", "🙏🏼", "🙏🏽",
+    "🙏🏾", "🙏🏿", "👋🏻", "👋🏼", "👋🏽", "👋🏾", "👋🏿",
+    "👨‍👩‍👧‍👦", "👩‍👩‍👧‍👦", "👨‍👨‍👧‍👦", "👨‍👩‍👦", "👨‍👩‍👧",
+    "👩‍💻", "👨‍💻", "🧑‍💻", "👩‍🚀", "👨‍🚀", "🧑‍🚀", "🏳️‍🌈",
+    "🏴‍☠️", "🇺🇸", "🇬🇧", "🇩🇪", "🇫🇷", "🇳🇱", "🇵🇱", "🇪🇸",
+    "🇮🇹", "🇯🇵", "🇨🇦", "🇦🇺", "🇧🇷", "🇮🇳", "🇺🇦", "🇺🇳",
+    "❤️‍🔥", "❤️‍🩹", "👁️‍🗨️", "☝️", "✌️", "☝🏻", "✌🏻",
+)
 
 
-def _add_seed_payload(counter: Counter, value: str, encoding: str) -> None:
-    try:
-        raw = value.encode(encoding, errors="strict")
-    except (UnicodeEncodeError, LookupError):
-        return
-    if 1 <= len(raw) <= A_STRING_MAX_PAYLOAD_BYTES and b"\x00" not in raw:
-        # Seed strings start with a small prior weight; repeated corpus evidence
-        # naturally outranks them.
-        counter[raw] += 2
+def _build_unicode_groups() -> tuple[list[str], list[str], list[str]]:
+    emoji = (
+        list(_EMOJI_STRINGS) + list(_COMPOSED_EMOJI_STRINGS)
+        + [chr(value) for value in EMOJI_CODEPOINTS]
+    )
+    symbols = [chr(value) for value in SYMBOL_CODEPOINTS]
+    scripts = [chr(value) for value in SCRIPT_CODEPOINTS]
+    return emoji, symbols, scripts
 
 
-def _word_payloads(word: str, encoding: str) -> set[bytes]:
-    """Extract a bounded set of plausible tokens/windows from one target word."""
-    try:
-        raw = word.encode(encoding, errors="strict")
-    except (UnicodeEncodeError, LookupError):
-        return set()
-    if not raw or b"\x00" in raw:
-        return set()
+def _encode_group(values: Iterable[str]) -> list[bytes]:
+    encoded: list[bytes] = []
+    seen: set[bytes] = set()
+    for value in values:
+        raw = value.encode("utf-8", errors="strict")
+        if 1 <= len(raw) <= A_STRING_MAX_PAYLOAD_BYTES and b"\x00" not in raw and raw not in seen:
+            seen.add(raw)
+            encoded.append(raw)
+    return encoded
 
-    candidates: set[bytes] = set()
 
-    def add(piece: bytes) -> None:
-        if 1 <= len(piece) <= A_STRING_MAX_PAYLOAD_BYTES and b"\x00" not in piece:
-            candidates.add(piece)
+def _build_curated_payloads() -> tuple[bytes, ...]:
+    """Build a deterministic, category-balanced inventory independent of TARGET."""
+    text_values = (
+        list(_COMMON_STRINGS)
+        + list(_KEYBOARD_AND_SEQUENCE_STRINGS)
+        + list(_COMMON_YEAR_STRINGS)
+        + list(_COMMON_DATE_STRINGS)
+        + list(_POPULAR_PHRASES)
+    )
+    emoji_values, symbol_values, script_values = _build_unicode_groups()
+    groups = {
+        "text": _encode_group(text_values),
+        "emoji": _encode_group(emoji_values),
+        "symbols": _encode_group(symbol_values + list(_UNICODE_SYMBOLS)),
+        "scripts": _encode_group(script_values),
+    }
 
-    add(raw)
-
-    # Also sample contiguous multi-word phrases. Token boundaries alone miss
-    # useful A-string payloads such as "hello world" when a longer TARGET line
-    # contains a prefix/suffix around the inserted phrase. Keep this bounded by
-    # sampling only windows adjacent to whitespace boundaries.
-    space_boundaries = [match.start() for match in re.finditer(rb"\s+", raw)]
-    phrase_sizes = (2, 3, 4, 5, 6, 8, 9, 10, 12, 16, 20, 24, 28, 31)
-    for boundary in space_boundaries:
-        for size in phrase_sizes:
-            if size > len(raw):
+    # Three emoji turns for every text/symbol/script turn provide broad emoji
+    # coverage at the default budget while retaining all major categories.
+    schedule = ("text", "emoji", "emoji", "emoji", "symbols", "scripts")
+    offsets = {name: 0 for name in groups}
+    seen: set[bytes] = set()
+    payloads: list[bytes] = []
+    while True:
+        progressed = False
+        for name in schedule:
+            index = offsets[name]
+            values = groups[name]
+            if index >= len(values):
                 continue
-            last_start = len(raw) - size
-            for offset in {1, 2, max(1, size // 3), max(1, size // 2), size - 1}:
-                start = max(0, min(last_start, boundary - offset))
-                add(raw[start:start + size])
-
-    for match in _RUN_RE.finditer(raw):
-        run = match.group(0)
-        run_len = len(run)
-        if run_len == 0:
-            continue
-        add(run)
-
-        # Small substrings are scanned exhaustively; this captures frequent
-        # fragments such as "pass", "123", or "love" embedded in longer
-        # target candidates without enumerating every possible long substring.
-        for size in range(2, min(8, run_len) + 1):
-            if run_len <= 24 or size <= 5:
-                starts = range(0, run_len - size + 1)
-            else:
-                step = max(1, (run_len - size) // 24)
-                starts = set(range(0, run_len - size + 1, step))
-                starts.add(run_len - size)
-            for start in starts:
-                add(run[start:start + size])
-
-        # Longer payloads are sampled at the beginning, center, and end, plus
-        # quarter points for long runs.  This keeps per-word CPU work bounded.
-        for size in _LONG_WINDOW_SIZES:
-            if run_len < size:
-                continue
-            last = run_len - size
-            starts = {0, last, last // 2, last // 4, (last * 3) // 4}
-            for start in starts:
-                add(run[start:start + size])
-
-    return candidates
+            raw = values[index]
+            offsets[name] += 1
+            progressed = True
+            if raw not in seen:
+                seen.add(raw)
+                payloads.append(raw)
+        if not progressed:
+            break
+    return tuple(payloads)
 
 
-def _seed_payload_counter(encoding: str) -> Counter:
-    counter: Counter = Counter()
-    for value in _COMMON_STRINGS:
-        _add_seed_payload(counter, value, encoding)
-    for value in _KEYBOARD_AND_SEQUENCE_STRINGS:
-        _add_seed_payload(counter, value, encoding)
-
-    # Numeric family is intentionally broad: plain values, zero-padded values,
-    # years, day/month combinations, and repeated digits.  No single year gets
-    # special treatment.
-    for number in range(10_000):
-        _add_seed_payload(counter, str(number), encoding)
-        _add_seed_payload(counter, f"{number:04d}", encoding)
-    for year in range(1900, 2101):
-        _add_seed_payload(counter, str(year), encoding)
-    for month in range(1, 13):
-        for day in range(1, 32):
-            _add_seed_payload(counter, f"{month:02d}{day:02d}", encoding)
-            _add_seed_payload(counter, f"{day:02d}{month:02d}", encoding)
-    for digit in "0123456789":
-        for length in range(2, 13):
-            _add_seed_payload(counter, digit * length, encoding)
-    return counter
+CURATED_A_STRING_PAYLOADS = _build_curated_payloads()
+MAX_STAGE_S_A_STRING_RULES = len(CURATED_A_STRING_PAYLOADS) * A_STRING_RULES_PER_PAYLOAD
+# Use the complete curated inventory by default. Expanded rules are streamed
+# in bounded batches; callers can still select a smaller multiple of 37.
+DEFAULT_STAGE_S_A_STRING_MAX_RULES = MAX_STAGE_S_A_STRING_RULES
 
 
 def select_top_a_string_payloads(
-    target_words: Iterable[str],
+    target_words: Iterable[str] = (),
     *,
     max_rules: int = DEFAULT_STAGE_S_A_STRING_MAX_RULES,
     rule_fraction: float = DEFAULT_A_STRING_RULE_FRACTION,
     encoding: str = "utf-8",
     max_payloads: Optional[int] = None,
 ) -> list[bytes]:
-    """Select a bounded, ranked set of A-string payloads for Stage S.
+    """Select a prefix of the fixed priority inventory, without TARGET mining.
 
-    The selection pool combines broad password/token priors with frequency
-    evidence from TARGET.  It intentionally does not reverse-extract every
-    possible BASE/TARGET substring pair.  The returned payload list is small
-    relative to the expanded rule family: each payload later expands to at
-    most 37 positions (0..Z plus append).
+    ``target_words`` and ``encoding`` remain accepted for API compatibility,
+    but intentionally do not influence automatic candidates. Unicode seeds are
+    always UTF-8 encoded even when a loaded TARGET wordlist uses another codec.
     """
+    del target_words, encoding
     max_rules = max(0, int(max_rules))
     if max_rules < A_STRING_RULES_PER_PAYLOAD:
         return []
     fraction = min(1.0, max(0.0, float(rule_fraction)))
     a_budget = int(max_rules * fraction)
     a_budget -= a_budget % A_STRING_RULES_PER_PAYLOAD
-    payload_budget = a_budget // A_STRING_RULES_PER_PAYLOAD
+    payload_budget = min(len(CURATED_A_STRING_PAYLOADS), a_budget // A_STRING_RULES_PER_PAYLOAD)
     if max_payloads is not None:
         payload_budget = min(payload_budget, max(0, int(max_payloads)))
     if payload_budget <= 0:
         return []
-
-    # Keep prior knowledge separate from corpus evidence while scanning. If
-    # priors and low-frequency corpus fragments share one counter, early pool
-    # trimming can discard a fragment before repeated TARGET occurrences have
-    # a chance to raise its rank.
-    prior_counter = _seed_payload_counter(encoding)
-    corpus_counter: Counter = Counter()
-    # Keep temporary candidate RAM bounded even for very large TARGET lists.
-    pool_cap = max(payload_budget, min(payload_budget * 2, 150_000))
-    trim_at = max(pool_cap + 1, int(pool_cap * 1.25))
-    for word in target_words:
-        if not isinstance(word, str):
-            continue
-        for payload in _word_payloads(word, encoding):
-            corpus_counter[payload] += 1
-        if len(corpus_counter) >= trim_at:
-            corpus_counter = Counter(dict(corpus_counter.most_common(pool_cap)))
-
-    prior_counter.update(corpus_counter)
-    ranked = sorted(prior_counter.items(), key=lambda item: (-item[1], item[0]))[:payload_budget]
-    return [payload for payload, _frequency in ranked]
+    return list(CURATED_A_STRING_PAYLOADS[:payload_budget])
 
 
 def iter_a_string_rule_batches(
@@ -238,12 +279,11 @@ def iter_a_string_rule_batches(
     batch_size: int = 8_192,
 ):
     """Yield bounded batches of canonical A-string rules without materializing
-    the expanded family.  This is the Stage-S GPU path and keeps VRAM, IPC and
-    per-batch OpenCL rule buffers independent of the total family size.
+    the expanded family. This keeps VRAM, IPC and OpenCL buffers bounded.
     """
     rule_limit = max(0, int(max_rules))
     rule_limit -= rule_limit % A_STRING_RULES_PER_PAYLOAD
-    batch_size = max(37, int(batch_size))
+    batch_size = max(A_STRING_RULES_PER_PAYLOAD, int(batch_size))
     batch: list[str] = []
     emitted = 0
     for payload in payloads:
@@ -268,7 +308,7 @@ def iter_a_string_rule_batches(
 
 
 def generate_top_a_string_rules(
-    target_words: Iterable[str],
+    target_words: Iterable[str] = (),
     *,
     max_rules: int = DEFAULT_STAGE_S_A_STRING_MAX_RULES,
     rule_fraction: float = DEFAULT_A_STRING_RULE_FRACTION,
@@ -283,4 +323,3 @@ def generate_top_a_string_rules(
     return [rule for batch in iter_a_string_rule_batches(
         payloads, max_rules=max_rules,
     ) for rule in batch]
-

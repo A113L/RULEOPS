@@ -20,7 +20,7 @@ def test_build_command_maps_all_cli_options(tmp_path, monkeypatch):
         "output_name": "rules.txt", "device": "0,1", "max_depth": 4,
         "target_hours": 1.5, "max_chains": 200, "rng_seed": "123456789", "bloom_mb": 512,
         "bloom_no_shard": True, "allow_reject_rules": True, "no_builtin_seeds": True,
-        "stage_s_a_string_enabled": True, "stage_s_a_string_max_rules": 500000,
+        "stage_s_a_string_enabled": True, "stage_s_a_string_max_rules": 26233,
         "token_strip": True, "token_strip_min_stem": 5, "token_strip_max_prefix": 2,
         "token_strip_max_suffix": 3, "token_strip_min_leet_amb": 4,
         "token_strip_workers": 6, "token_strip_chunk_size": 10000,
@@ -41,7 +41,7 @@ def test_build_command_maps_all_cli_options(tmp_path, monkeypatch):
     for token in expected:
         assert token in command
     assert "--stage-s-a-string-max-rules" in command
-    assert command[command.index("--stage-s-a-string-max-rules") + 1] == "500000"
+    assert command[command.index("--stage-s-a-string-max-rules") + 1] == "26233"
     assert "--disable-stage-s-a-strings" not in command
     for flag in [
         "--bloom-no-shard", "--allow-reject-rules", "--no-builtin-seeds", "--token-strip",
@@ -59,10 +59,10 @@ def test_build_command_can_disable_stage_s_a_strings_independently(tmp_path, mon
     command, _ = app.build_command({
         "output_name": "rules.txt",
         "stage_s_a_string_enabled": False,
-        "stage_s_a_string_max_rules": 500000,
+        "stage_s_a_string_max_rules": 26233,
     }, tmp_path)
     assert "--disable-stage-s-a-strings" in command
-    assert command[command.index("--stage-s-a-string-max-rules") + 1] == "500000"
+    assert command[command.index("--stage-s-a-string-max-rules") + 1] == "26233"
 
 
 def test_output_control_filename_is_reserved(tmp_path, monkeypatch):
@@ -129,7 +129,7 @@ def test_optional_stage_switches_are_explicit_in_the_gui():
     assert 'id="stage_s_a_string_enabled"' in html
     assert 'id="stage_s_a_string_max_rules"' in html
     assert 'stage_s_a_string_enabled: true' in js
-    assert 'stage_s_a_string_max_rules: 500000' in js
+    assert 'stage_s_a_string_max_rules: 213675' in js
     assert "--disable-stage-s-a-strings" in (app.ROOT / "rulest" / "cli.py").read_text(encoding="utf-8")
 
 

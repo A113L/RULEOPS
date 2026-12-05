@@ -28,6 +28,7 @@ from .common import (
     FNV1A_SEED1, FNV1A_SEED2, SPECIAL_CHARS_TOP, SPECIAL_CHARS_CORE, LEET_OPS, split_rule_chain,
 )
 from .devices import estimate_free_vram, get_max_allocation, get_device_by_spec
+from .a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES
 from .hashing import (
     fnv1a64_batch, build_indexed_open_addressing_table_from_packed_records,
     table_size_for_count,
@@ -900,7 +901,7 @@ class GPUEngine:
         return counter
 
     def process_a_string_family(self, base_words, payloads, bloom_filter, *,
-                                max_rules=500_000, batch_size=8_192, _silent=False):
+                                max_rules=DEFAULT_STAGE_S_A_STRING_MAX_RULES, batch_size=8_192, _silent=False):
         """Evaluate the dedicated Stage-S A-string family without materializing
         all expanded rules or uploading the whole family to a device at once.
 
@@ -932,7 +933,7 @@ class GPUEngine:
 
         result = Counter()
         total_combos = total_rules * len(base_words)
-        batch_size = max(37, int(batch_size))
+        batch_size = max(A_STRING_RULES_PER_PAYLOAD, int(batch_size))
         pbar = tqdm(
             total=total_combos, desc=green("  STAGE S [A-STRING] "), unit="combo",
             ncols=shutil.get_terminal_size((80, 24)).columns,

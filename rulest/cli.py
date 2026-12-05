@@ -24,6 +24,8 @@ from .common import (
 )
 from .devices import list_devices
 from .extractor import GPUExtractor
+from .a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES, MAX_STAGE_S_A_STRING_RULES
+from .token_strip import DEFAULT_TOKEN_STRIP_MAX_RULES
 from .multi_gpu import MultiGPUEngine
 from .minimize import minimize_by_signature
 from .selection import select_rules_by_marginal_coverage
@@ -87,8 +89,8 @@ def main():
                       help='Max Top-N chain seeds injected into Stage S / Stage 2 after quality sort '
                            '(atomic seeds are always kept). 0 = no cap. Default 100000.')
     stage_s = ap.add_argument_group('STAGE S — Built-in seed families')
-    stage_s.add_argument('--stage-s-a-string-max-rules', type=int, default=500_000, metavar='N',
-                         help='Maximum Stage-S A-string insertion candidates (default 500000; range 0..2500000, where 0 disables). Generated only in Stage S and streamed to GPU in bounded batches.')
+    stage_s.add_argument('--stage-s-a-string-max-rules', type=int, default=DEFAULT_STAGE_S_A_STRING_MAX_RULES, metavar='N',
+                         help=f'Maximum Stage-S A-string insertion rules from the fixed curated inventory (default {DEFAULT_STAGE_S_A_STRING_MAX_RULES}; max {MAX_STAGE_S_A_STRING_RULES}; 0 disables). Includes popular phrases, years, dates, emoji and sampled Unicode blocks; no TARGET substring scan.')
     stage_s.add_argument('--disable-stage-s-a-strings', action='store_true',
                          help='Disable only the Stage-S A-string insertion family; keep other built-in seed families enabled.')
     pt = ap.add_argument_group('STAGE 0 — Token-Strip')
@@ -99,8 +101,8 @@ def main():
     pt.add_argument('--token-strip-min-leet-amb', type=int, default=3)
     pt.add_argument('--token-strip-workers', type=int, default=0)
     pt.add_argument('--token-strip-chunk-size', type=int, default=0)
-    pt.add_argument('--token-strip-max-rules', type=int, default=2_500_000, metavar='N',
-                    help='Maximum unique ordinary Stage-0 Token-Strip rules; A-string candidates are generated separately in Stage S (default 2500000).')
+    pt.add_argument('--token-strip-max-rules', type=int, default=DEFAULT_TOKEN_STRIP_MAX_RULES, metavar='N',
+                    help='Optional maximum unique ordinary Stage-0 Token-Strip rules; 0 (default) means unlimited. A-string candidates are generated separately in Stage S.')
     pt.add_argument('--token-strip-bloom-mb', type=int, default=0,
                     help='Stage 0 base membership: 0 = exact set[str] (default), '
                          '>0 = Bloom filter of this many MB, <0 = auto '
@@ -209,8 +211,8 @@ def main():
     if args.list_devices: list_devices(); sys.exit(0)
     if not args.base_wordlist or not args.target_wordlist:
         ap.print_help(); print(); log_error("Both BASE and TARGET wordlists required"); sys.exit(1)
-    if not 0 <= args.stage_s_a_string_max_rules <= 2_500_000:
-        log_error('--stage-s-a-string-max-rules must be between 0 and 2500000')
+    if not 0 <= args.stage_s_a_string_max_rules <= MAX_STAGE_S_A_STRING_RULES:
+        log_error(f'--stage-s-a-string-max-rules must be between 0 and {MAX_STAGE_S_A_STRING_RULES}')
         sys.exit(1)
     if args.celf_seed_max_rules < 1:
         log_error('--celf-seed-max-rules must be at least 1')
@@ -290,7 +292,7 @@ def main():
             if not args.disable_stage_s_a_strings and args.stage_s_a_string_max_rules > 0
             else 'A-string disabled'
         )
-        log_info(f"  {bold(cyan('STAGE S'))}  : {green('enabled')} — numeric/pattern seed families A-Q + {a_string_status} (cap {args.stage_s_a_string_max_rules:,})  {_EXCL}")
+        log_info(f"  {bold(cyan('STAGE S'))}  : {green('enabled')} — numeric/pattern seed families A-Q + {a_string_status} (curated cap {args.stage_s_a_string_max_rules:,})  {_EXCL}")
     else:
         log_info(f"  {bold(dim('STAGE S'))}  : {red('disabled')}  (--no-builtin-seeds)")
 

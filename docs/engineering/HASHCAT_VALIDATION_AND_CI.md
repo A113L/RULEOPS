@@ -71,12 +71,15 @@ Hashcat's 31-operation rule limit.
 
 RULEST generates A-string candidates only in its dedicated Stage-S family;
 Stage 0 / Token-Strip and Stage 1 do not generate or receive automatic A atoms.
-The independent `--stage-s-a-string-max-rules` cap defaults to 500,000
-(maximum 2,500,000), while `--token-strip-max-rules` applies only to ordinary
-Stage-0 rules. `--disable-stage-s-a-strings` disables only this Stage-S family; the Control Center exposes both the enable switch and numeric cap. Stage S ranks
-common password/token priors together with TARGET-derived byte fragments and
-multi-word windows, expands payloads across positions `0`–`Z` and append `z`,
-and streams rule batches to OpenCL. Multi-GPU execution shards payloads among
-devices and reuses BASE/Bloom buffers. A atoms remain independent candidates
-and are excluded from random Stage-2/GA chains. Explicit A rules remain
+The independent `--stage-s-a-string-max-rules` cap defaults to the complete inventory of 5,775 curated UTF-8 payloads / 213,675 positional rules. The
+inventory covers popular password phrases, years, common dates, emoji and
+Unicode symbols; it never mines arbitrary TARGET fragments. `0` disables this
+Stage-S family. `--token-strip-max-rules` applies only to ordinary Stage-0
+rules and defaults to `0` (unlimited); positive values are optional early-stop
+caps. `--disable-stage-s-a-strings` disables only the A-string family; the
+Control Center exposes the enable switch and numeric cap. Stage S expands
+payloads across positions `0`–`Z` and append `z`, and streams rule batches to
+OpenCL. Multi-GPU execution shards payloads among devices and reuses BASE/Bloom
+buffers. A atoms remain independent candidates and are excluded from random
+Stage-2/GA chains. Explicit A rules remain
 supported by parser, validator, CPU and OpenCL interpreters.

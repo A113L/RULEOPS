@@ -11,6 +11,7 @@ repository [README](../README.md).
 |---|---|
 | Understand the project, install it and run the tools | [Project README](../README.md) |
 | Use all RULEOPS tools through the UI or CLI | [User guide — CLI + UI](guides/USER_GUIDE.md) |
+| Inspect the complete Stage-S A-string payload and Unicode inventory | [A-string generation inventory](guides/A_STRING_GENERATION.md) |
 | Import a curated Hashcat rule file into RULEST CELF | [RULEST CELF seed files](guides/RULEST_CELF_SEEDS.md) |
 | Use the Rule Ranker CLI and web workflows | [Rule Ranker guide](guides/RANKER.md) |
 | Reduce behaviorally duplicate Hashcat rules with probe signatures | [Rule Minimizer guide](guides/MINIMIZER.md) |
@@ -27,6 +28,7 @@ repository [README](../README.md).
 | Document | What it covers |
 |---|---|
 | [User guide — CLI + UI](guides/USER_GUIDE.md) | End-to-end instructions for all UI tools, CLI commands, workflows, storage and troubleshooting |
+| [A-string generation inventory](guides/A_STRING_GENERATION.md) | Complete curated Stage-S A-string payload lists, source counts, Unicode code points and insertion positions |
 | [Rule Ranker](guides/RANKER.md) | `rank`, `handler` and `postprocess` commands, common pipelines, test coverage and web integration |
 | [Rule Minimizer](guides/MINIMIZER.md) | Probe signatures, input-dependent collisions, CLI and Control Center usage, multibyte mode, interpreter limits and output semantics |
 | [RULEST CELF seed files](guides/RULEST_CELF_SEEDS.md) | CLI and UI steps for adding a curated rules file as CELF candidates; validation, limits and the difference from Stage S seeds |

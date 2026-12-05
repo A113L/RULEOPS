@@ -8,6 +8,7 @@
 - Added curated multilingual phrases, additional common strings, composed emoji sequences, all assigned symbol-category characters from the selected emoji blocks, 1,200 sampled Unicode symbols/punctuation marks and 1,200 letters sampled across major writing systems. Freeze the Unicode 15.1 code-point selections in a data module so the UI/CLI rule cap is identical across Python builds.
 - Interleave text, emoji, symbol and script groups so the default inventory covers every category instead of exhausting the budget on one group. Every selected payload still expands to all 37 Hashcat A positions (`0`–`Z` plus append `z`).
 - Keep runtime bounded by streaming batches; do not mine TARGET or materialize the complete expanded rule family. Update the CLI, Control Center defaults/range, guide and regression tests.
+- Added an English reference at `docs/guides/A_STRING_GENERATION.md` containing the complete curated payload lists, source collection counts, frozen Unicode code-point mappings, rotation schedule, filtering rules and all 37 insertion positions. Linked it from the documentation index and the RULEST user guide.
 
 ### Hashcat 8.1 A-string support and Stage-S-only candidate generation
 

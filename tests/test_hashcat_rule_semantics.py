@@ -63,6 +63,8 @@ CASES = {
     "N1eo": "seeds",
     "N3aX": "banana",
     "NAaX": "a" * 11,
+    # Hashcat 8.1 A-string insertion (UTF-8 bytes are covered separately).
+    'A2/x/': "abcd",
     # Base-36 position 26 must use 'Q', not decimal-only decoding.
     "TQ": "a" * 26 + "B" + "c" * 3,
     "LQ": "a" * 26 + "B" + "c" * 3,
@@ -110,6 +112,7 @@ def test_cpu_interpreters_are_byte_identical_for_all_supported_operators() -> No
         ("N1eo", "seeds", b"seods"),
         ("N3aX", "banana", b"banana"),  # no fourth occurrence: no-op
         ("NAaX", "a" * 11, b"a" * 10 + b"X"),  # base-36 index A == 10
+        ("A2/x/", "abcd", b"abxcd"),
         ("E", "hELLO-wORLD_test CASE", b"Hello-world_test Case"),
         ("e-", "hELLO-wORLD", b"Hello-World"),
         ("+0", "\xff", b"\x00"),

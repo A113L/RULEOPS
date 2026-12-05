@@ -29,6 +29,7 @@ OPERATOR_ARGS: Dict[str, List[str]] = {
     'i': ['num', 'char'], 'o': ['num', 'char'], '=': ['num', 'char'], '%': ['num', 'char'],
     '3': ['num', 'char'], 'v': ['num', 'char'], 'B': ['num', 'char'],
     'N': ['num', 'char', 'char'],
+    'A': ['num', 'string'],  # variable-length delimited UTF-8 byte string; parsed by the shared rule parser
     'X': ['num', 'num', 'num'],
     'e': ['char'],
 }
@@ -40,6 +41,11 @@ def _build_token_regex() -> re.Pattern:
     patterns = []
     for op, args in OPERATOR_ARGS.items():
         escaped = re.escape(op)
+        # A has a variable-length, delimited string operand and cannot be
+        # represented safely by this fixed-arity regex.  The shared Hashcat
+        # parser handles it in tokenize_hashcat_rule/expand_hashcat_rule.
+        if 'string' in args:
+            continue
         arg_pat = ''.join('[0-9A-Z]' if arg == 'num' else '[ -~]' for arg in args)
         patterns.append(escaped + arg_pat)
     patterns.sort(key=len, reverse=True)
@@ -63,7 +69,13 @@ def expand_hashcat_rule(rule: str) -> str:
     Existing spaces are treated as Expanded-format separators, so the helper
     is idempotent for already-expanded rules.
     """
-    return ' '.join(TOKEN_REGEX.findall(str(rule)))
+    from utilities.hashcat_rule_validation import tokenize_hashcat_rule
+
+    text = str(rule)
+    atoms = tokenize_hashcat_rule(text)
+    if atoms is not None:
+        return ' '.join(atoms)
+    return ' '.join(TOKEN_REGEX.findall(text))
 
 
 def format_hashcat_rule(rule: str, output_format: str = 'line') -> str:

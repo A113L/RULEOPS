@@ -78,7 +78,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from utilities.hashcat_rule_ops import apply_hashcat8_operator
+from utilities.hashcat_rule_ops import apply_hashcat8_operator, apply_hashcat_string_insert
+from utilities.hashcat_rule_validation import tokenize_hashcat_rule
 
 try:
     from tqdm import tqdm
@@ -504,6 +505,8 @@ def _apply_single(
                  (c & ~0x20 if 97 <= c <= 122 else c) for c in w]
         elif cmd in ('h', 'H', 'S'):
             w = apply_hashcat8_operator(cmd, w)
+        elif cmd == 'A':
+            w = apply_hashcat_string_insert(w, rule)
         elif cmd == 'E':
             # Title-case: lowercase everything, then uppercase the first letter
             # and every letter that immediately follows a space (0x20).
@@ -733,61 +736,13 @@ def _read_arg_char(chain: str, pos: int) -> Tuple[str, int]:
 
 
 def tokenize_rule(chain: str) -> List[str]:
+    """Tokenize a Hashcat rule chain, including delimited ``AN"STR"`` strings.
+
+    The shared parser keeps whitespace inside A operands and handles UTF-8 and
+    escaped-byte operands consistently with Hashcat's rule-file grammar.
     """
-    Split a hashcat rule line into individual opcode atoms.
-
-    Handles **both** the space-separated format used by some tools
-    (e.g. ``l r $1``) and the concatenated format used natively by
-    hashcat (e.g. ``lr$1``).  The two formats may also be mixed on the
-    same line (e.g. ``l r$1`` is legal).
-
-    Supports ``\\xNN`` hex-escape notation in argument positions.
-
-    Returns a list of atom strings, each suitable for ``_apply_single``.
-    Unknown / unrecognised opcodes are returned as a single trailing
-    token so the caller can decide how to handle them (``_apply_single``
-    will return ``None`` for them, which is the existing behaviour).
-    """
-    tokens: List[str] = []
-    i = 0
-    n = len(chain)
-
-    while i < n:
-        c = chain[i]
-
-        if c == ' ':          # skip spaces (space-separated format)
-            i += 1
-            continue
-
-        if c in _ZERO_ARG_OPS:
-            tokens.append(c)
-            i += 1
-
-        elif c in _ONE_ARG_OPS:
-            arg, i2 = _read_arg_char(chain, i + 1)
-            tokens.append(c + arg)
-            i = i2
-
-        elif c in _TWO_ARG_OPS:
-            arg1, i2 = _read_arg_char(chain, i + 1)
-            arg2, i3 = _read_arg_char(chain, i2)
-            tokens.append(c + arg1 + arg2)
-            i = i3
-
-        elif c in _THREE_ARG_OPS:
-            arg1, i2 = _read_arg_char(chain, i + 1)
-            arg2, i3 = _read_arg_char(chain, i2)
-            arg3, i4 = _read_arg_char(chain, i3)
-            tokens.append(c + arg1 + arg2 + arg3)
-            i = i4
-
-        else:
-            # Unknown opcode — consume the rest of the line as one token
-            # so _apply_single can return None and trigger _UNSUPPORTED_SIG.
-            tokens.append(chain[i:])
-            break
-
-    return tokens
+    atoms = tokenize_hashcat_rule(chain)
+    return list(atoms) if atoms is not None else [chain]
 
 
 def apply_chain(

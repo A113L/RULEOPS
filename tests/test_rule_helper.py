@@ -44,7 +44,7 @@ def test_rule_helper_rejects_cli_only_and_unimplemented_commands() -> None:
     with pytest.raises(ValueError, match="CLI-only"):
         apply_hashcat_rule("abc", "M")
     with pytest.raises(ValueError, match="not implemented"):
-        apply_hashcat_rule("abc", "A0/x/")
+        apply_hashcat_rule("abc", "~s?dX")
 
 
 def test_rule_helper_rejects_escaped_operands_instead_of_misinterpreting_them() -> None:
@@ -55,3 +55,39 @@ def test_rule_helper_rejects_escaped_operands_instead_of_misinterpreting_them() 
 def test_rule_helper_enforces_output_growth_limit() -> None:
     with pytest.raises(ValueError, match="safety limit"):
         apply_hashcat_rule("a" * 256, "pZ pZ pZ")
+
+
+def test_rule_helper_supports_a_string_preview_and_python38_import_compatibility() -> None:
+    """The web preview imports RULEST.common lazily; keep its annotations 3.8-safe."""
+    from pathlib import Path
+    import rulest.common as common
+
+    assert apply_hashcat_rule("hello", 'A2"hello world"')["result"] == "hehello worldllo"
+    assert common.split_rule_chain('A2"hello world" u') == ['A2"hello world"', 'u']
+
+    common_source = Path(common.__file__).read_text(encoding="utf-8")
+    assert "from __future__ import annotations" in common_source.splitlines()[:12]
+
+
+def test_rule_helper_http_preview_endpoint_accepts_a_string_insert() -> None:
+    from programs.app import Handler
+
+    handler = Handler.__new__(Handler)
+    handler._body_read_failed = False
+    handler.read_json_body = lambda _maximum: {"word": "hello", "rule": 'A2"hello world"'}
+    captured = {}
+    handler.send_json = lambda payload, status=200: captured.update(payload=payload, status=status)
+
+    handler.handle_rule_helper_apply()
+
+    assert captured["status"] == 200
+    assert captured["payload"]["ok"] is True
+    assert captured["payload"]["result"] == "hehello worldllo"
+    assert captured["payload"]["steps"] == [
+        {"operator": "A", "arguments": '2"hello world"', "result": "hehello worldllo"}
+    ]
+
+
+def test_rule_helper_supports_hashcat_81_string_insert_and_escaped_payloads() -> None:
+    assert apply_hashcat_rule("hello", 'A2"hello world"')["result"] == "hehello worldllo"
+    assert apply_hashcat_rule("hello", r'A2/\x22q/')["result"] == 'he"qllo'

@@ -25,7 +25,7 @@ from .common import (
     MAX_WORD_LEN, MAX_RULE_LEN, MAX_OUTPUT_LEN, MAX_CHAIN_STRING_LEN,
     MAX_HASHCAT_CHAIN, BLOOM_HASH_FUNCTIONS, HOT_RULE_RATIO,
     MAX_ATTEMPTS_MULTIPLIER, _BLOOM_ALREADY_ON_GPU,
-    FNV1A_SEED1, FNV1A_SEED2, SPECIAL_CHARS_TOP, SPECIAL_CHARS_CORE, LEET_OPS,
+    FNV1A_SEED1, FNV1A_SEED2, SPECIAL_CHARS_TOP, SPECIAL_CHARS_CORE, LEET_OPS, split_rule_chain,
 )
 from .devices import estimate_free_vram, get_max_allocation, get_device_by_spec
 from .hashing import (
@@ -581,6 +581,28 @@ class GPUEngine:
         wf,wo,wl = self._flatten(words)
         return dict(words_flat=wf, word_offsets=wo, word_lengths=wl, num_words=len(words), num_rules=len(self.gpu_rules))
 
+    @staticmethod
+    def _flatten_rule_items(items):
+        """Pack rule source as UTF-8 so literal non-ASCII A operands survive."""
+        if not items:
+            return (np.array([], dtype=np.uint8),
+                    np.array([], dtype=np.int32),
+                    np.array([], dtype=np.int32))
+        encoded_items = [str(rule).encode("utf-8", errors="surrogateescape") for rule in items]
+        total = sum(map(len, encoded_items))
+        if total > 0x7FFFFFFF:
+            raise OverflowError("GPU rule offsets use int32; the rule pool exceeds the 2 GiB limit")
+        offsets = np.empty(len(encoded_items), dtype=np.int32)
+        lengths = np.empty(len(encoded_items), dtype=np.int32)
+        flat = bytearray(total)
+        position = 0
+        for index, encoded in enumerate(encoded_items):
+            offsets[index] = position
+            lengths[index] = len(encoded)
+            flat[position:position + len(encoded)] = encoded
+            position += len(encoded)
+        return np.frombuffer(flat, dtype=np.uint8), offsets, lengths
+
     def _get_rules_buffers(self, mf):
         # Cheap version-counter key instead of tuple(self.gpu_rules) — avoids
         # rebuilding + hashing/comparing a ~thousands-of-rules tuple on every
@@ -590,7 +612,7 @@ class GPUEngine:
         if self._rules_buf_key != key:
             for attr in ('_rules_buf','_rules_offsets_buf','_rules_lengths_buf'):
                 if getattr(self, attr): getattr(self, attr).release()
-            rf,ro,rl = self._flatten(self.gpu_rules)
+            rf,ro,rl = self._flatten_rule_items(self.gpu_rules)
             self._rules_buf = cl.Buffer(self.context, mf.READ_ONLY|mf.COPY_HOST_PTR, hostbuf=rf)
             self._rules_offsets_buf = cl.Buffer(self.context, mf.READ_ONLY|mf.COPY_HOST_PTR, hostbuf=ro)
             self._rules_lengths_buf = cl.Buffer(self.context, mf.READ_ONLY|mf.COPY_HOST_PTR, hostbuf=rl)
@@ -871,7 +893,7 @@ class GPUEngine:
                 dev = cl.enqueue_copy(self.queue, data, fo)
                 if _profile is not None: _d2h_events.append(dev)
                 for i in range(n):
-                    r = bytes(data[i*MAX_CHAIN_STRING_LEN:(i+1)*MAX_CHAIN_STRING_LEN]).split(b'\0')[0].decode('latin-1', errors='ignore')
+                    r = bytes(data[i*MAX_CHAIN_STRING_LEN:(i+1)*MAX_CHAIN_STRING_LEN]).split(b'\0')[0].decode('utf-8', errors='surrogateescape')
                     if r: out.append(r)
             if _profile is not None:
                 _profile.add_call(items=bd['num_words'] * bd['num_rules'],
@@ -1271,7 +1293,7 @@ class GPUEngine:
             seed_atoms_added = 0
             for position, sc in enumerate(seed_chains):
                 if position % 4096 == 0 and _kb.poll(): return []
-                parts = sc.split()
+                parts = split_rule_chain(sc)
                 if len(parts) >= 2:
                     chains.add(sc)
                     for part in parts:
@@ -1693,7 +1715,7 @@ class GPUEngine:
         depths = []
         truncated = 0
         for c in chains:
-            parts = c.split()
+            parts = split_rule_chain(c)
             if len(parts) > maxd:
                 truncated += 1
                 parts = parts[:maxd]
@@ -1786,13 +1808,13 @@ class GPUEngine:
                 _finish_profile((dev, wev))
                 out = []
                 for i in range(n):
-                    r = bytes(data[i*MAX_CHAIN_STRING_LEN:(i+1)*MAX_CHAIN_STRING_LEN]).split(b'\0')[0].decode('latin-1', errors='ignore')
+                    r = bytes(data[i*MAX_CHAIN_STRING_LEN:(i+1)*MAX_CHAIN_STRING_LEN]).split(b'\0')[0].decode('utf-8', errors='surrogateescape')
                     if r: out.append((int(widx[i]), r))
                 return out
             _finish_profile((dev,))
             out = []
             for i in range(n):
-                r = bytes(data[i*MAX_CHAIN_STRING_LEN:(i+1)*MAX_CHAIN_STRING_LEN]).split(b'\0')[0].decode('latin-1', errors='ignore')
+                r = bytes(data[i*MAX_CHAIN_STRING_LEN:(i+1)*MAX_CHAIN_STRING_LEN]).split(b'\0')[0].decode('utf-8', errors='surrogateescape')
                 if r: out.append(r)
             return out
         except Exception as e:
@@ -2905,7 +2927,7 @@ class GPUEngine:
         # Atomic-token universe for these chains only (not the full phase1
         # pool) — keeps _get_rules_buffers()/rule_index scoped to exactly
         # what's needed for this verification pass.
-        atomic = sorted({tok for c in selected_chains for tok in c.split()})
+        atomic = sorted({tok for c in selected_chains for tok in split_rule_chain(c)})
         # If the caller (evaluate_full_coverage's loop in selection.py)
         # already called prepare_rule_pool() with this same chain batch,
         # rule_index already covers every token we need — skip rebuilding
@@ -2986,7 +3008,7 @@ class GPUEngine:
         selection.py) calls this once per batch, right before
         evaluate_population(), specifically to close that gap.
         """
-        atomic = sorted({tok for c in chains for tok in c.split()})
+        atomic = sorted({tok for c in chains for tok in split_rule_chain(c)})
         self.gpu_rules = atomic
         self.rule_index = {r: i for i, r in enumerate(atomic)}
         return True

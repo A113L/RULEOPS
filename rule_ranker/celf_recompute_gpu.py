@@ -71,6 +71,8 @@ from .progress import ProgressBar, RollingRate
 
 from .hashing import build_open_addressing_table_uint64, table_size_for_count
 
+from rulest.common import count_rule_chain_depth
+
 from .ranker_postprocess import (
     MAX_WORD_LEN, MAX_OUTPUT_LEN, MAX_RULE_LEN, LOCAL_WORK_SIZE,
     DEFAULT_WORDS_PER_GPU_BATCH, MAX_DISPATCH_ITEMS,
@@ -140,6 +142,13 @@ unsigned int char_to_pos(unsigned char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
     if (c >= 'a' && c <= 'z') return c - 'a' + 10;
     return 0xFFFFFFFF;
+}
+
+int hex_value(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
 }
 ulong fnv1a_hash_64(const unsigned char* data, unsigned int len) {
     ulong hash = 14695981039346656037UL;
@@ -329,6 +338,35 @@ static int apply_single_command(const unsigned char* in, int in_len,
         }
         return changed;
     }
+    if (cmd_len >= 4 && cmd[0] == 'A') {{
+        int insert_pos = (cmd[1] == 'z') ? in_len : (int)char_to_pos(cmd[1]);
+        if (insert_pos < 0) return 0;
+        if (insert_pos > in_len) insert_pos = in_len;
+        unsigned char payload[MAX_RULE_LEN];
+        int payload_len = 0, closed = 0, i = 3;
+        while (i < cmd_len) {{
+            if (cmd[i] == '\\' && i + 3 < cmd_len && cmd[i + 1] == 'x' &&
+                hex_value(cmd[i + 2]) >= 0 && hex_value(cmd[i + 3]) >= 0) {{
+                int value = (hex_value(cmd[i + 2]) << 4) | hex_value(cmd[i + 3]);
+                i += 4;
+                if (cmd[2] < 0x80 && value == cmd[2]) {{ closed = 1; break; }}
+                if (payload_len >= MAX_RULE_LEN) return 0;
+                payload[payload_len++] = (unsigned char)value;
+                continue;
+            }}
+            if (cmd[i] == cmd[2]) {{ i++; closed = 1; break; }}
+            if (payload_len >= MAX_RULE_LEN) return 0;
+            payload[payload_len++] = cmd[i++];
+        }}
+        if (!closed || i != cmd_len || payload_len == 0) return 0;
+        if (cmd[1] != 'z' && insert_pos + payload_len - 1 > 35) return 0;
+        if (in_len + payload_len >= MAX_OUTPUT_LEN) return -2;
+        for (int i = 0; i < insert_pos; i++) out[i] = in[i];
+        for (int i = 0; i < payload_len; i++) out[insert_pos + i] = payload[i];
+        for (int i = insert_pos; i < in_len; i++) out[payload_len + i] = in[i];
+        *out_len = in_len + payload_len;
+        return 1;
+    }}
     *out_len = in_len; for (int i=0;i<in_len;i++) out[i]=in[i]; return 0;
 }
 void apply_hashcat_rule(const unsigned char* word, int word_len,
@@ -342,8 +380,27 @@ void apply_hashcat_rule(const unsigned char* word, int word_len,
     int pos = 0;
     while (pos < rule_len) {
         unsigned char cmd_char = rule[pos];
+        if (cmd_char == ' ' || cmd_char == '\t' || cmd_char == '\r' || cmd_char == '\n') { pos++; continue; }
         int cmd_len = (cmd_char == 'N') ? 4 : 1;
-        if (cmd_char != 'N' && (cmd_char=='s'||cmd_char=='x'||cmd_char=='O'||cmd_char=='i'||cmd_char=='o'||
+        if (cmd_char == 'A') {
+            if (pos + 2 >= rule_len) break;
+            unsigned char delimiter = rule[pos + 2];
+            int end = pos + 3;
+            int closed = 0;
+            while (end < rule_len) {
+                if (rule[end] == '\\' && end + 3 < rule_len && rule[end+1] == 'x' &&
+                    hex_value(rule[end+2]) >= 0 && hex_value(rule[end+3]) >= 0) {
+                    int escaped_byte = (hex_value(rule[end+2]) << 4) | hex_value(rule[end+3]);
+                    end += 4;
+                    if (delimiter < 0x80 && escaped_byte == delimiter) { closed = 1; break; }
+                    continue;
+                }
+                if (rule[end] == delimiter) { end++; closed = 1; break; }
+                end++;
+            }
+            if (!closed) break;
+            cmd_len = end - pos;
+        } else if (cmd_char != 'N' && (cmd_char=='s'||cmd_char=='x'||cmd_char=='O'||cmd_char=='i'||cmd_char=='o'||
             cmd_char=='*'||cmd_char=='3'||cmd_char=='v'||cmd_char=='B'||cmd_char=='%'||cmd_char=='=')) {
             cmd_len = 3;
         } else if (pos+1 < rule_len && (cmd_char=='T'||cmd_char=='D'||cmd_char=='L'||cmd_char=='R'||
@@ -411,7 +468,8 @@ def _rule_cost(rule, cost_alpha):
     """
     if cost_alpha <= 0:
         return 1.0
-    return max(1, len(rule.split())) ** float(cost_alpha)
+    depth = count_rule_chain_depth(rule)
+    return max(1, depth) ** float(cost_alpha)
 
 
 class _ConstantCosts:
@@ -1803,7 +1861,7 @@ class _GpuScorer(_ResidentWordlistMixin):
             return int(host_count[0])
 
         self._last_single_hits = None
-        rb = rule_str.encode('latin-1', errors='ignore')[:MAX_RULE_LEN]
+        rb = rule_str.encode('utf-8', errors='surrogateescape')[:MAX_RULE_LEN]
         rule_np = np.zeros(MAX_RULE_LEN, dtype=np.uint8)
         rule_np[:len(rb)] = np.frombuffer(rb, dtype=np.uint8)
         cl.enqueue_copy(self.queue, self.single_rule_g, rule_np)
@@ -1903,7 +1961,7 @@ def celf_select_recompute_gpu(rules, wordlist_path, cracked_hashes_sorted,
     cost_alpha enables cost-weighted CELF (ported from rulest's
     `_celf_select_from_upper_bounds`): the heap is ordered by
     gain / cost(rule) instead of raw gain, where cost(rule) grows with
-    token count as max(1, len(rule.split())) ** cost_alpha. With the
+    token count as max(1, parsed_command_count(rule)) ** cost_alpha. With the
     default cost_alpha=0.0 every rule costs 1.0 and this is byte-for-byte
     the old equal-cost greedy -- selection order and output are unchanged.
     With cost_alpha > 0, a cheaper rule that covers the same (or only
@@ -1929,7 +1987,7 @@ def celf_select_recompute_gpu(rules, wordlist_path, cracked_hashes_sorted,
     """
     import heapq
 
-    overlong = [r for r in rules if len(r.encode('latin-1', errors='ignore')) > MAX_RULE_LEN]
+    overlong = [r for r in rules if len(r.encode('utf-8', errors='surrogateescape')) > MAX_RULE_LEN]
     if overlong:
         raise ValueError(
             f"{len(overlong)} candidate rules exceed MAX_RULE_LEN={MAX_RULE_LEN}; "
@@ -1951,7 +2009,7 @@ def celf_select_recompute_gpu(rules, wordlist_path, cracked_hashes_sorted,
     encoded = np.zeros((n_rules, MAX_RULE_LEN), dtype=np.uint8)
     rule_lens = np.zeros(n_rules, dtype=np.uint32)
     for i, r in enumerate(rules):
-        rb = r.encode('latin-1', errors='ignore')[:MAX_RULE_LEN]
+        rb = r.encode('utf-8', errors='surrogateescape')[:MAX_RULE_LEN]
         encoded[i, :len(rb)] = np.frombuffer(rb, dtype=np.uint8)
         rule_lens[i] = len(rb)
 

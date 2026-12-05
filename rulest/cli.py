@@ -20,7 +20,7 @@ from . import state
 from .common import (
     print_banner, _print_controls, log_info, log_warn, log_error,
     bold, cyan, green, yellow, red, dim, _kb, safe_worker_count, set_global_seed,
-    MAX_HASHCAT_CHAIN, BUILTIN_PROBES, EarlyExitRequested,
+    MAX_HASHCAT_CHAIN, BUILTIN_PROBES, EarlyExitRequested, split_rule_chain,
 )
 from .devices import list_devices
 from .extractor import GPUExtractor
@@ -457,7 +457,7 @@ def main():
     for index, r in enumerate(final_counts):
         if index % 16384 == 0 and _kb.poll():
             break
-        if r != ':': depth_dist[len(r.split())] += 1
+        if r != ':': depth_dist[len(split_rule_chain(r))] += 1
     ds = '  '.join(f"d{d}:{depth_dist[d]:,}" for d in sorted(depth_dist))
     final_rules = len(final_counts) - (1 if ':' in final_counts else 0)
     removed = max(0, raw_candidate_count - len(final_counts))
@@ -469,7 +469,7 @@ def main():
         si = (
             list(final_counts.items())
             if _kb.quit_requested else
-            sorted(final_counts.items(), key=lambda kv: (-kv[1], len(kv[0].split()), kv[0]))
+            sorted(final_counts.items(), key=lambda kv: (-kv[1], len(split_rule_chain(kv[0])), kv[0]))
         )
         if _kb.quit_requested and si:
             # Sorting is a single C/Python sort operation, so it cannot be
@@ -712,7 +712,7 @@ def main():
                 gain_s = "—"
             freq = final_counts.get(r, 0)
             log_info(
-                f"  {dim(str(i).rjust(3)+'.')}  {dim(f'd={len(r.split())}')}  "
+                f"  {dim(str(i).rjust(3)+'.')}  {dim(f'd={len(split_rule_chain(r))}')}  "
                 f"{r:<42s}  gain={cyan(gain_s)}  {dim(f'freq={freq}')}"
             )
     else:
@@ -721,13 +721,13 @@ def main():
         else:
             top = sorted(
                 [(r, c) for r, c in final_counts.items() if r != ':'],
-                key=lambda kv: (-kv[1], len(kv[0].split()), kv[0]),
+                key=lambda kv: (-kv[1], len(split_rule_chain(kv[0])), kv[0]),
             )[:20]
         if top:
             print(); log_info(f"  Top {len(top)} rules by GPU frequency:")
             for i, (r, c) in enumerate(top, 1):
                 log_info(
-                    f"  {dim(str(i).rjust(3)+'.')}  {dim(f'd={len(r.split())}')}  "
+                    f"  {dim(str(i).rjust(3)+'.')}  {dim(f'd={len(split_rule_chain(r))}')}  "
                     f"{r:<42s}  {cyan(str(c))}"
                 )
     print()

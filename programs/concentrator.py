@@ -32,8 +32,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from utilities.hashcat_rule_ops import apply_hashcat8_operator
-from utilities.hashcat_rule_validation import is_valid_hashcat_rule_syntax
+from utilities.hashcat_rule_ops import apply_hashcat8_operator, apply_hashcat_string_insert
+from utilities.hashcat_rule_validation import is_valid_hashcat_rule_syntax, tokenize_hashcat_rule
 from utilities.hashcat_rule_format import (
     PRINTABLE_ASCII, OPERATOR_ARGS, ALL_OPERATORS, ALL_RULE_CHARS,
     TOKEN_REGEX, OPERATOR_REGEX, OPERATORS_REQUIRING_ARGS, expand_hashcat_rule,
@@ -200,9 +200,15 @@ CRACK_FOCUSED_TOKENS: List[str] = [tok for tok in [
 ] if tok[0] not in NEVER_PRODUCE_OPS]
 
 
+def _rule_tokens(rule: str) -> List[str]:
+    """Tokenize a Hashcat rule, preserving complete AN<d>STR<d> operands."""
+    parsed = tokenize_hashcat_rule(rule)
+    return list(parsed) if parsed is not None else TOKEN_REGEX.findall(rule)
+
+
 def _has_banned_op(rule: str) -> bool:
     """Return True if *rule* contains any operator from NEVER_PRODUCE_OPS."""
-    tokens = TOKEN_REGEX.findall(rule)
+    tokens = _rule_tokens(rule)
     return any(t[0] in NEVER_PRODUCE_OPS for t in tokens)
 
 
@@ -611,19 +617,19 @@ def process_single_file(filepath: str, max_rule_length: int) -> Tuple[Dict[str, 
     comment_lines:   int            = 0
 
     try:
-        with open(filepath, 'r', errors='ignore') as fh:
+        with open(filepath, 'r', encoding='utf-8', errors='surrogateescape') as fh:
             for line in fh:
-                line = line.strip()
-                if not line:
+                line = line.rstrip('\r\n')
+                if not line or not line.strip():
                     continue
                 if line.startswith('#'):
                     comment_lines += 1
                     continue
-                tokens = TOKEN_REGEX.findall(line)
+                tokens = _rule_tokens(line)
                 if not tokens:
                     continue
                 clean = ''.join(tokens)
-                if not clean or len(clean) > max_rule_length:
+                if not clean or len(clean.encode('utf-8', 'surrogateescape')) > max_rule_length:
                     continue
                 if _has_banned_op(clean):
                     continue
@@ -723,7 +729,7 @@ def get_markov_model(
     for rule in unique_rules:           # keys only — += 1 per unique rule
         if not rule:
             continue
-        tokens = TOKEN_REGEX.findall(rule)
+        tokens = _rule_tokens(rule)
         if not tokens or ''.join(tokens) != rule:
             skipped += 1
             continue
@@ -810,7 +816,7 @@ def get_markov_weighted_rules(
     for rule in unique_rules:
         if not rule:
             continue
-        tokens = TOKEN_REGEX.findall(rule)
+        tokens = _rule_tokens(rule)
         if not tokens or ''.join(tokens) != rule:
             continue  # rule does not tokenize cleanly
 
@@ -970,7 +976,7 @@ def generate_rules_from_markov_model(
             rule = ''.join(token_seq)
             if (rule not in generated
                     and not _has_banned_op(rule)
-                    and TOKEN_REGEX.findall(rule) == token_seq
+                    and _rule_tokens(rule) == token_seq
                     and is_valid_hashcat_rule(rule)):
                 generated.add(rule)
                 length_counts[n_tok] += 1
@@ -1033,7 +1039,7 @@ def build_crack_synthetic_corpus() -> Dict[str, int]:
     rules: Dict[str, int] = {}
 
     def _add(rule: str, weight: int) -> None:
-        tokens = TOKEN_REGEX.findall(rule)
+        tokens = _rule_tokens(rule)
         if not tokens or ''.join(tokens) != rule:
             return
         if _has_banned_op(rule):
@@ -1154,7 +1160,7 @@ def _generate_for_length(args: Tuple) -> Set[str]:
         # longer operator — e.g. token 's' followed by 'a' followed by 'b'
         # must re-parse back as exactly ['s','a','b'] not ['sab'].
         # Any ambiguous concatenation is silently dropped.
-        reparsed = TOKEN_REGEX.findall(rule)
+        reparsed = _rule_tokens(rule)
         if reparsed != list(combo):
             invalid_concat += 1
             continue
@@ -1190,7 +1196,7 @@ def generate_rules_parallel(
     synthetic = build_crack_synthetic_corpus()
     n_before  = len(generated)
     for rule in synthetic:
-        tokens = TOKEN_REGEX.findall(rule)
+        tokens = _rule_tokens(rule)
         if not tokens or ''.join(tokens) != rule:
             continue
         if _has_banned_op(rule):
@@ -1222,7 +1228,7 @@ class RuleEngine:
     """
 
     def __init__(self, rules: List[str]) -> None:
-        self._token_lists = [TOKEN_REGEX.findall(r) for r in rules]
+        self._token_lists = [_rule_tokens(r) for r in rules]
         self.memorized    = ''
 
     def apply(self, string: str) -> str:
@@ -1529,6 +1535,8 @@ def _min_apply_single(rule: str, word: str) -> Optional[str]:
                  (c & ~0x20 if 97 <= c <= 122 else c) for c in w]
         elif cmd in ('h', 'H', 'S'):
             w = apply_hashcat8_operator(cmd, w)
+        elif cmd == 'A':
+            w = apply_hashcat_string_insert(w, rule)
         elif cmd == 'E':
             # Title-case: lowercase everything, then uppercase after space/hyphen/underscore.
             out = []
@@ -1721,41 +1729,9 @@ def _min_read_arg_char(chain: str, pos: int) -> Tuple[str, int]:
 
 
 def _min_tokenize_rule(chain: str) -> List[str]:
-    """Split a hashcat rule line into individual opcode atoms.
-
-    Handles space-separated (``l r $1``), concatenated (``lr$1``), and
-    mixed formats, as well as \\xNN hex-escape notation in argument positions.
-    """
-    tokens: List[str] = []
-    i = 0
-    n = len(chain)
-    while i < n:
-        c = chain[i]
-        if c == ' ':
-            i += 1
-            continue
-        if c in _ZERO_ARG_OPS_MIN:
-            tokens.append(c)
-            i += 1
-        elif c in _ONE_ARG_OPS_MIN:
-            arg, i2 = _min_read_arg_char(chain, i + 1)
-            tokens.append(c + arg)
-            i = i2
-        elif c in _TWO_ARG_OPS_MIN:
-            arg1, i2 = _min_read_arg_char(chain, i + 1)
-            arg2, i3 = _min_read_arg_char(chain, i2)
-            tokens.append(c + arg1 + arg2)
-            i = i3
-        elif c in _THREE_ARG_OPS_MIN:
-            arg1, i2 = _min_read_arg_char(chain, i + 1)
-            arg2, i3 = _min_read_arg_char(chain, i2)
-            arg3, i4 = _min_read_arg_char(chain, i3)
-            tokens.append(c + arg1 + arg2 + arg3)
-            i = i4
-        else:
-            tokens.append(chain[i:])   # unknown — consume rest; _apply_single returns None
-            break
-    return tokens
+    """Tokenize a Hashcat chain without splitting whitespace inside A strings."""
+    atoms = tokenize_hashcat_rule(chain)
+    return list(atoms) if atoms is not None else [chain]
 
 
 def _min_apply_chain(chain: str, word: str) -> Optional[str]:
@@ -2330,7 +2306,7 @@ def inverse_mode_filter(
 
 def expand_rule(rule: str) -> str:
     """Return *rule* with each operator+args token separated by a space."""
-    return ' '.join(TOKEN_REGEX.findall(rule))
+    return ' '.join(_rule_tokens(rule))
 
 
 def save_rules(
@@ -2416,8 +2392,8 @@ class HashcatRuleCleaner:
     def validate_rule(rule_line: str) -> bool:
         """Return True if the rule is valid Hashcat rule-file syntax."""
         # Trim surrounding whitespace; operands consumed by the parser remain intact.
-        rule = rule_line.strip()
-        if not rule:
+        rule = rule_line.rstrip('\r\n')
+        if not rule or not rule.strip():
             return False
         # Quick rejection: contains any NEVER_PRODUCE_OPS operator
         if _has_banned_op(rule):
@@ -2448,8 +2424,8 @@ class HashcatRuleCleaner:
         n_syntax_err: int = 0
 
         for rule, cnt in tqdm(rules_data, desc="Validating rules"):
-            stripped = rule.strip()
-            if not stripped:
+            stripped = rule.rstrip('\r\n')
+            if not stripped or not stripped.strip():
                 n_syntax_err += 1
                 continue
             if _has_banned_op(stripped):
@@ -2973,8 +2949,8 @@ def interactive_mode() -> Optional[Dict]:
             try:
                 with open(fp, 'r', errors='ignore') as fh:
                     for line in fh:
-                        line = line.strip()
-                        if not line or line.startswith('#') or len(line) > 100:
+                        line = line.rstrip('\r\n')
+                        if not line or not line.strip() or line.lstrip().startswith('#') or len(line.encode('utf-8', 'surrogateescape')) > 100:
                             continue
                         total_rules += 1
                         unique_rules.add(line)

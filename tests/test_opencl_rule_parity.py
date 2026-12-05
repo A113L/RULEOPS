@@ -32,6 +32,7 @@ RULE_CASES = {
     "v1-": "abc", "v2-": "abcd", "v3-": "abcdef", "v2!": "abcde",
     "B1!": "AZ", "31-": "a-b-c",
     "N0sX": "mississippi", "N1eo": "seeds", "N3aX": "banana", "NAaX": "a" * 11,
+    'A2"x y"': "hello",
 }
 
 

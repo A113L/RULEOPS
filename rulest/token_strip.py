@@ -29,7 +29,7 @@ from .common import (
     MAX_WORD_LEN, MAX_HASHCAT_CHAIN,
     _TOKEN_STRIP_LEET_BY_CHAR,
     TOKEN_STRIP_LEET_CHARS, TOKEN_STRIP_BOUNDARY, TOKEN_STRIP_ALPHA_BOUNDARY,
-    _kb,
+    _kb, split_rule_chain,
 )
 from .hashing import fast_fnv1a_hash_64
 from .tokenstrip_hashset import FlatHashSet64
@@ -861,7 +861,7 @@ def _log_token_strip_stats(n_words, rules, inject_sbd):
         return
     depth = defaultdict(int); mode = defaultdict(int)
     for r in rules:
-        toks = r.split()
+        toks = split_rule_chain(r)
         depth[len(toks)] += 1
         first = toks[0] if toks else ''
         if first == 'r': mode['reverse']+=1

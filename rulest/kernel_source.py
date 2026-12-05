@@ -39,6 +39,8 @@ class GPUCompatibleRulesGenerator:
                 rules.add(f'B{n}{ch}')
         for sep in '-_.,;:|/\\+*&^%$#@!~`': rules.add(f'e{sep}')
         rules.update(('N0sX', 'N1sX', 'N0e3', 'N1e3', 'N0a@', 'N1a@', 'N0o0', 'N1eo', 'NAaX'))
+        # Hashcat 8.1 string insertion (A N <delimiter> STR <delimiter>).
+        rules.update(('A0"_"', 'A1"2026"', 'A2"xy"', 'Az"!"', 'A2"x y"'))
         chars2 = string.ascii_letters+string.digits+'!@#$%^&*()_+-=[]{}|;:,.<>?/~'
         for n in digits:
             for sep in chars2: rules.add(f'3{n}{sep}')
@@ -87,6 +89,13 @@ int bloom(__global const uchar *bf, const unsigned char *w, int len) {{
 inline int dpos(unsigned char c) {{
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+    return -1;
+}}
+
+inline int hex_value(unsigned char c) {{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
     return -1;
 }}
 
@@ -393,6 +402,33 @@ int apply(const unsigned char *rs, int rl,
                     if (seen == occurrence) {{ out[i] = rs[3]; changed = 1; break; }}
                     seen++;
                 }}
+            }}
+        }}
+    }} else if (rl >= 4 && cmd == 'A') {{
+        int insert_pos = (rs[1] == 'z') ? *ol : dpos(rs[1]);
+        if (insert_pos >= 0) {{
+            if (insert_pos > *ol) insert_pos = *ol;
+            uchar payload[MAX_RULE_LEN];
+            int payload_len = 0, closed = 0, i = 3;
+            while (i < rl) {{
+                if (rs[i] == '\\' && i + 3 < rl && rs[i+1] == 'x' &&
+                    hex_value(rs[i+2]) >= 0 && hex_value(rs[i+3]) >= 0) {{
+                    int value = (hex_value(rs[i+2]) << 4) | hex_value(rs[i+3]);
+                    i += 4;
+                    if (rs[2] < 0x80 && value == rs[2]) {{ closed = 1; break; }}
+                    if (payload_len >= MAX_RULE_LEN) return 0;
+                    payload[payload_len++] = (uchar)value;
+                    continue;
+                }}
+                if (rs[i] == rs[2]) {{ i++; closed = 1; break; }}
+                if (payload_len >= MAX_RULE_LEN) return 0;
+                payload[payload_len++] = rs[i++];
+            }}
+            if (closed && i == rl && payload_len > 0 && *ol + payload_len < MAX_OUTPUT_LEN) {{
+                for (int i = *ol - 1; i >= insert_pos; i--) out[i + payload_len] = out[i];
+                for (int i = 0; i < payload_len; i++) out[insert_pos + i] = payload[i];
+                *ol += payload_len;
+                changed = 1;
             }}
         }}
     }}

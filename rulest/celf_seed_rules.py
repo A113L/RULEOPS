@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from .common import HashcatRuleValidator, MAX_CHAIN_STRING_LEN, MAX_HASHCAT_CHAIN, _kb
+from .common import HashcatRuleValidator, MAX_CHAIN_STRING_LEN, MAX_HASHCAT_CHAIN, _kb, split_rule_chain, count_rule_chain_depth
 
 
 @dataclass
@@ -98,22 +98,23 @@ def load_celf_seed_rules(
         if not path.is_file():
             raise FileNotFoundError(f"CELF seed rules file not found: {path}")
         stats.files += 1
-        with path.open("r", encoding="latin-1", newline=None) as handle:
+        with path.open("r", encoding="utf-8", errors="surrogateescape", newline=None) as handle:
             for line_number, line in enumerate(handle, 1):
                 if line_number % 2048 == 0 and _kb.poll():
                     return loaded, stats
                 stats.lines += 1
-                rule = line.strip()
+                rule = line.rstrip("\r\n")
                 if not rule or rule.startswith("#"):
                     continue
-                if rule == ":" or not rule.isascii() or not HashcatRuleValidator.validate_rule_for_gpu(rule):
+                if rule == ":" or not HashcatRuleValidator.validate_rule_for_gpu(rule):
                     stats.invalid += 1
                     continue
-                tokens = rule.split()
-                if len(tokens) > depth_limit:
+                tokens = split_rule_chain(rule)
+                if count_rule_chain_depth(rule) > depth_limit:
                     stats.over_depth += 1
                     continue
-                encoded_len = sum(len(token) for token in tokens) + max(0, len(tokens) - 1)
+                encoded_len = (sum(len(token.encode("utf-8", errors="surrogateescape")) for token in tokens)
+                               + max(0, len(tokens) - 1))
                 if (not tokens or len(tokens) > MAX_HASHCAT_CHAIN
                         or encoded_len > MAX_CHAIN_STRING_LEN - 2):
                     stats.invalid += 1

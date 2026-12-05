@@ -2,7 +2,7 @@
 """
 Aether Hashcat Rule Performance Benchmark Tool.
 The preflight validator admits Hashcat -r rules that the OpenCL interpreter
-implements faithfully, including supported multi-command chains and Hashcat 8.1 NnXY replacement.
+implements faithfully, including supported multi-command chains and Hashcat 8.1 NnXY replacement and AN<delimiter>STR<delimiter> string insertion.
 """
 from __future__ import annotations
 
@@ -116,6 +116,12 @@ unsigned int char_to_pos(unsigned char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
     if (c >= 'a' && c <= 'z') return c - 'a' + 10;
     return 0xFFFFFFFF;
+}
+static int hex_value(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
 }
 // Return 0 on success, -2 on output-length overflow.
 static int duplicate_front(const unsigned char* in, int in_len,
@@ -300,6 +306,35 @@ static int apply_single_command(const unsigned char* in, int in_len,
         }
         return changed;
     }
+    if (cmd_len >= 4 && cmd[0] == 'A') {
+        int insert_pos = (cmd[1] == 'z') ? in_len : (int)char_to_pos(cmd[1]);
+        if (insert_pos < 0) return 0;
+        if (insert_pos > in_len) insert_pos = in_len;
+        unsigned char payload[MAX_RULE_LEN];
+        int payload_len = 0, closed = 0, i = 3;
+        while (i < cmd_len) {
+            if (cmd[i] == '\\' && i + 3 < cmd_len && cmd[i + 1] == 'x' &&
+                hex_value(cmd[i + 2]) >= 0 && hex_value(cmd[i + 3]) >= 0) {
+                int value = (hex_value(cmd[i + 2]) << 4) | hex_value(cmd[i + 3]);
+                i += 4;
+                if (cmd[2] < 0x80 && value == cmd[2]) { closed = 1; break; }
+                if (payload_len >= MAX_RULE_LEN) return 0;
+                payload[payload_len++] = (unsigned char)value;
+                continue;
+            }
+            if (cmd[i] == cmd[2]) { i++; closed = 1; break; }
+            if (payload_len >= MAX_RULE_LEN) return 0;
+            payload[payload_len++] = cmd[i++];
+        }
+        if (!closed || i != cmd_len || payload_len == 0) return 0;
+        if (cmd[1] != 'z' && insert_pos + payload_len - 1 > 35) return 0;
+        if (in_len + payload_len >= MAX_OUTPUT_LEN) return -2;
+        for (int i = 0; i < insert_pos; i++) out[i] = in[i];
+        for (int i = 0; i < payload_len; i++) out[insert_pos + i] = payload[i];
+        for (int i = insert_pos; i < in_len; i++) out[payload_len + i] = in[i];
+        *out_len = in_len + payload_len;
+        return 1;
+    }
     *out_len = in_len; for (int i=0;i<in_len;i++) out[i]=in[i]; return 0;
 }
 void apply_hashcat_rule(const unsigned char* word, int word_len,
@@ -321,7 +356,25 @@ void apply_hashcat_rule(const unsigned char* word, int word_len,
             continue;
         }
         int cmd_len = 1;
-        if (cmd_char == 'N') {
+        if (cmd_char == 'A') {
+            if (pos + 2 >= rule_len) break;
+            unsigned char delimiter = rule[pos + 2];
+            int end = pos + 3;
+            int closed = 0;
+            while (end < rule_len) {
+                if (rule[end] == '\\' && end + 3 < rule_len && rule[end+1] == 'x' &&
+                    hex_value(rule[end+2]) >= 0 && hex_value(rule[end+3]) >= 0) {
+                    int escaped_byte = (hex_value(rule[end+2]) << 4) | hex_value(rule[end+3]);
+                    end += 4;
+                    if (delimiter < 0x80 && escaped_byte == delimiter) { closed = 1; break; }
+                    continue;
+                }
+                if (rule[end] == delimiter) { end++; closed = 1; break; }
+                end++;
+            }
+            if (!closed) break;
+            cmd_len = end - pos;
+        } else if (cmd_char == 'N') {
             cmd_len = 4;
         } else if (cmd_char=='s'||cmd_char=='x'||cmd_char=='O'||cmd_char=='i'||cmd_char=='o'||
             cmd_char=='*'||cmd_char=='3'||cmd_char=='v'||cmd_char=='B'||cmd_char=='%'||cmd_char=='=') {
@@ -391,7 +444,7 @@ __kernel void rule_processor(
     int changed = 0;
 
     // Apply every command in the rule line in sequence. This supports normal
-    // Hashcat -r rule chains as well as Hashcat 8.0 h/H/S/v/B operators.
+    // Hashcat -r rule chains as well as Hashcat 8.0 h/H/S/v/B operators and Hashcat 8.1 NnXY/A string insertion.
     apply_hashcat_rule(word, word_len, rule, rule_len, output, &out_len, &changed);
 
     // Reserve one byte for the NUL terminator in the fixed-size result slot.
@@ -1328,7 +1381,7 @@ class RulePerformanceTester:
         signatures = {}
         for raw_rule in rules:
             try:
-                rule_text = raw_rule.decode('ascii', errors='strict')
+                rule_text = raw_rule.decode('utf-8', errors='surrogateescape')
                 status, _reason, _count, parsed = _parse_rule(rule_text)
                 if status != 'valid':
                     continue
@@ -1365,7 +1418,7 @@ class RulePerformanceTester:
             variant_errors = []
             for command in sampled_commands[operator]:
                 completed += 1
-                measured = self.test_single_rule_performance(command.encode('ascii'), test_runs=test_runs)
+                measured = self.test_single_rule_performance(command.encode('utf-8', errors='surrogateescape'), test_runs=test_runs)
                 if not measured.get('success'):
                     variant_errors.append({'command': command, 'error': measured.get('error', 'benchmark failed')})
                     continue
@@ -1420,7 +1473,7 @@ class RulePerformanceTester:
         total_rules = len(rules)
         successful_tests = 0
         for i, rule in enumerate(rules):
-            rule_str = rule.decode('ascii', errors='strict')
+            rule_str = rule.decode('utf-8', errors='surrogateescape')
             source_line_number = self.active_rule_line_numbers[i] if i < len(self.active_rule_line_numbers) else None
             print(f"{Colors.WHITE}  Testing rule {i+1}/{total_rules} (source line {source_line_number}): {Colors.YELLOW}{rule_str}{Colors.END}")
             performance_data = self.test_single_rule_performance(rule, test_runs)
@@ -1465,7 +1518,7 @@ class RulePerformanceTester:
             summary = self.last_validation_report["summary"]
             benchmark_rules = self.last_validation_report["benchmark_rules"]
             self.active_rule_line_numbers = [int(item["line_number"]) for item in benchmark_rules]
-            rules = [str(item["rule"]).encode("ascii", errors="strict") for item in benchmark_rules]
+            rules = [str(item["rule"]).encode("utf-8", errors="surrogateescape") for item in benchmark_rules]
             print(
                 f"{Colors.GREEN}Aether validation: {summary['benchmarkable_rules']:,} benchmarkable; "
                 f"{summary['invalid_rules']:,} invalid; {summary['cli_only_rules']:,} CLI-only; "
@@ -1536,7 +1589,7 @@ class RulePerformanceTester:
                     "opencl_command_queue_property": "PROFILING_ENABLE",
                     "primary_time_metric": "gpu_kernel_time_seconds",
                     "rule_validation": (self.last_validation_report or {}).get("summary", {}),
-                    "rule_validation_policy": "Hashcat 8 -r syntax plus sequential Aether OpenCL interpreter compatibility; supported command chains and h/H/S/v/B are benchmarked, unsupported commands are reported and not benchmarked.",
+                    "rule_validation_policy": "Hashcat 8 -r syntax plus sequential Aether OpenCL interpreter compatibility; supported command chains and h/H/S/v/B/N/A are benchmarked, unsupported commands are reported and not benchmarked.",
                     "end_to_end_time_definition": "Host enqueue loop plus queue completion wait; excludes buffer allocation and kernel argument setup.",
                     "device_name": str(getattr(getattr(self, 'device', None), 'name', 'unknown')),
                     "device_type": "GPU",

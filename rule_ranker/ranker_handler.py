@@ -31,6 +31,7 @@ from functools import lru_cache
 import time
 from typing import List, Dict, Tuple, Set, Optional
 from .progress import ProgressBar
+from utilities.hashcat_rule_validation import tokenize_hashcat_rule
 
 # ====================================================================
 # --- OPTIMIZED RULE SUMMARY ANALYZER ---
@@ -73,12 +74,17 @@ def clean_rule_cached(rule_data: str) -> str:
     # Fast path: check common patterns without full strip initially
     if length >= 2 and rule[0] == '[' and rule[-1] == ']':
         rule = rule[1:-1]
+        # Preserve the legacy bracket-wrapper form when the enclosed content
+        # is itself a space-separated sequence.  Tokenizing it here changes
+        # the historical display/CSV representation (for example ``[l] [u]``).
         if ' ' not in rule:
             return rule.strip()
+        return rule
 
     # Handle multi-rule sequences more efficiently
     if ' ' in rule:
-        parts = rule.split()
+        parsed_parts = tokenize_hashcat_rule(rule)
+        parts = list(parsed_parts) if parsed_parts is not None else rule.split()
         cleaned_parts = []
         for part in parts:
             part_len = len(part)
@@ -144,7 +150,7 @@ def parse_ranking_file_fast(filepath: str, chunk_size: int = 10000, show_progres
                     combined = int(row[1].strip())
                     effectiveness = int(row[2].strip())
                     uniqueness = int(row[3].strip())
-                    rule = row[-1].strip()
+                    rule = row[-1].rstrip("\r\n")
 
                     rules_data.append({
                         'rank': rank,

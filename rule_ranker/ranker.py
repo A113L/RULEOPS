@@ -467,15 +467,15 @@ def load_rules(path):
     invalid_count = 0
     overlong_count = 0
     try:
-        with open(path, 'r', encoding='latin-1') as f:
+        with open(path, 'r', encoding='utf-8', errors='surrogateescape') as f:
             for line in f:
                 total_lines += 1
-                rule = line.strip()
+                rule = line.rstrip("\r\n")
                 if not rule or rule.startswith('#'):
                     continue
                 # Keep the GPU rule buffer contract explicit: never silently
                 # truncate a rule that would not fit in MAX_RULE_LEN bytes.
-                if len(rule.encode('latin-1', errors='ignore')) > MAX_RULE_LEN:
+                if len(rule.encode('utf-8', errors='surrogateescape')) > MAX_RULE_LEN:
                     overlong_count += 1
                     continue
                 # Validate using rulest's validator
@@ -543,7 +543,7 @@ def encode_rule(rule_str, rule_id):
     - First uint32: rule ID
     - Following uint32s: rule string bytes packed 4 per uint32 (little‑endian)
     """
-    rule_bytes = rule_str.encode('latin-1')
+    rule_bytes = rule_str.encode('utf-8', errors='surrogateescape')
     rule_len = len(rule_bytes)
     num_uints = 1 + (rule_len + 3) // 4   # rule_id + ceil(rule_len/4)
     encoded = np.zeros(num_uints, dtype=np.uint32)
@@ -560,7 +560,7 @@ def encode_rule_fixed(rule_str, rule_id, max_rule_len=MAX_RULE_LEN):
     Encodes a rule string into fixed-length byte array for GPU.
     Used in legacy mode.
     """
-    rule_bytes = rule_str.encode('latin-1')
+    rule_bytes = rule_str.encode('utf-8', errors='surrogateescape')
     rule_len = len(rule_bytes)
     encoded = np.zeros(max_rule_len, dtype=np.uint8)
     encoded[:rule_len] = np.frombuffer(rule_bytes, dtype=np.uint8, count=rule_len)
@@ -887,6 +887,13 @@ unsigned int char_to_pos(unsigned char c) {{
     if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
     if (c >= 'a' && c <= 'z') return c - 'a' + 10;
     return 0xFFFFFFFF;
+}}
+
+int hex_value(unsigned char c) {{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
 }}
 
 ulong fnv1a_hash_64(const unsigned char* data, unsigned int len) {{
@@ -1535,6 +1542,37 @@ static int apply_single_command(const unsigned char* in, int in_len,
         return changed;
     }}
 
+    // Hashcat 8.1 AN<delimiter>STR<delimiter>: insert a byte string.
+    if (cmd_len >= 4 && cmd[0] == 'A') {{
+        int insert_pos = (cmd[1] == 'z') ? in_len : (int)char_to_pos(cmd[1]);
+        if (insert_pos < 0) return 0;
+        if (insert_pos > in_len) insert_pos = in_len;
+        unsigned char payload[MAX_RULE_LEN];
+        int payload_len = 0, closed = 0, i = 3;
+        while (i < cmd_len) {{
+            if (cmd[i] == '\\\\' && i + 3 < cmd_len && cmd[i + 1] == 'x' &&
+                hex_value(cmd[i + 2]) >= 0 && hex_value(cmd[i + 3]) >= 0) {{
+                int value = (hex_value(cmd[i + 2]) << 4) | hex_value(cmd[i + 3]);
+                i += 4;
+                if (cmd[2] < 0x80 && value == cmd[2]) {{ closed = 1; break; }}
+                if (payload_len >= MAX_RULE_LEN) return 0;
+                payload[payload_len++] = (unsigned char)value;
+                continue;
+            }}
+            if (cmd[i] == cmd[2]) {{ i++; closed = 1; break; }}
+            if (payload_len >= MAX_RULE_LEN) return 0;
+            payload[payload_len++] = cmd[i++];
+        }}
+        if (!closed || i != cmd_len || payload_len == 0) return 0;
+        if (cmd[1] != 'z' && insert_pos + payload_len - 1 > 35) return 0;
+        if (in_len + payload_len >= MAX_OUTPUT_LEN) return -2;
+        for (int i = 0; i < insert_pos; i++) out[i] = in[i];
+        for (int i = 0; i < payload_len; i++) out[insert_pos + i] = payload[i];
+        for (int i = insert_pos; i < in_len; i++) out[payload_len + i] = in[i];
+        *out_len = in_len + payload_len;
+        return 1;
+    }}
+
     // Unknown command length -> identity
     *out_len = in_len;
     for (int i = 0; i < in_len; i++) out[i] = in[i];
@@ -1557,10 +1595,33 @@ void apply_hashcat_rule(const unsigned char* word, int word_len,
 
     int pos = 0;
     while (pos < rule_len) {{
-        // Determine command length
+        // Determine command length. Whitespace separates commands only at
+        // command boundaries; whitespace inside an A-string is consumed below.
         unsigned char cmd_char = rule[pos];
+        if (cmd_char == ' ' || cmd_char == '\\t' || cmd_char == '\\r' || cmd_char == '\\n') {{
+            pos++;
+            continue;
+        }}
         int cmd_len = (cmd_char == 'N') ? 4 : 1;
-        if (cmd_char != 'N' && (cmd_char == 's' || cmd_char == 'x' || cmd_char == 'O' || cmd_char == 'i' ||
+        if (cmd_char == 'A') {{
+            if (pos + 2 >= rule_len) break;
+            unsigned char delimiter = rule[pos + 2];
+            int end = pos + 3;
+            int closed = 0;
+            while (end < rule_len) {{
+                if (rule[end] == '\\\\' && end + 3 < rule_len && rule[end + 1] == 'x' &&
+                    hex_value(rule[end + 2]) >= 0 && hex_value(rule[end + 3]) >= 0) {{
+                    int escaped_byte = (hex_value(rule[end + 2]) << 4) | hex_value(rule[end + 3]);
+                    end += 4;
+                    if (delimiter < 0x80 && escaped_byte == delimiter) {{ closed = 1; break; }}
+                    continue;
+                }}
+                if (rule[end] == delimiter) {{ end++; closed = 1; break; }}
+                end++;
+            }}
+            if (!closed) break;
+            cmd_len = end - pos;
+        }} else if (cmd_char != 'N' && (cmd_char == 's' || cmd_char == 'x' || cmd_char == 'O' || cmd_char == 'i' ||
             cmd_char == 'o' || cmd_char == '*' || cmd_char == '3' || cmd_char == 'v' || cmd_char == 'B' || cmd_char == '%' || cmd_char == '=')) {{
             cmd_len = 3;
         }} else if (pos + 1 < rule_len && (cmd_char == 'T' || cmd_char == 'D' || cmd_char == 'L' ||
@@ -1862,7 +1923,7 @@ class IndependentRuleGpuScorer:
 def _encode_rules_matrix(rules_list):
     encoded = np.zeros((len(rules_list), MAX_RULE_LEN), dtype=np.uint8)
     for i, rule in enumerate(rules_list):
-        rb = rule['rule_data'].encode('latin-1')
+        rb = rule['rule_data'].encode('utf-8', errors='surrogateescape')
         if len(rb) > MAX_RULE_LEN:
             raise ValueError(f"rule exceeds MAX_RULE_LEN={MAX_RULE_LEN}: {rule['rule_data']!r}")
         encoded[i, :len(rb)] = np.frombuffer(rb, dtype=np.uint8)

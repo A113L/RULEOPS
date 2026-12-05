@@ -17,10 +17,12 @@ from collections import Counter
 import numpy as np
 from tqdm import tqdm
 
+from utilities.hashcat_rule_validation import parse_hashcat_rule
+
 from .common import (
     log_section, log_info, log_warn, bold, cyan, green, red, dim, _fmt_speed,
     STANDARD_PROGRESS_BAR_FORMAT,
-    safe_worker_count, _py_apply_single_rule, _kb,
+    safe_worker_count, _py_apply_single_rule, _kb, split_rule_chain,
 )
 
 # Diverse probes run first. Remaining probes retain their original order.
@@ -85,7 +87,15 @@ def _unsupported_rule_signature(rule):
 def _probe_chunk_signature_raw(rule, probe_words, start, stop):
     """Return (16-byte digest, kind) without hex/string allocations."""
     digest = hashlib.blake2b(digest_size=16)
-    parts = rule.split()
+    # The minimizer historically analyzes long composite chains as a generic
+    # transformation sequence.  Keep that behavior here while still rejecting
+    # malformed syntax and -j/-k-only commands; the 31-operation Hashcat file
+    # limit is enforced by rule-file/backend validators, not this analysis API.
+    parse_limit = max(31, len(rule.encode("utf-8", errors="surrogatepass")))
+    parsed = parse_hashcat_rule(rule, max_operations=parse_limit)
+    if not parsed.valid or parsed.cli_only:
+        return _unsupported_rule_signature(rule), _UNSUPPORTED_KIND
+    parts = [operator + args for operator, args in parsed.signatures]
     for word in probe_words[start:stop]:
         output = _apply_compiled_chain(parts, word)
         if output is None:
@@ -308,14 +318,14 @@ def _resolve_final_collisions(records, active_count, rules, rule_counter, keep_m
             best_index = int(active["idx"][pos])
             best_rule = rules[best_index]
             best_count = int(rule_counter[best_rule])
-            best_depth = len(best_rule.split())
+            best_depth = len(split_rule_chain(best_rule))
             for cursor in range(pos + 1, end):
                 if (cursor - pos) % 4096 == 0 and _kb.poll():
                     return False
                 index = int(active["idx"][cursor])
                 rule = rules[index]
                 count = int(rule_counter[rule])
-                depth = len(rule.split())
+                depth = len(split_rule_chain(rule))
                 if (count > best_count or
                     (count == best_count and depth < best_depth) or
                     (count == best_count and depth == best_depth and rule < best_rule)):

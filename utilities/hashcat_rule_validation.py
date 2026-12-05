@@ -51,6 +51,7 @@ RULEST_GPU_OPERATORS = frozenset(
     | TWO_CHAR_OPS
     | NUM_CHAR_OPS
     | NTH_REPLACE_OPS
+    | STRING_OPS
 )
 
 
@@ -64,6 +65,7 @@ class RuleParse:
     signatures: tuple[tuple[str, str], ...] = ()
     cli_only: bool = False
     has_non_ascii_or_escape: bool = False
+    has_unsupported_non_ascii_or_escape: bool = False
 
 
 def _is_base36(value: str) -> bool:
@@ -115,15 +117,17 @@ def parse_hashcat_rule(rule: str, *, max_operations: int = HASHCAT_MAX_RULE_OPER
     signatures: list[tuple[str, str]] = []
     cli_only_reason = ""
     has_non_ascii_or_escape = False
+    has_unsupported_non_ascii_or_escape = False
 
     def consume_char_arg(index: int) -> tuple[str, int, int] | None:
-        nonlocal has_non_ascii_or_escape
+        nonlocal has_non_ascii_or_escape, has_unsupported_non_ascii_or_escape
         item = _consume_operand(rule, index)
         if item is None:
             return None
         spelling, next_pos, byte_count, escaped = item
         if escaped or any(ord(ch) > 127 for ch in spelling):
             has_non_ascii_or_escape = True
+            has_unsupported_non_ascii_or_escape = True
         return spelling, next_pos, byte_count
 
     while pos < len(rule):
@@ -270,6 +274,7 @@ def parse_hashcat_rule(rule: str, *, max_operations: int = HASHCAT_MAX_RULE_OPER
             continue
 
         if op == "A":
+            args_start = pos
             if pos >= len(rule) or not ( _is_base36(rule[pos]) or rule[pos] == "z" ):
                 return RuleParse(False, "Operator 'A' requires a base-36 position (or 'z' to append).", op_count, tuple(signatures))
             number = rule[pos]
@@ -287,22 +292,26 @@ def parse_hashcat_rule(rule: str, *, max_operations: int = HASHCAT_MAX_RULE_OPER
                     break
                 spelling, next_pos, width, escaped = item
                 if escaped:
-                    value = int(spelling[2:4], 16)
-                    decoded_char = chr(value)
-                    if decoded_char == delimiter:
-                        pos = next_pos
+                    # Hashcat decodes \xHH before checking the delimiter.  An
+                    # escaped delimiter therefore closes the A-string instead
+                    # of becoming part of its payload.
+                    has_non_ascii_or_escape = True
+                    escaped_byte = int(spelling[2:4], 16)
+                    delimiter_bytes = delimiter.encode("utf-8", "surrogateescape")
+                    pos = next_pos
+                    if len(delimiter_bytes) == 1 and escaped_byte == delimiter_bytes[0]:
                         closed = True
                         break
-                    has_non_ascii_or_escape = True
                     pieces.append(spelling)
                     byte_count += 1
-                    pos = next_pos
                     continue
                 if spelling == delimiter:
                     pos = next_pos
                     closed = True
                     break
                 if ord(spelling) > 127:
+                    # AN"STR" accepts UTF-8 byte strings directly. This legacy
+                    # flag is informational; A's backend decoders handle those bytes.
                     has_non_ascii_or_escape = True
                 pieces.append(spelling)
                 byte_count += width
@@ -313,7 +322,7 @@ def parse_hashcat_rule(rule: str, *, max_operations: int = HASHCAT_MAX_RULE_OPER
                 return RuleParse(False, "Operator 'A' requires a non-empty string operand.", op_count, tuple(signatures))
             if number != "z" and _base36_value(number) + byte_count - 1 > 35:
                 return RuleParse(False, "Operator 'A' string would insert beyond position Z (35).", op_count, tuple(signatures))
-            args = number + delimiter + "".join(pieces) + delimiter
+            args = rule[args_start:pos]
             op_count += byte_count
             signatures.append((op, args))
             continue
@@ -338,6 +347,7 @@ def parse_hashcat_rule(rule: str, *, max_operations: int = HASHCAT_MAX_RULE_OPER
             tuple(signatures),
             bool(cli_only_reason),
             has_non_ascii_or_escape,
+            has_unsupported_non_ascii_or_escape,
         )
 
     return RuleParse(
@@ -347,7 +357,20 @@ def parse_hashcat_rule(rule: str, *, max_operations: int = HASHCAT_MAX_RULE_OPER
         tuple(signatures),
         bool(cli_only_reason),
         has_non_ascii_or_escape,
+        has_unsupported_non_ascii_or_escape,
     )
+
+
+def tokenize_hashcat_rule(rule: str) -> tuple[str, ...] | None:
+    """Return canonical command atoms for a syntactically valid Hashcat rule.
+
+    Unlike ``str.split()``, this preserves whitespace inside ``AN<d>STR<d>``
+    string operands and retains escaped byte spellings.
+    """
+    parsed = parse_hashcat_rule(rule)
+    if not parsed.valid:
+        return None
+    return tuple(operator + args for operator, args in parsed.signatures)
 
 
 def is_valid_hashcat_rule_syntax(rule: str, *, allow_cli_only: bool = False) -> bool:
@@ -370,7 +393,7 @@ def should_exclude_rule(
         return True
     if parsed.cli_only and not allow_cli_only:
         return True
-    if parsed.has_non_ascii_or_escape:
+    if parsed.has_unsupported_non_ascii_or_escape:
         return True
     return any(op not in supported_operators for op, _args in parsed.signatures)
 
@@ -385,7 +408,7 @@ def validate_rule_for_gpu(
     if rule == "":
         return allow_empty
     parsed = parse_hashcat_rule(rule)
-    if not parsed.valid or parsed.cli_only or parsed.has_non_ascii_or_escape:
+    if not parsed.valid or parsed.cli_only or parsed.has_unsupported_non_ascii_or_escape:
         return False
     return all(op in supported_operators for op, _args in parsed.signatures)
 

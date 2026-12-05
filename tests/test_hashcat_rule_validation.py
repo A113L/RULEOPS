@@ -60,6 +60,7 @@ def test_shared_parser_recognizes_every_rulest_backend_operator() -> None:
         "i0x": "i",
         "o0x": "o",
         "v0x": "v",
+        "A0/x/": "A",
         "B0x": "B",
         "30x": "3",
         "N1eo": "N",
@@ -107,7 +108,7 @@ def test_rule_file_class_operators_are_valid_and_gpu_profile_rejects_unimplement
         assert not validate_rule_for_gpu(rule)  # RULEST does not implement class operators
 
     assert is_valid_hashcat_rule_syntax("A0/xy/")
-    assert not validate_rule_for_gpu("A0/xy/")
+    assert validate_rule_for_gpu("A0/xy/")
     assert is_valid_hashcat_rule_syntax("N1eo")
     assert validate_rule_for_gpu("N1eo")
 

@@ -25,11 +25,15 @@ try:
         SPECIAL_CHARS_CORE,
         LEET_OPS,
         HashcatRuleValidator,
+        split_rule_chain,
     )
 except Exception:  # pragma: no cover
     SPECIAL_CHARS_TOP = list("!@#$%^&*? .-_+()")
     SPECIAL_CHARS_CORE = list("!@#$%*?")
     LEET_OPS = ["sa@", "se3", "so0", "si1", "sl1", "ss5", "ss$", "st7", "sa4", "si!"]
+
+    def split_rule_chain(rule: str) -> list[str]:  # type: ignore
+        return split_rule_chain(rule)
 
     class HashcatRuleValidator:  # type: ignore
         @staticmethod
@@ -1004,7 +1008,7 @@ def generate_seeds(
             # Prefer structured/case/leet over pure digit-append chains when
             # truncating — matches Stage S/S2 empirical hit density.
             def _q(rule: str) -> tuple:
-                parts = rule.split()
+                parts = split_rule_chain(rule)
                 depth = len(parts)
                 pure_digit = depth >= 1 and all(
                     (p.startswith("$") or p.startswith("^"))

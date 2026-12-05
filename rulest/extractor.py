@@ -12,7 +12,7 @@ from . import worker_state
 from .common import (
     log_info, log_warn, log_error, log_debug, log_section,
     bold, green, cyan, yellow, _kb, HashcatRuleValidator,
-    MAX_HASHCAT_CHAIN, TIME_SAFETY_FACTOR,
+    MAX_HASHCAT_CHAIN, TIME_SAFETY_FACTOR, split_rule_chain,
 )
 from .devices import get_all_devices, get_all_gpu_only_devices, calculate_dynamic_parameters
 from .kernel_source import GPUCompatibleRulesGenerator
@@ -85,7 +85,7 @@ class GPUExtractor:
         if not self.seed_rules_file: return []
         seeds = []
         try:
-            with open(self.seed_rules_file,'r',encoding='latin-1') as f:
+            with open(self.seed_rules_file,'r',encoding='utf-8',errors='surrogateescape') as f:
                 for line_number, line in enumerate(f, 1):
                     if line_number % 8192 == 0 and _kb.poll():
                         log_warn("[SEED] Early exit while reading custom seed rules")
@@ -126,7 +126,7 @@ class GPUExtractor:
         def _validated_counts():
             return Counter({
                 rule: count for rule, count in all_counts.items()
-                if HashcatRuleValidator.validate_rule_for_gpu(rule) and rule.isascii()
+                if HashcatRuleValidator.validate_rule_for_gpu(rule)
             })
 
         if _kb.poll():
@@ -167,7 +167,7 @@ class GPUExtractor:
                     stage_profiler.note("STAGE 0 — Token-Strip", extra="partial: early exit")
                     return _validated_counts()
                 for r in ts_all:
-                    d = len(r.split())
+                    d = len(split_rule_chain(r))
                     if d==1: ts_singles.append(r)
                     else:
                         if d <= self.user_max_depth:
@@ -182,7 +182,7 @@ class GPUExtractor:
                     for tc in toggle:
                         if _kb.poll():
                             break
-                        d = len(tc.split())
+                        d = len(split_rule_chain(tc))
                         if d>=2 and d <= self.user_max_depth:
                             ts_chains.append(tc)
                             ts_sbd.setdefault(d,set()).add(tc)
@@ -299,7 +299,7 @@ class GPUExtractor:
                 # Empirically ~60–100k high-quality seeds beat 300k+ digit-heavy
                 # floods in Stage S / Stage 2 hit counts.
                 def _topn_quality(rule: str) -> tuple:
-                    parts = rule.split()
+                    parts = split_rule_chain(rule)
                     depth = len(parts)
                     pure_digit = depth >= 1 and all(
                         (p.startswith("$") or p.startswith("^"))
@@ -357,7 +357,7 @@ class GPUExtractor:
                 n_chain = 0
                 n_chain_capped = 0
                 for rule in topn_new:
-                    depth = len(rule.split())
+                    depth = len(split_rule_chain(rule))
                     if depth <= 1:
                         all_seeds.append(rule)
                         topn_injected_set.add(rule)
@@ -391,10 +391,10 @@ class GPUExtractor:
         for _d, _chains in ts_sbd.items():
             s0_chain_set.update(_chains)
 
-        extra_seeds = [s for s in all_seeds if ' ' not in s.strip()]
+        extra_seeds = [s for s in all_seeds if len(split_rule_chain(s)) <= 1]
         extra_valid = [s for s in extra_seeds if s not in builtin_set]
         rules_phase1 = list(dict.fromkeys(rules + ts_extra_singles + extra_valid))
-        seed_chains = [s for s in all_seeds if ' ' in s.strip() and len(s.split()) <= self.user_max_depth]
+        seed_chains = [s for s in all_seeds if 1 < len(split_rule_chain(s)) <= self.user_max_depth]
 
         # Split seed_chains for accurate Stage 2 logging
         n_seed_topn = sum(1 for s in seed_chains if s in topn_injected_set)
@@ -510,7 +510,7 @@ class GPUExtractor:
                     for chain in seed_chains:
                         if chain in topn_injected_set:
                             continue  # already merged in via ts_sbd above
-                        depth = len(chain.split())
+                        depth = len(split_rule_chain(chain))
                         if depth > seed_pass_depth:
                             continue
                         n_file_total += 1

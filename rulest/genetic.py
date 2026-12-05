@@ -20,7 +20,7 @@ from tqdm import tqdm
 from .common import (
     log_info, log_warn, bold, green, cyan, _fmt_speed, _kb,
     STANDARD_PROGRESS_BAR_FORMAT,
-    HashcatRuleValidator, BUILTIN_PROBES,
+    HashcatRuleValidator, BUILTIN_PROBES, split_rule_chain,
 )
 from .minimize import compute_rule_signature_hash
 from .multi_gpu import MultiGPUEngine
@@ -200,7 +200,7 @@ class GeneticRuleEvolver:
             if pool:
                 selected = random.sample(pool[:max(n_fill*3,100)], min(n_fill, len(pool)))
                 for sc in selected:
-                    tok = sc.split()
+                    tok = split_rule_chain(sc)
                     if 2<=len(tok)<=self.max_depth:
                         fill_set.add(tuple(tok))
         fill_tries=0

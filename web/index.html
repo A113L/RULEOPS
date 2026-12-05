@@ -720,7 +720,7 @@
                 <div class="upload-progress"><span id="aether_files-progress"></span></div>
                 <div class="library-pick"><label for="library-aether_files">Reuse saved rules</label><select id="library-aether_files" data-library-field="aether_files"><option value="">Add saved rule file…</option></select></div>
               </div>
-              <div class="ranker-input-note">Uploaded rule files are saved in the reusable rules library. Before GPU timing, Aether validates Hashcat 8 rule-file syntax and checks every command in each rule chain against its sequential OpenCL interpreter. Supported chains, including h/H/S/v/B, are benchmarked; invalid, CLI-only and not-yet-implemented operators are reported separately with source line numbers.</div>
+              <div class="ranker-input-note">Uploaded rule files are saved in the reusable rules library. Before GPU timing, Aether validates Hashcat 8 rule-file syntax and checks every command in each rule chain against its sequential OpenCL interpreter. Supported chains, including h/H/S/v/B, NnXY and AN&lt;delimiter&gt;STR&lt;delimiter&gt; string insertion, are benchmarked; invalid, CLI-only and not-yet-implemented operators are reported separately with source line numbers.</div>
             </section>
             <section class="panel">
               <div class="panel-heading"><div class="utility-heading-copy"><div class="utility-heading-title"><span class="section-index">02</span><h2>Benchmark settings</h2></div><p>Controls the synthetic word corpus and GPU device used for timing.</p></div></div>
@@ -1042,7 +1042,7 @@
                   <div class="rule-helper-field rule-helper-result-field"><span>Result</span><output id="rule-helper-result" class="rule-helper-result" aria-live="polite">Password1</output></div>
                 </div>
                 <div class="rule-helper-actions"><span id="rule-helper-status" role="status" aria-live="polite">Ready · edit either input to preview</span><button id="rule-helper-apply" class="about-tool-link rule-helper-button" type="button">Apply rule ↗</button></div>
-                <p class="rule-helper-note">Previews compact and whitespace-separated Hashcat chains, including zero-based NnXY replacement. CPU support is shared across RULEST, Rulestripper, Rule Minimizer and Concentrator; OpenCL support is implemented in RULEST, Aether, Rule Ranker and CELF.</p>
+                <p class="rule-helper-note">Previews compact and whitespace-separated Hashcat chains, including zero-based NnXY replacement and Hashcat 8.1 AN&lt;delimiter&gt;STR&lt;delimiter&gt; string insertion (UTF-8 and \xHH byte escapes). CPU support is shared across RULEST, Rulestripper, Rule Minimizer and Concentrator; OpenCL support is implemented in RULEST, Aether, Rule Ranker and CELF.</p>
               </article>
             </div>
           </section>
@@ -1173,6 +1173,8 @@
               <span>Aether</span>
               <span>Rule Minimizer</span>
               <span>NnXY</span>
+              <span>String Insertion</span>
+              <span>AN&quot;STR&quot;</span>
               <span>Base-36</span>
               <span>CPU Parity</span>
               <span>GPU Benchmarks</span>

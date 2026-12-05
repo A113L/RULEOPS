@@ -51,6 +51,9 @@ import time
 
 import numpy as np
 
+from utilities.hashcat_rule_validation import tokenize_hashcat_rule
+from utilities.hashcat_rule_ops import parse_hashcat_string_insert
+
 from .hashing import (
     build_open_addressing_table_uint64,
     fast_fnv1a_hash_32,
@@ -191,7 +194,27 @@ def _char_to_pos(c):
 
 
 def _tokenize_rule(rule_str):
-    """Mirror the GPU kernel's command-length classification."""
+    """Yield Hashcat command atoms, including delimited A string insertions."""
+    atoms = tokenize_hashcat_rule(rule_str)
+    if atoms is not None:
+        for atom in atoms:
+            cmd = atom[0]
+            if cmd == 'A':
+                yield cmd, len(atom), atom[1:]
+            else:
+                # Existing fixed-arity commands have their opcode/arguments
+                # represented by the same lengths as the legacy scanner.
+                if cmd in "sNxO*iovB3%=" and cmd != 'N':
+                    yield cmd, 3, atom[1:]
+                elif cmd == 'N':
+                    yield cmd, 4, atom[1:]
+                elif cmd in "TDLR+-. ,'pzyZY^$@!()/<>_='".replace(' ', '') and len(atom) >= 2:
+                    yield cmd, 2, atom[1:]
+                else:
+                    yield cmd, 1, atom[1:]
+        return
+
+    # Invalid/legacy custom input retains the previous conservative scanner.
     pos = 0
     n = len(rule_str)
     two_char = set("TDLR+-.,'^$@!/()yYzZp{}[]_e")
@@ -214,7 +237,10 @@ def estimate_output_len(rule_str, input_len):
     """Conservative upper bound for rule output length."""
     L = input_len
     for c, cmd_len, args in _tokenize_rule(rule_str):
-        if cmd_len == 1:
+        if c == 'A':
+            _position, payload = parse_hashcat_string_insert('A' + args)
+            L += len(payload)
+        elif cmd_len == 1:
             if c in ('d', 'f', 'q'):
                 L = L * 2
             elif c in ('[', ']') and L > 1:
@@ -289,9 +315,9 @@ def load_candidate_rules(args):
     """
     rules = []
     if args.rules_file:
-        with open(args.rules_file, 'r', encoding='latin-1') as f:
+        with open(args.rules_file, 'r', encoding='utf-8', errors='surrogateescape') as f:
             for line in f:
-                r = line.strip()
+                r = line.rstrip("\r\n")
                 if r and r != ':' and not r.startswith('#'):
                     rules.append(r)
     elif args.ranking_csv:
@@ -335,10 +361,10 @@ def load_candidate_rules(args):
     # Keep the postprocess rule width identical to rank's GPU rule width.
     # Overlong rules are skipped rather than silently truncated because
     # truncation can change Hashcat rule semantics.
-    too_long = [r for r in rules if len(r.encode('latin-1', errors='ignore')) > MAX_RULE_LEN]
+    too_long = [r for r in rules if len(r.encode('utf-8', errors='surrogateescape')) > MAX_RULE_LEN]
     if too_long:
         log(f"{yellow('Skipped')} {cyan(f'{len(too_long):,}')} {yellow('rules longer than')} {cyan(str(MAX_RULE_LEN))} {yellow('characters.')}")
-        rules = [r for r in rules if len(r.encode('latin-1', errors='ignore')) <= MAX_RULE_LEN]
+        rules = [r for r in rules if len(r.encode('utf-8', errors='surrogateescape')) <= MAX_RULE_LEN]
     log(f"{green('Candidate pool:')} {cyan(f'{len(rules):,}')} {bold('rules')}")
     return rules
 

@@ -54,7 +54,7 @@ def test_rulestripper_extracts_vnx_for_partial_final_chunk_and_base36_n() -> Non
         apply_hashcat8_operator("v", base36_source.encode("ascii"), 10, ord("_"))
     ).decode("ascii")
     assert base36_target == "abcdefghij_KLM"
-    assert _extract_hashcat8_mode(base36_target, {base36_source}, 1, 13) == {"vA_"}
+    assert _extract_hashcat8_mode(base36_target, {base36_source}, 1, 13) == {"vA_", 'AA"\\x5f"'}
 
 
 def test_rulestripper_rejects_mixed_vnx_markers_and_unrepresentable_arguments() -> None:

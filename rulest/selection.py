@@ -34,7 +34,7 @@ from .common import (
     log_info,
     log_section,
     log_warn,
-    _kb,
+    _kb, split_rule_chain, count_rule_chain_depth,
 )
 # CELF_ADAPTIVE_BATCH_PATCH_V4
 def _celf_auto_rescore_batch(requested, target_count, gpu_engine=None):
@@ -171,7 +171,7 @@ class _TargetFingerprintIndex:
 
 
 def _rule_cost(rule, cost_alpha, cost_weights=None):
-    base = max(1, len(rule.split())) ** float(cost_alpha) if cost_alpha > 0 else 1.0
+    base = max(1, count_rule_chain_depth(rule)) ** float(cost_alpha) if cost_alpha > 0 else 1.0
     if not cost_weights:
         return base
     return base * _rule_profile_multiplier(rule, cost_weights)
@@ -182,7 +182,7 @@ def _rule_literal_chars(rule):
     the only two-char operator+literal forms rulest.topn_seedgen emits.
     Structural ops (c, u, t, l, :, Tn, ...) contribute nothing and are
     skipped; they get no profile-based cost adjustment."""
-    return [token[1] for token in rule.split() if len(token) == 2 and token[0] in "$^"]
+    return [token[1] for token in split_rule_chain(rule) if len(token) == 2 and token[0] in "$^"]
 
 
 def _char_class(ch):
@@ -1251,7 +1251,7 @@ def _widen_depth(gpu_engine, rules, requested_depth):
     original = params.get("MAX_CHAIN_DEPTH")
     if not isinstance(original, int) or original <= 0:
         return None, max(1, int(requested_depth))
-    needed = max((len(rule.split()) for rule in rules), default=1)
+    needed = max((len(split_rule_chain(rule)) for rule in rules), default=1)
     effective = min(max(int(requested_depth), needed), MAX_HASHCAT_CHAIN)
     if effective <= original:
         return None, original
@@ -1330,7 +1330,7 @@ def select_rules_by_marginal_coverage(
         if position % 4096 == 0 and _kb.poll():
             log_warn("[CELF] Early exit during candidate preparation — skipping GPU selection")
             return [], empty_mask
-        if rule and rule != ":" and rule.split() and rule not in seen_rules:
+        if rule and rule != ":" and split_rule_chain(rule) and rule not in seen_rules:
             seen_rules.add(rule)
             deduped_rules.append(rule)
     rules = []
@@ -1338,7 +1338,7 @@ def select_rules_by_marginal_coverage(
         if position % 4096 == 0 and _kb.poll():
             log_warn("[CELF] Early exit during candidate validation — skipping GPU selection")
             return [], empty_mask
-        tokens = rule.split()
+        tokens = split_rule_chain(rule)
         if (sum(len(token) for token in tokens) + max(0, len(tokens) - 1)
                 <= MAX_CHAIN_STRING_LEN - 2 and len(tokens) <= MAX_HASHCAT_CHAIN):
             rules.append(rule)
@@ -1356,7 +1356,7 @@ def select_rules_by_marginal_coverage(
         log_warn("[CELF] Early exit after GPU depth setup — skipping scoring")
         _restore_depth(selection_engine, restore_depth)
         return [], empty_mask
-    rules = [rule for rule in rules if len(rule.split()) <= effective_depth]
+    rules = [rule for rule in rules if len(split_rule_chain(rule)) <= effective_depth]
     if not rules:
         _restore_depth(selection_engine, restore_depth)
         return [], empty_mask

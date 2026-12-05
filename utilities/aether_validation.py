@@ -31,6 +31,7 @@ AETHER_ONE_CHAR = frozenset("$^@e")
 AETHER_TWO_CHAR = frozenset("s")
 AETHER_NUM_CHAR = frozenset("iovB3")
 AETHER_NTH_REPLACE = frozenset("N")
+AETHER_STRING_INSERT = frozenset("A")
 
 
 @dataclass
@@ -55,7 +56,7 @@ def _parse_rule(rule: str) -> tuple[str, str, int, list[tuple[str, str]]]:
         return "invalid", "Empty rule.", 0, signatures
     if parsed.cli_only:
         return "cli_only", parsed.reason, parsed.operation_count, signatures
-    if parsed.has_non_ascii_or_escape:
+    if parsed.has_unsupported_non_ascii_or_escape:
         return (
             "unsupported",
             "Valid Hashcat rule, but Aether's current OpenCL kernel only supports literal ASCII operands (not \\xHH escapes or UTF-8 multi-byte operands).",
@@ -72,6 +73,7 @@ def _parse_rule(rule: str) -> tuple[str, str, int, list[tuple[str, str]]]:
             or (op in AETHER_TWO_CHAR and len(args) == 2)
             or (op in AETHER_NUM_CHAR and len(args) == 2)
             or (op in AETHER_NTH_REPLACE and len(args) == 3)
+            or (op in AETHER_STRING_INSERT and len(args) >= 4)
         )
         if not supported:
             return (

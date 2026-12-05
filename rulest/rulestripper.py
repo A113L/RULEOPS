@@ -38,7 +38,8 @@ NEW extraction modes (v1.1)
   SWAP MODE      chain '*MN', 'k', 'K' — transposition rules
   RANGE MODE     chain 'xNM', 'ONM' — contiguous extract/omit
   CHAR-DUP MODE  chain 'zN', 'ZN', 'q' — character-level duplication
-  ASCII MODE     chain '+N', '-N', 'LN', 'RN', '.N', ',N' — ASCII transforms
+  ASCII MODE     chain '+N', '-N', 'LN', 'RN', '.N', ',N' — byte transforms
+  STRING MODE    chain AN<delimiter>STR<delimiter> — insert a byte string
   TRUNCATE MODE  chain "'N" — truncate at position N
   PURGE MODE     chain '@X' — remove all instances of char X
   REPEAT MODE    chain 'pN' — repeat word N times
@@ -92,7 +93,14 @@ from .token_strip import PackedWordBuffer
 from .tokenstrip_hashset import FlatHashSet64
 from .shared_target_postings import SharedTargetLookup, SharedTargetPostings
 from .common import safe_worker_count, HashcatRuleValidator, should_exclude_rule
-from utilities.hashcat_rule_ops import apply_hashcat8_operator
+from utilities.hashcat_rule_ops import apply_hashcat8_operator, apply_hashcat_string_insert
+from utilities.hashcat_rule_validation import tokenize_hashcat_rule
+
+
+def _rule_atoms(rule: str) -> list[str]:
+    """Split a Hashcat rule chain without splitting whitespace inside A strings."""
+    atoms = tokenize_hashcat_rule(rule)
+    return list(atoms) if atoms is not None else rule.split()
 import time
 import datetime
 
@@ -232,6 +240,8 @@ def _py_apply_single_rule(rule: str, word: str) -> Optional[str]:
             w = [c|0x20 if 65<=c<=90 else (c&~0x20 if 97<=c<=122 else c) for c in w]
         elif cmd in ('h', 'H', 'S'):
             w = apply_hashcat8_operator(cmd, w)
+        elif cmd == 'A':
+            w = apply_hashcat_string_insert(w, rule)
         elif cmd == 'r': w = w[::-1]
         elif cmd == 'd': w = w + w
         elif cmd == 'f': w = w + w[::-1]
@@ -369,10 +379,13 @@ def _py_apply_single_rule(rule: str, word: str) -> Optional[str]:
 
 
 def py_apply_chain(chain: str, word: str) -> Optional[str]:
-    """Apply a space-separated rule chain. Returns None if any op is unsupported."""
+    """Apply a Hashcat chain, preserving whitespace inside A string operands."""
     cur = word
-    for r in chain.split():
-        cur = _py_apply_single_rule(r, cur)
+    atoms = tokenize_hashcat_rule(chain)
+    if atoms is None:
+        return None
+    for atom in atoms:
+        cur = _py_apply_single_rule(atom, cur)
         if cur is None:
             return None
     return cur
@@ -897,6 +910,41 @@ def _extract_hashcat8_mode(
             n_char = str(n) if n < 10 else chr(ord("A") + n - 10)
             check(candidate_bytes, "v" + n_char + chr(marker))
 
+    # Hashcat 8.1 AN"STR" inserts an arbitrary non-empty byte string at a
+    # byte position. Reverse it by removing each short contiguous byte span
+    # from the target and checking the remainder in BASE. The payload is
+    # emitted as explicit \xHH escapes, so any byte (including delimiter,
+    # whitespace and non-ASCII UTF-8 bytes) is represented unambiguously.
+    if max_depth >= 1 and target_len > min_stem_len:
+        max_insert = min(31, target_len - min_stem_len)
+        hex_digits = "0123456789abcdef"
+        for start in range(target_len):
+            for end in range(start + 1, min(target_len, start + max_insert) + 1):
+                candidate_bytes = target[:start] + target[end:]
+                # Numeric A positions stop at Z (35). The special `z` form
+                # can still describe an append after arbitrarily long words.
+                is_append = start == len(candidate_bytes)
+                if start > 35 and not is_append:
+                    continue
+                try:
+                    candidate = candidate_bytes.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+                if len(candidate) < min_stem_len or candidate not in base_set:
+                    continue
+                payload = target[start:end]
+                if not payload or len(payload) > 31:
+                    continue
+                position = "z" if start == len(candidate_bytes) else (
+                    str(start) if start < 10 else chr(ord("A") + start - 10)
+                )
+                escaped_payload = "".join(
+                    "\\x" + hex_digits[value >> 4] + hex_digits[value & 15]
+                    for value in payload
+                )
+                rule = f'A{position}"{escaped_payload}"'
+                check(candidate_bytes, rule)
+
     return found
 
 
@@ -919,14 +967,14 @@ def _extract_ascii_transform_mode(
 
     if ascii_idx:
         for stem, rule in ascii_idx.get(word, set()):
-            if len(stem) < min_stem_len or len(rule.split()) > max_depth:
+            if len(stem) < min_stem_len or len(_rule_atoms(rule)) > max_depth:
                 continue
             if HashcatRuleValidator.validate_rule_for_gpu(rule) and py_apply_chain(rule, stem) == word:
                 found.add(rule)
         return found
 
     def check(candidate: str, rule: str) -> None:
-        if len(candidate) >= min_stem_len and len(rule.split()) <= max_depth and candidate in base_set:
+        if len(candidate) >= min_stem_len and len(_rule_atoms(rule)) <= max_depth and candidate in base_set:
             if HashcatRuleValidator.validate_rule_for_gpu(rule) and py_apply_chain(rule, candidate) == word:
                 found.add(rule)
 
@@ -1221,7 +1269,7 @@ def _optimize_chain(chain: str) -> Optional[str]:
     if not chain:
         return chain
 
-    rules = chain.split()
+    rules = _rule_atoms(chain)
     if not rules:
         return chain
 
@@ -1627,8 +1675,9 @@ def _log_stripper_stats(n_words: int, rules: List[str]) -> None:
     mode_counts: Dict[str, int] = defaultdict(int)
 
     for r in rules:
-        depth_dist[len(r.split())] += 1
-        first = r.split()[0] if r.split() else ''
+        atoms = _rule_atoms(r)
+        depth_dist[len(atoms)] += 1
+        first = atoms[0] if atoms else ''
         if first == 'r':            mode_counts['reverse']  += 1
         elif first == 'd':          mode_counts['dup']       += 1
         elif first == 'f':          mode_counts['fold']      += 1
@@ -1811,7 +1860,7 @@ def main() -> None:
     depth_dist: Dict[int, int] = defaultdict(int)
     for r in all_rules:
         if r != ':':
-            depth_dist[len(r.split())] += 1
+            depth_dist[len(_rule_atoms(r))] += 1
     depth_summary = '  '.join(f"d{d}:{depth_dist[d]:,}" for d in sorted(depth_dist))
 
     with open(args.output, 'w', encoding='utf-8') as fh:

@@ -71,10 +71,14 @@ job monitor, run-storage manager, download area); each is also runnable as a
 standalone CLI.
 
 
-Hashcat 8.0 byte-oriented rule operators (`h`, `H`, `S`, `vNX`, `BNX`) are
-supported by RULEOPS CPU interpreters and the RULEST, Rule Ranker and Aether
-OpenCL paths. Aether preflight validation separately identifies malformed,
-CLI-only, and valid rules that its single-operation benchmark cannot execute.
+Hashcat 8.0 byte-oriented rule operators (`h`, `H`, `S`, `vNX`, `BNX`) and
+Hashcat 8.1 operators (`NnXY`, `AN"STR"` string insertion) are supported by the
+shared RULEOPS CPU interpreters. `AN"STR"` supports arbitrary delimiters,
+embedded whitespace, UTF-8 payloads and `\xHH` byte escapes; payload length and
+insertion positions are measured in bytes. OpenCL execution is supported in
+RULEST, Rule Ranker, CELF and Aether. Aether preflight validation separately
+identifies malformed, CLI-only, and valid rules that its interpreter cannot
+execute.
 
 ## Architecture overview
 

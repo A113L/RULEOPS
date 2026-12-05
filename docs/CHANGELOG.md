@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Hashcat 8.1 AN"STR" string insertion across RULEOPS
+
+- Implemented shared parsing and byte-exact application of `AN<delimiter>STR<delimiter>`, including arbitrary delimiters, embedded spaces, UTF-8 payloads, `\xHH` escapes and Hashcat's escaped-delimiter termination rule.
+- Enabled string insertion in RULEST and Rulestripper CPU interpreters, Rule Minimizer, Concentrator, Rule Helper, Rule Ranker post-processing, Aether validation and the RULEST, Rule Ranker, CELF and Aether OpenCL interpreters.
+- Preserved A-string operands in rule-file loading, seed/CELF loading, chain tokenization, GPU packing and result serialization; updated the Rule Helper, Aether and About-page capability descriptions.
+- Added regression coverage for compact and chained rules, delimiter-as-space, escaped delimiters, UTF-8 payloads, CPU program parity, file loaders and OpenCL source compilation.
+
 ### Documentation
 
 - Added a dedicated Rule Minimizer guide with probe-signature semantics, byte-level `L` / `BNX` collision example, CLI/UI usage, Unicode mode and interpreter limitations. Added direct Rule Minimizer and Rulestripper documentation links to the HTML documentation index.

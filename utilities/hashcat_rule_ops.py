@@ -1,4 +1,4 @@
-"""Hashcat 8.0 byte-level helpers shared by RULEOPS rule interpreters.
+"""Hashcat 8.0/8.1 byte-level helpers shared by RULEOPS rule interpreters.
 
 The shift-case mapping mirrors Hashcat's ``cshift_lookup`` table from
 ``src/rp_cpu.c``. All transformations operate on raw bytes, not Unicode
@@ -85,3 +85,64 @@ def decode_base36(value: str) -> int:
     if "a" <= char <= "z":
         return ord(char) - ord("a") + 10
     return -1
+
+def parse_hashcat_string_insert(atom: str) -> tuple[Optional[int], bytes]:
+    """Decode one Hashcat 8.1 ``AN<delimiter>STR<delimiter>`` atom.
+
+    Returns ``(position, payload)``; ``position is None`` denotes ``Az``
+    (append). Literal Unicode in STR is encoded as UTF-8 bytes and ``\\xHH``
+    escapes contribute one raw byte each. Hashcat decodes escapes before
+    checking the delimiter, so an escaped delimiter closes the string too.
+    Positions and payload lengths are byte-oriented.
+    """
+    if not isinstance(atom, str) or len(atom) < 4 or atom[0] != "A":
+        raise ValueError("Invalid Hashcat A string-insertion atom.")
+    position_code = atom[1]
+    if position_code == "z":
+        position: Optional[int] = None
+    else:
+        position = decode_base36(position_code)
+        if position < 0:
+            raise ValueError("Hashcat A requires a base-36 position or 'z' to append.")
+
+    delimiter = atom[2]
+    if not delimiter:
+        raise ValueError("Hashcat A requires a string delimiter.")
+    delimiter_bytes = delimiter.encode("utf-8", "surrogateescape")
+    body = atom[3:]
+    output = bytearray()
+    index = 0
+    closed = False
+    while index < len(body):
+        if (body.startswith("\\x", index) and index + 4 <= len(body)
+                and all(ch in "0123456789abcdefABCDEF" for ch in body[index + 2:index + 4])):
+            value = int(body[index + 2:index + 4], 16)
+            index += 4
+            if len(delimiter_bytes) == 1 and value == delimiter_bytes[0]:
+                closed = True
+                break
+            output.append(value)
+            continue
+        char = body[index]
+        index += 1
+        if char == delimiter:
+            closed = True
+            break
+        output.extend(char.encode("utf-8", "surrogateescape"))
+
+    if not closed or index != len(body):
+        raise ValueError("Hashcat A string operand has no closing delimiter or contains trailing data.")
+    if not output:
+        raise ValueError("Hashcat A requires a non-empty string operand.")
+    if position is not None and position + len(output) - 1 > 35:
+        raise ValueError("Hashcat A string would insert beyond position Z (35).")
+    return position, bytes(output)
+
+
+def apply_hashcat_string_insert(data: Iterable[int], atom: str) -> list[int]:
+    """Insert the byte string carried by a Hashcat 8.1 ``A`` atom."""
+    source = [int(value) & 0xFF for value in data]
+    position, payload = parse_hashcat_string_insert(atom)
+    offset = len(source) if position is None else min(position, len(source))
+    return source[:offset] + list(payload) + source[offset:]
+

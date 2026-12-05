@@ -156,12 +156,15 @@ def test_offset_worker_pool_refines_collision_records(monkeypatch):
 def test_compiled_chain_probe_signatures_match_shared_rule_applicator():
     import rulest.minimize as minimize_module
     from rulest.common import py_apply_chain
+    from utilities.hashcat_rule_validation import tokenize_hashcat_rule
 
     probes = ['abc', 'Password', '!@#', 'a b', 'test123']
     rules = ['l', 'u u', 'c', '$1 ^!', 's a@ @#', 'Q', '']
     for rule in rules:
         expected = [py_apply_chain(rule, word) for word in probes]
-        actual = [minimize_module._apply_compiled_chain(rule.split(), word)
+        atoms = tokenize_hashcat_rule(rule)
+        assert atoms is not None
+        actual = [minimize_module._apply_compiled_chain(list(atoms), word)
                   for word in probes]
         assert actual == expected
         assert minimize_module.compute_rule_signature_hash(rule, probes) == \

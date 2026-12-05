@@ -6,6 +6,10 @@ controller, global constants, the hashcat rule validator, the pure-Python
 Everything in this module is safe to `from .common import *` — nothing here
 depends on any other rulest module.
 """
+# Postpone built-in generic annotations for Python 3.8 compatibility. Rule
+# Helper imports this module lazily when the preview endpoint is called.
+from __future__ import annotations
+
 import os
 import sys
 import time
@@ -18,11 +22,12 @@ import tempfile
 from collections import defaultdict
 
 from . import state
-from utilities.hashcat_rule_ops import apply_hashcat8_operator
+from utilities.hashcat_rule_ops import apply_hashcat8_operator, apply_hashcat_string_insert
 from utilities.hashcat_rule_validation import (
     HASHCAT_MAX_RULE_OPERATIONS,
     RULEST_GPU_OPERATORS,
     parse_hashcat_rule,
+    tokenize_hashcat_rule,
     should_exclude_rule as _shared_should_exclude_rule,
     validate_rule_for_gpu as _shared_validate_rule_for_gpu,
 )
@@ -389,11 +394,56 @@ def _print_controls():
     print()
 
 MAX_WORD_LEN = 256
-MAX_RULE_LEN = 16
+MAX_RULE_LEN = 255  # Hashcat rule source may use escaped AN"STR" operands up to the 31-op limit.
 MAX_OUTPUT_LEN = 512
-MAX_CHAIN_STRING_LEN = 128  # 512 kills GPU occupancy (cb[] is a per-thread private array in the chain kernel);
-                            # 128 is already truncation-safe (see bounds checks in find_rule_chains_gpu)
+MAX_CHAIN_STRING_LEN = 256  # Includes escaped Hashcat 8.1 A<pos>"STR" atoms and their chain separators.
 MAX_HASHCAT_CHAIN = 31
+
+
+@functools.lru_cache(maxsize=200_000)
+def _split_rule_chain_cached(rule: str) -> tuple[str, ...]:
+    """Tokenize a Hashcat rule chain without splitting AN"STR" payloads.
+
+    A syntactically valid Hashcat rule is parsed into individual command atoms,
+    including adjacent commands and A-string operands containing whitespace.
+    Invalid/legacy custom strings retain the historical whitespace split.
+    """
+    atoms = tokenize_hashcat_rule(rule)
+    return atoms if atoms is not None else tuple(rule.split())
+
+
+def split_rule_chain(rule: str) -> list[str]:
+    """Return command atoms for a rule/chain, preserving embedded A-string spaces."""
+    if not isinstance(rule, str):
+        return []
+    return list(_split_rule_chain_cached(rule))
+
+
+def count_rule_chain_depth(rule: str) -> int:
+    """Count whitespace-separated chain groups, ignoring whitespace in A operands.
+
+    This is intentionally distinct from the number of command atoms: a compact
+    rule such as ``c$1`` is one chain group, and ``A2"hello world" u`` is two.
+    Legacy/custom strings retain ordinary ``split()`` behavior.
+    """
+    if not isinstance(rule, str) or not rule.strip():
+        return 0
+    atoms = tokenize_hashcat_rule(rule)
+    if atoms is None:
+        return len(rule.split())
+    masked = list(rule)
+    cursor = 0
+    for atom in atoms:
+        start = rule.find(atom, cursor)
+        if start < 0:
+            return len(rule.split())
+        end = start + len(atom)
+        if atom.startswith("A"):
+            for index in range(start, end):
+                if masked[index].isspace():
+                    masked[index] = "\x00"
+        cursor = end
+    return len("".join(masked).split())
 VRAM_USAGE_FACTOR = 0.55
 BLOOM_HASH_FUNCTIONS = 4
 BASELINE_COMBOS_PER_SEC = 120_000_000
@@ -539,6 +589,7 @@ def _py_apply_single_rule(rule, word):
                 w[1:] = [c&~0x20 if 97<=c<=122 else c for c in w[1:]]
         elif cmd == 't': w = [c|0x20 if 65<=c<=90 else (c&~0x20 if 97<=c<=122 else c) for c in w]
         elif cmd in ('h','H','S'): w = apply_hashcat8_operator(cmd, w)
+        elif cmd == 'A': w = apply_hashcat_string_insert(w, rule)
         elif cmd == 'r': w = w[::-1]
         elif cmd == 'd': w = w + w
         elif cmd == 'f': w = w + w[::-1]
@@ -689,10 +740,25 @@ def _py_apply_single_rule(rule, word):
     except: return None
 
 def py_apply_chain(chain, word):
+    """Apply a complete CPU rule chain, preserving A-string operands.
+
+    This applicator is also used by analysis/minimization paths that may
+    inspect synthetic chains longer than Hashcat's 31-operation rule-file
+    limit.  Real rule-file and GPU entry points enforce that limit through
+    ``validate_rule_for_gpu``; the interpreter itself validates syntax while
+    allowing the caller's complete chain to be evaluated.
+    """
     cur = word
-    for r in chain.split():
-        cur = _py_apply_single_rule(r, cur)
-        if cur is None: return None
+    if not isinstance(chain, str):
+        return None
+    parse_limit = max(HASHCAT_MAX_RULE_OPERATIONS, len(chain.encode("utf-8", errors="surrogatepass")))
+    parsed = parse_hashcat_rule(chain, max_operations=parse_limit)
+    if not parsed.valid or parsed.cli_only:
+        return None
+    for operator, args in parsed.signatures:
+        cur = _py_apply_single_rule(operator + args, cur)
+        if cur is None:
+            return None
     return cur
 
 # Sentinel used by GPUEngine / the multi-GPU worker to mean "the bloom

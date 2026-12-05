@@ -4,6 +4,9 @@
 
 ### Hashcat 8.1 AN"STR" string insertion across RULEOPS
 
+- Replaced RULEST's fixed A-string sample list with data-driven extraction from every BASE/TARGET pair. RULEST now scans candidate byte spans at valid Hashcat positions and on append, even when the optional Token-Strip heuristics are disabled.
+- Unified reverse A-string extraction between RULEST Stage 0 and Rulestripper. Extraction covers one- through 31-byte payloads, short BASE stems, safe per-payload delimiters, UTF-8 or the active wordlist byte encoding, and byte-exact `\xHH` output.
+- Preserved Hashcat's actual rule-file constraints rather than imposing extra application-specific limits: A-string payload bytes count toward Hashcat's 31-operation maximum; numeric insertion positions remain 0..Z, with `z` used for append.
 - Implemented shared parsing and byte-exact application of `AN<delimiter>STR<delimiter>`, including arbitrary delimiters, embedded spaces, UTF-8 payloads, `\xHH` escapes and Hashcat's escaped-delimiter termination rule.
 - Enabled string insertion in RULEST and Rulestripper CPU interpreters, Rule Minimizer, Concentrator, Rule Helper, Rule Ranker post-processing, Aether validation and the RULEST, Rule Ranker, CELF and Aether OpenCL interpreters.
 - Preserved A-string operands in rule-file loading, seed/CELF loading, chain tokenization, GPU packing and result serialization; updated the Rule Helper, Aether and About-page capability descriptions.

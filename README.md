@@ -56,7 +56,7 @@ questions:
 
 | Tool | Purpose |
 |---|---|
-| **RULEST** | Generates candidate rule sets from BASE/TARGET wordlist pairs (optional Stage 0 pass and genetic-algorithm refinement), GPU-accelerated. |
+| **RULEST** | Generates candidate rule sets from BASE/TARGET wordlist pairs (automatic Hashcat 8.1 A-string extraction, optional broader Token-Strip pass and genetic-algorithm refinement), GPU-accelerated. |
 | **Rule Ranker** | Scores a candidate `.rule` file against a wordlist + cracked-password list; supports an adaptive multi-armed-bandit (MAB) mode and a legacy exhaustive mode. |
 | **Ranker CELF optimizer** | Runs greedy/CELF max-coverage selection over ranked candidates using GPU recomputation for exact marginal-coverage scoring and host-side candidate coordination. |
 | **Concentrator** | Extracts, generates, and cleans rule collections from existing material. |
@@ -75,7 +75,11 @@ Hashcat 8.0 byte-oriented rule operators (`h`, `H`, `S`, `vNX`, `BNX`) and
 Hashcat 8.1 operators (`NnXY`, `AN"STR"` string insertion) are supported by the
 shared RULEOPS CPU interpreters. `AN"STR"` supports arbitrary delimiters,
 embedded whitespace, UTF-8 payloads and `\xHH` byte escapes; payload length and
-insertion positions are measured in bytes. OpenCL execution is supported in
+insertion positions are measured in bytes. RULEST and Rulestripper reverse-extract
+A-string rules from actual BASE/TARGET pairs instead of relying on a fixed sample
+list. RULEST runs this focused extraction pass by default, even when the optional
+Token-Strip heuristics are disabled. The extractor honours Hashcat's native
+31-operation and insertion-position constraints. OpenCL execution is supported in
 RULEST, Rule Ranker, CELF and Aether. Aether preflight validation separately
 identifies malformed, CLI-only, and valid rules that its interpreter cannot
 execute.

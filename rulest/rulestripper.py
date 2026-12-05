@@ -93,7 +93,10 @@ from .token_strip import PackedWordBuffer
 from .tokenstrip_hashset import FlatHashSet64
 from .shared_target_postings import SharedTargetLookup, SharedTargetPostings
 from .common import safe_worker_count, HashcatRuleValidator, should_exclude_rule
-from utilities.hashcat_rule_ops import apply_hashcat8_operator, apply_hashcat_string_insert
+from utilities.hashcat_rule_ops import (
+    apply_hashcat8_operator, apply_hashcat_string_insert,
+    extract_hashcat_string_insert_rules,
+)
 from utilities.hashcat_rule_validation import tokenize_hashcat_rule
 
 
@@ -910,40 +913,10 @@ def _extract_hashcat8_mode(
             n_char = str(n) if n < 10 else chr(ord("A") + n - 10)
             check(candidate_bytes, "v" + n_char + chr(marker))
 
-    # Hashcat 8.1 AN"STR" inserts an arbitrary non-empty byte string at a
-    # byte position. Reverse it by removing each short contiguous byte span
-    # from the target and checking the remainder in BASE. The payload is
-    # emitted as explicit \xHH escapes, so any byte (including delimiter,
-    # whitespace and non-ASCII UTF-8 bytes) is represented unambiguously.
-    if max_depth >= 1 and target_len > min_stem_len:
-        max_insert = min(31, target_len - min_stem_len)
-        hex_digits = "0123456789abcdef"
-        for start in range(target_len):
-            for end in range(start + 1, min(target_len, start + max_insert) + 1):
-                candidate_bytes = target[:start] + target[end:]
-                # Numeric A positions stop at Z (35). The special `z` form
-                # can still describe an append after arbitrarily long words.
-                is_append = start == len(candidate_bytes)
-                if start > 35 and not is_append:
-                    continue
-                try:
-                    candidate = candidate_bytes.decode("utf-8")
-                except UnicodeDecodeError:
-                    continue
-                if len(candidate) < min_stem_len or candidate not in base_set:
-                    continue
-                payload = target[start:end]
-                if not payload or len(payload) > 31:
-                    continue
-                position = "z" if start == len(candidate_bytes) else (
-                    str(start) if start < 10 else chr(ord("A") + start - 10)
-                )
-                escaped_payload = "".join(
-                    "\\x" + hex_digits[value >> 4] + hex_digits[value & 15]
-                    for value in payload
-                )
-                rule = f'A{position}"{escaped_payload}"'
-                check(candidate_bytes, rule)
+    # Hashcat 8.1 AN"STR" extraction is shared with RULEST Stage 0. Do not
+    # apply the ordinary min-stem preference here: even a one-byte BASE word
+    # can be a valid source for an A-string insertion.
+    found.update(extract_hashcat_string_insert_rules(word, base_set, min_stem_len=1))
 
     return found
 

@@ -193,6 +193,35 @@ class GPUExtractor:
                 n_s0_chains_to_stage2 += len(ts_chains)
                 _s0t.set_count(len(target_words))
 
+        else:
+            # Hashcat 8.1 A-string extraction is a target-dependent inverse
+            # operation, not a finite collection of built-in sample rules.
+            # Run this narrow Stage-0 pass even when the optional Token-Strip
+            # heuristics are disabled, so all RULEST users get arbitrary
+            # A-string extraction from their actual BASE/TARGET wordlists.
+            if len(base_words) and len(target_words):
+                log_section("STAGE 0 — Hashcat A-String Extraction")
+                with stage_profiler.track("STAGE 0 — Hashcat A Strings", unit="word") as _a0t:
+                    a_rules = extract_token_strip_rules(
+                        target_words,
+                        base_words,
+                        max_depth=1,
+                        min_stem_len=1,
+                        max_prefix_len=0,
+                        max_suffix_len=0,
+                        max_leet_ambiguity=0,
+                        workers=self.token_strip_workers,
+                        chunk_size=self.token_strip_chunk_size,
+                        bloom_mb=self.token_strip_bloom_mb,
+                        string_insert_only=True,
+                    )
+                    if _kb.poll():
+                        log_warn("[A-STRING] Early exit — preserving completed A-string extraction")
+                    ts_singles.extend(a_rules)
+                    ts_extra_singles = [r for r in ts_singles if r not in builtin_set]
+                    _a0t.set_count(len(target_words))
+                log_info(f"[A-STRING] Extracted {len(a_rules):,} data-driven Hashcat A-string rules")
+
         if _kb.poll():
             log_warn("[QUIT] Stage 0 finished at a safe boundary — skipping GPU stages")
             for stage_name in (

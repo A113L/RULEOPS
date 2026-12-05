@@ -39,8 +39,9 @@ class GPUCompatibleRulesGenerator:
                 rules.add(f'B{n}{ch}')
         for sep in '-_.,;:|/\\+*&^%$#@!~`': rules.add(f'e{sep}')
         rules.update(('N0sX', 'N1sX', 'N0e3', 'N1e3', 'N0a@', 'N1a@', 'N0o0', 'N1eo', 'NAaX'))
-        # Hashcat 8.1 string insertion (A N <delimiter> STR <delimiter>).
-        rules.update(('A0"_"', 'A1"2026"', 'A2"xy"', 'Az"!"', 'A2"x y"'))
+        # Hashcat 8.1 A-string rules are data-dependent and are extracted
+        # from BASE/TARGET pairs in Stage 0; a global static sample list would
+        # hide valid payloads and falsely suggest that only those strings exist.
         chars2 = string.ascii_letters+string.digits+'!@#$%^&*()_+-=[]{}|;:,.<>?/~'
         for n in digits:
             for sep in chars2: rules.add(f'3{n}{sep}')

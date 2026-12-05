@@ -146,3 +146,119 @@ def apply_hashcat_string_insert(data: Iterable[int], atom: str) -> list[int]:
     offset = len(source) if position is None else min(position, len(source))
     return source[:offset] + list(payload) + source[offset:]
 
+
+
+# Printable, non-whitespace ASCII delimiters accepted by Hashcat's A-string
+# grammar. Backslash is deliberately excluded because it introduces escapes.
+_A_STRING_PREFERRED_DELIMITERS = "\"!#$%&'()*+,-./:;<=>?@[]^_`{|}~"
+_A_STRING_DELIMITERS = _A_STRING_PREFERRED_DELIMITERS + "".join(
+    chr(value) for value in range(33, 127)
+    if value != ord("\\") and chr(value) not in _A_STRING_PREFERRED_DELIMITERS
+)
+
+
+def _hashcat_position_code(position: Optional[int]) -> str:
+    if position is None:
+        return "z"
+    value = int(position)
+    if not 0 <= value <= 35:
+        raise ValueError("Hashcat A position must be 0..35 or None for append.")
+    return str(value) if value < 10 else chr(ord("A") + value - 10)
+
+
+def build_hashcat_string_insert_rule(position: Optional[int], payload: bytes) -> str:
+    """Build a canonical Hashcat 8.1 A-string atom from raw payload bytes.
+
+    Every payload byte is escaped as ``\\xHH``. A delimiter absent from the
+    payload is selected, because Hashcat decodes ``\\xHH`` before checking
+    for the delimiter (an escaped delimiter still terminates the operand).
+    ``position=None`` emits the special append form ``Az...``.
+    """
+    payload = bytes(payload)
+    if not payload:
+        raise ValueError("Hashcat A requires a non-empty payload.")
+    if len(payload) > 31:
+        raise ValueError("Hashcat A payload is limited to 31 bytes by the rule operation limit.")
+    position_code = _hashcat_position_code(position)
+    if position is not None and int(position) + len(payload) - 1 > 35:
+        raise ValueError("Hashcat A payload extends beyond position Z (35).")
+    delimiter = next((char for char in _A_STRING_DELIMITERS if ord(char) not in payload), None)
+    if delimiter is None:
+        raise ValueError("Could not find a safe delimiter for this Hashcat A payload.")
+    encoded = "".join(f"\\x{value:02x}" for value in payload)
+    return f"A{position_code}{delimiter}{encoded}{delimiter}"
+
+
+def extract_hashcat_string_insert_rules(
+    target_word: str, base_words: Iterable[str], *, min_stem_len: int = 1,
+    encoding: str = "utf-8",
+) -> set[str]:
+    """Reverse-extract every valid single ``AN<d>STR<d>`` insertion.
+
+    The TARGET is encoded with ``encoding`` and every contiguous payload span
+    of 1..31 bytes is removed. Remaining byte strings are decoded strictly and
+    checked against BASE. Numeric positions are limited to Hashcat's 0..35
+    range; suffix insertions use the special ``z`` append form, which also
+    works for long BASE words. ``encoding`` must match the byte encoding used
+    to load the BASE and TARGET wordlists (UTF-8 by default). The only
+    stem-size filter is ``min_stem_len``.
+
+    This intentionally does not generate arbitrary A strings from thin air:
+    extraction is data-driven by actual BASE/TARGET pairs, avoiding an
+    unbounded global rule universe.
+    """
+    if not isinstance(target_word, str) or not target_word:
+        return set()
+    try:
+        target = target_word.encode(encoding, errors="strict")
+    except (UnicodeEncodeError, LookupError):
+        return set()
+    if len(target) < 2:
+        return set()
+
+    min_stem_len = max(1, int(min_stem_len))
+    target_len = len(target)
+    found: set[str] = set()
+
+    def add_candidate(start: int, end: int, *, append: bool = False) -> None:
+        payload = target[start:end]
+        if not payload or len(payload) > 31:
+            return
+        candidate_bytes = target[:start] + target[end:]
+        try:
+            candidate = candidate_bytes.decode(encoding, errors="strict")
+        except (UnicodeDecodeError, LookupError):
+            return
+        if len(candidate) < min_stem_len or candidate not in base_words:
+            return
+
+        # Hashcat clamps numeric positions beyond the end of the source word.
+        # Canonicalize all such cases as the explicit append operator `z`.
+        is_append = append or start >= len(candidate_bytes)
+        if is_append:
+            position = None
+        else:
+            if start > 35 or start + len(payload) - 1 > 35:
+                return
+            position = start
+        try:
+            rule = build_hashcat_string_insert_rule(position, payload)
+            parsed_position, parsed_payload = parse_hashcat_string_insert(rule)
+        except ValueError:
+            return
+        offset = len(candidate_bytes) if parsed_position is None else min(parsed_position, len(candidate_bytes))
+        if candidate_bytes[:offset] + parsed_payload + candidate_bytes[offset:] == target:
+            found.add(rule)
+
+    # In-word insertions can only use numeric positions 0..35.
+    for start in range(min(35, target_len - 1) + 1):
+        max_end = min(target_len, start + 31)
+        for end in range(start + 1, max_end + 1):
+            add_candidate(start, end)
+
+    # Appending is a suffix removal and is represented by the special `z`,
+    # regardless of the BASE word's length.
+    for payload_len in range(1, min(31, target_len - 1) + 1):
+        add_candidate(target_len - payload_len, target_len, append=True)
+
+    return found

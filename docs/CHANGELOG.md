@@ -1,37 +1,30 @@
 # Changelog
 
-## Unreleased — terminal A-string chains and unified Hashcat rule limits
+## Unreleased — A-string chain normalization and Hashcat rule validation
 
-- Separate Bloom-positive A-string atoms from ordinary Stage-2 chain atoms.
-  Newly generated A-containing chains are composed as ordinary prefix + one
-  terminal A-string insertion; no generated `x`, `O` or other operation can
-  follow the insertion. The probability of producing A-containing chains is
-  kept close to the prior unrestricted sampler's probability of drawing at
-  least one A atom at the same depth.
-- Do not reorder imported seed chains or composite pool entries. Stage 2 and
-  GA accept an A-containing entry only when its A operation is already the
-  final operation; non-terminal A entries are skipped rather than silently
-  changing their meaning.
-- Apply the same terminal-A invariant to GA random-chain construction,
-  mutation and crossover. If an A atom is introduced in the middle of a
-  candidate, its suffix is discarded instead of moving A past later rules.
-- Add regression tests for Stage-2 output, GA mutation/crossover and the
-  explicit no-reordering rule.
+### A-string chain handling
 
-- Standardized ordinary `.rule` import/export across RULEOPS on the shared
-  Hashcat parser: **31 operations per complete rule** and a default maximum of
-  **255 UTF-8 bytes per source line** (excluding CR/LF).
-- Applied byte-based limits consistently to Concentrator, Rule Minimizer,
-  Rule Helper, Rule Ranker/CELF, Aether, CELF seed import and RULEST chain
-  construction. Invalid or oversized rules are rejected, never truncated.
-- Aligned 256-byte internal buffers to store 255 source bytes plus the NUL
-  terminator; fixed chain output to reject overflow instead of emitting a
-  truncated rule.
-- Count UTF-8 operand bytes as expanded Hashcat operations for `$`, `^`,
-  `i`, `o`, `v` and `A`; added regression vectors ensuring 32 byte-expanded
-  operations are rejected even when the source line is below 255 bytes.
-- Added frontend Rule Helper byte validation and updated validation, user,
-  minimizer, Aether and project README documentation.
+- Enforced terminal A-string semantics for newly generated Stage-2 chains. Generated A-containing chains consist of ordinary rule atoms followed by exactly one terminal A-string insertion. No ordinary operation is generated after the insertion.
+- Preserved the previous unrestricted sampler's probability of generating an A-containing chain at a given depth. The new sampler calculates the probability as `1 - (ordinary_count / (ordinary_count + a_string_count)) ** depth`, while constructing A-containing chains with a terminal insertion.
+- Changed imported A-containing atomic pool entries and seed chains from rejection to normalization. Non-terminal A-string operations are moved after ordinary operations instead of discarding the entire entry.
+- Preserved the relative order of ordinary operations and the relative order of A-string operations during normalization. Only the positions of A-string operations relative to ordinary operations change.
+- Applied the same normalization policy to Stage-2 atomic pools, imported composite seed chains and the GA evolution pool. Entries are rejected only when their normalized form fails Hashcat GPU validation or cannot be resolved against the available atomic pool.
+- Updated GA mutation and crossover to normalize A-containing individuals instead of discarding the suffix following an A-string operation. Ordinary operations retain their relative order, and A-string operations are moved to the end of the resulting chain.
+- Applied Hashcat validation and the aggregate 31-operation limit after GA normalization. Invalid chains are shortened from the end until a valid form is obtained.
+- Kept Bloom-positive A-string atoms available in the Stage-2 and GA evolution pools, including mutation and crossover.
+- Kept A-string atoms out of GA generation-zero hot seeds and initial population construction. They remain available to subsequent evolutionary operations.
+- Preserved support for standalone A-string candidates in Stage 2 when no ordinary atoms are available.
+- Added regression coverage for A-string normalization, imported seed chains, Stage-2 generation, GA random-chain construction, mutation, crossover, operation-budget enforcement and preservation of operation order within ordinary and A-string groups.
+
+### Unified Hashcat rule limits
+
+- Standardized ordinary `.rule` import and export across RULEOPS using the shared Hashcat parser and validator: a maximum of **31 expanded operations per complete rule** and a default maximum source-line length of **255 UTF-8 bytes**, excluding CR/LF.
+- Applied byte-based validation consistently to Concentrator, Rule Minimizer, Rule Helper, Rule Ranker/CELF, Aether, CELF seed import and RULEST chain construction.
+- Rejected invalid and oversized rules instead of silently truncating source lines or generated chain output.
+- Aligned 256-byte internal buffers to accommodate 255 source bytes plus the terminating NUL byte.
+- Counted UTF-8 operand bytes as expanded Hashcat operations for `$`, `^`, `i`, `o`, `v` and `A`.
+- Added regression coverage for byte-expanded operation limits, including rejection of rules exceeding 31 operations even when their source lines remain below 255 bytes.
+- Added frontend Rule Helper byte validation and updated the corresponding validation, user, minimizer, Aether and project README documentation.
 
 ## 2026-12-06 — RULEST profiling and performance documentation refresh
 

@@ -26,6 +26,13 @@ _No unreleased changes._
   `--profile` capture because it contains no `[PROFILE]` table or OpenCL event
   breakdown. Preserved distinct dated run reports without claiming a
   cross-workload speedup.
+- Replaced the current performance reference with the 2026-12-05
+  `engine(1).log` execution profile: 30:00 total engine wall time; CELF 12:07
+  (40.4%); GA 5:43 (19.1%); Stage 0 3:41; Stage S 3:07; Stage 2 2:07; and
+  integrated minimization 1:05 for 1,612,586 candidates on 12 workers.
+- Marked the 2026-12-02 timings as pre-acceleration history, not the current
+  baseline. Added CELF CPU/OpenCL accounting, GA phase timings, minimizer phase
+  timings and explicit RSS measurement limitations from the 2026-12-05 log.
 
 ## v2.8.0 — 2026-12-06
 
@@ -116,12 +123,16 @@ _No unreleased changes._
 - Add activity heartbeats around long Stage-2 seed/pool preparation, GPU-index preparation, minimizer compaction and worker startup/cleanup; print stage start/completion markers under profiling. Add GA phase-wall profiling and explicit per-stage A-string / seed-source diagnostics.
 - Update performance diagnostics with the user-supplied RTX 3060 Ti profile, baseline ratios, wall-clock breakdown and measurement caveats. Bump application, CLI and web UI version/cache labels to 2.8.0.
 
-### Profile snapshot (user-supplied run; not a controlled benchmark)
+### Historical pre-acceleration profile snapshot (superseded; not the current baseline)
+
+The measurements in this historical snapshot predate the 2026-12-05
+post-acceleration profile recorded above. Keep them only as version-history
+context; use the 2026-12-05 profile for current performance diagnostics.
 - Stage 1: 3.405 G combinations/s (prior baseline 0.900 G/s; 3.78×).
 - Stage S numeric seed pass: 1.4 G combinations/s (prior baseline 0.500 G/s; 2.80×). The separate A-string pass scanned 15.718 B BASE×rule combinations in approximately four seconds and produced 23,450 Bloom-positive atoms.
 - Stage 2: 1.3 G combinations/s (prior baseline 0.250 G/s; 5.20×); wall time 5:20, including about 100.7 s of measured GPU kernel time and substantial host-side chain preparation.
 - Stage 3 GA: 33.3 M combinations/s (prior baseline 20 M/s; 1.67×), 5:37 wall time for 400 generations. The three-stage geometric mean is 2.89×; Stage S + Stage 2 alone average 3.82×, not a universal fourfold pipeline speedup.
-- Minimization baseline: 8:21 for 1,482,984 candidates; 1,173,409 retained and 309,575 removed (20.9%). The initial eight-probe pass took approximately 4:06 and six refinement passes approximately 1:19. Version 2.8.0 adds per-phase timings and activity heartbeats; its post-change timings require a fresh profile run.
+- Earlier minimization measurement (pre-acceleration): 8:21 for 1,482,984 candidates; 1,173,409 retained and 309,575 removed (20.9%). This is superseded by the 2026-12-05 profile above, which records 65.04 s for 1,612,586 candidates on 12 workers with phase timings. Do not use the older 8:21 value as the current minimizer baseline.
 
 ## v2.7.0 — 2026-12-02
 

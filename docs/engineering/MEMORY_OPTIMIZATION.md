@@ -128,11 +128,21 @@ CELF workspace sizing estimates (`seen-scratch=438MB` and `876MB`) against
 different reported VRAM estimates. These are GPU workspace sizing diagnostics
 and must not be added to the shared-host-memory totals.
 
+The latest 2026-12-05 `engine(1).log` profile reports a 65.04-second
+minimization interval for 1,612,586 candidates, 50 probes and 12 workers. It
+explicitly identifies in-memory offset indexing and no temporary database.
+The same run reports 2.3 MiB of BASE loader reservation and 242.9 MiB of TARGET
+loader reservation (about 245.2 MiB combined), plus a CELF target hash-map
+preparation path that uses a zero-copy host view over shared TARGET bytes and
+reports no Python string materialization. It separately logs a 54.7 MiB target
+lengths array and a 54.7 MiB target-slot map. These measurements describe
+specific structures, not total process memory.
+
 `--profile` records wall time and OpenCL event buckets; it does not sample RSS
-or Python allocations. A separate 2026-12-06 RULEST profile reports an 8:21 minimization interval
-for 1,482,984 candidates, but it does not report parent or worker RSS either.
-The 2026-12-02 and 2026-12-06 observations are different workloads; neither
-supports a peak-memory comparison.
+or Python allocations. The 2026-12-02 and 2026-12-05 runs used different
+candidate counts and worker counts (8 versus 12), so their loader reservations
+and minimizer times do not establish peak-memory reduction. Neither log reports
+parent RSS, aggregate worker RSS or a process-tree high-water mark.
 
 A proper RAM comparison therefore needs an independent process-tree/worker
 memory measurement on the target server, using the same BASE/TARGET files,

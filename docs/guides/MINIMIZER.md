@@ -216,14 +216,34 @@ RULEST execution profile, add `--profile` to the `run_rulest.py` command; see
 confuse that switch with `--topn-profile`, which only supplies PCFG metadata to
 Top-N seed generation.
 
-A separate 2026-12-06 RULEST profile processed 1,482,984 minimization
-candidates in 8:21, retaining 1,173,409 and removing 309,575 (20.9%). Its
-first eight-probe signature pass took about 4:06; six refinement passes took
-about 1:19 in total. Roughly 2:56 of the minimization wall time was not
-attributed to those signature passes in the uploaded profile. This is a
-separate workload from the 2026-12-02 81-second run and must not be interpreted
-as a regression or speedup without matching inputs and settings. The profile
-also contains no process/worker peak-RSS measurement.
+## 8.2 Latest integrated RULEST profile (2026-12-05)
+
+The newer user-supplied `engine(1).log` is the current post-acceleration
+reference. It processed **1,612,586 candidates** using **50 probes** in seven
+progressive groups (`8+8+8+8+8+8+2`) and **12 workers**. The log explicitly
+reports `in-memory offsets (no temporary database)`. The integrated stage
+completed in **65.04 seconds** at **24,792.6 rules/s**, retained **1,291,098**
+rules and reported **321,488 removed (19.9%)** in the minimizer-local summary.
+
+The internal timings were: setup 1.76 s, pool startup 0.56 s, initial
+signatures 21.37 s, refinement signatures 30.94 s, sort/compact 5.58 s, final
+resolution 2.58 s, survivor rebuild 1.40 s and pool cleanup 0.20 s (64.40 s
+combined). The global RULEST profile assigns minimization **1:05 / 3.6%** of
+the 30:00 run, so it is no longer the main end-to-end bottleneck in this
+workload; CELF selection dominates at 12:07 / 40.4%.
+
+Against the 2026-12-02 pre-acceleration observation (1,029,737 candidates,
+8 workers, about 81 s / roughly 12.7k candidates/s), this run processed 56.6%
+more candidates in less time and reports approximately 1.95× the observed
+throughput. This is not a controlled A/B test: worker count and candidate
+corpus differ. Treat it as a useful run-to-run observation, not a universal
+speedup guarantee. Neither log measures peak parent or worker RSS.
+
+The minimizer-local accounting is internally consistent:
+1,612,586 − 1,291,098 = 321,488 removed. The final top-level summary reports
+321,487, a one-rule discrepancy that should be kept visible in downstream
+accounting. See [Performance diagnostics](../engineering/PERFORMANCE_DIAGNOSTICS.md)
+for the full stage, CELF, GA and memory profile.
 
 ## 9. Control Center workflow
 

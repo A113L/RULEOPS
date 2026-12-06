@@ -93,3 +93,18 @@ def test_unsupported_duplicate_text_is_deduplicated_but_distinct_rules_survive()
     rules = ["Q", "M", "Q", "u"]
     actual = standalone.minimizer(rules, ["abc", "Password"])
     assert actual == (["Q", "M", "u"], 3, 1)
+
+
+def test_rule_file_reader_enforces_shared_hashcat_line_contract(tmp_path):
+    path = tmp_path / "mixed.rule"
+    valid_255 = "l" + (" " * 254)
+    path.write_text(
+        "# comment\n"
+        + valid_255 + "\n"
+        + (":" * 32) + "\n"
+        + ("l" + (" " * 255)) + "\n"
+        + "Q\n",
+        encoding="utf-8",
+    )
+
+    assert standalone.read_rules(str(path)) == [valid_255]

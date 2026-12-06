@@ -1314,7 +1314,7 @@ class GPUEngine:
 
     def _gen_random_chains(self, depth, count, valid, hot, existing, new_set,
                            *, prepared=None, activity=None, stats=None):
-        """Generate bounded chains without exceeding Hashcat's 31 byte-ops.
+        """Generate bounded chains without exceeding Hashcat's 31 expanded operations.
 
         Costs and weighted bucket pickers can be shared across all depth levels
         in one Stage-2 pass. The optional prepared= argument preserves the
@@ -1380,10 +1380,13 @@ class GPUEngine:
                 parts.append(token)
                 remaining -= cost_by_rule[token]
             # Every atom was independently backend-validated before bucket
-            # creation, and the sum of their byte-oriented operation costs is
-            # <=31. Joining complete atoms with one separator therefore keeps
-            # the composed chain valid without reparsing every random sample.
-            return ' '.join(parts)
+            # creation and the summed byte-oriented operation cost is <=31.
+            # Keep the serialized -r source line within the shared 255-byte
+            # input contract as well; do not let an oversized chain reach GPU.
+            candidate = ' '.join(parts)
+            if len(candidate.encode('utf-8', errors='surrogateescape')) > MAX_CHAIN_STRING_LEN - 1:
+                return None
+            return candidate
 
         generated = set()
         max_attempts = max(count, count * MAX_ATTEMPTS_MULTIPLIER)

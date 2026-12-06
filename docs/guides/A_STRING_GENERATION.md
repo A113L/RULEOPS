@@ -6199,7 +6199,8 @@ Unicode code points. A complete rule chain must stay within Hashcat's 31
 operation limit. Stage 2 generation, GA breeding and CELF preflight now enforce
 that aggregate budget so overlong chains are not exported as invalid rules.
 
-The Concentrator separately allows input rule lines up to 255 UTF-8 bytes by
-default. This source-line buffer limit must not be confused with Hashcat's
-31-operation limit: a syntactically valid A-string rule line can be longer
-than 31 characters while still containing no more than 31 rule operations.
+All RULEOPS rule-file consumers enforce a default source-line limit of 255
+UTF-8 bytes (excluding CR/LF); Concentrator can choose a lower input limit but
+cannot raise the shared default. This source-line safety limit is independent
+of Hashcat's 31-operation limit: a valid A-string line can be longer than 31
+characters while still containing no more than 31 operations.

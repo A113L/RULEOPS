@@ -25,6 +25,7 @@ from . import state
 from utilities.hashcat_rule_ops import apply_hashcat8_operator, apply_hashcat_string_insert
 from utilities.hashcat_rule_validation import (
     HASHCAT_MAX_RULE_OPERATIONS,
+    HASHCAT_MAX_RULE_LINE_BYTES,
     RULEST_GPU_OPERATORS,
     parse_hashcat_rule,
     tokenize_hashcat_rule,
@@ -394,9 +395,9 @@ def _print_controls():
     print()
 
 MAX_WORD_LEN = 256
-MAX_RULE_LEN = 255  # Hashcat rule source may use escaped AN"STR" operands up to the 31-op limit.
+MAX_RULE_LEN = HASHCAT_MAX_RULE_LINE_BYTES + 1  # 255 source bytes + NUL terminator.
 MAX_OUTPUT_LEN = 512
-MAX_CHAIN_STRING_LEN = 256  # Includes escaped Hashcat 8.1 A<pos>"STR" atoms and their chain separators.
+MAX_CHAIN_STRING_LEN = HASHCAT_MAX_RULE_LINE_BYTES + 1  # 255 source bytes + NUL terminator.
 MAX_HASHCAT_CHAIN = 31
 
 

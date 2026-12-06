@@ -178,6 +178,13 @@ Run `python programs/minimizer.py --help` for the CLI's current help text.
 
 The input is read as one rule per line. Empty lines and lines beginning with `#` are skipped. A `#` inside a rule line is not treated as an inline comment because it can be a valid rule argument.
 
+Every active input line must satisfy the shared RULEOPS Hashcat `-r` contract:
+**at most 31 operations per complete rule and 255 UTF-8 bytes per source line**
+(the CR/LF line terminator is excluded). The byte count includes expanded-format
+spaces and any leading/trailing whitespace. Over-limit or CLI-only `-j`/`-k`
+commands are skipped; the Minimizer never truncates a rule. The same contract
+applies to `--debug-rule`, `--debug-file`, and the retained output.
+
 Both concatenated Hashcat syntax (`lr$1`) and space-separated syntax (`l r $1`) are accepted, including mixed lines. The parser also recognizes `\xNN` escapes in argument positions.
 
 The Python applicator implements the rule operations used by the current RULEOPS interpreter, including Hashcat 8 byte-level operations `h`, `H`, `S`, `vNX` and `BNX`, as well as `NnXY`. This is an implemented subset, not a claim that every Hashcat command is supported by this standalone interpreter.
@@ -196,7 +203,7 @@ hashcat --stdout -r minimized.rule password.txt | sort -u | wc -l
 
 That command checks output uniqueness for the chosen wordlist and is not a substitute for choosing representative probe inputs.
 
-## 8.1 Observed integrated RULEST run (2026-12-02)
+## 8.1 Historical pre-acceleration integrated RULEST run (2026-12-02)
 
 One production `engine.log` run on an RTX 3060 Ti processed 1,029,737
 minimization candidates with 50 probes in seven progressive groups

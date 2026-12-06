@@ -116,7 +116,7 @@ def load_celf_seed_rules(
                 encoded_len = (sum(len(token.encode("utf-8", errors="surrogateescape")) for token in tokens)
                                + max(0, len(tokens) - 1))
                 if (not tokens or len(tokens) > MAX_HASHCAT_CHAIN
-                        or encoded_len > MAX_CHAIN_STRING_LEN - 2):
+                        or encoded_len > MAX_CHAIN_STRING_LEN - 1):
                     stats.invalid += 1
                     continue
                 if rule in known:

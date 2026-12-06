@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — unified Hashcat rule limits
+
+- Standardized ordinary `.rule` import/export across RULEOPS on the shared
+  Hashcat parser: **31 operations per complete rule** and a default maximum of
+  **255 UTF-8 bytes per source line** (excluding CR/LF).
+- Applied byte-based limits consistently to Concentrator, Rule Minimizer,
+  Rule Helper, Rule Ranker/CELF, Aether, CELF seed import and RULEST chain
+  construction. Invalid or oversized rules are rejected, never truncated.
+- Aligned 256-byte internal buffers to store 255 source bytes plus the NUL
+  terminator; fixed chain output to reject overflow instead of emitting a
+  truncated rule.
+- Count UTF-8 operand bytes as expanded Hashcat operations for `$`, `^`,
+  `i`, `o`, `v` and `A`; added regression vectors ensuring 32 byte-expanded
+  operations are rejected even when the source line is below 255 bytes.
+- Added frontend Rule Helper byte validation and updated validation, user,
+  minimizer, Aether and project README documentation.
+
 ## Unreleased
 
 _No unreleased changes._

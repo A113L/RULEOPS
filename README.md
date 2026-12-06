@@ -70,6 +70,16 @@ All server-side tools share one password-protected local web UI (live log,
 job monitor, run-storage manager, download area); each is also runnable as a
 standalone CLI.
 
+### Hashcat rule-file limits
+
+RULEOPS uses one shared contract for ordinary Hashcat `-r` rule files: **no
+more than 31 expanded operations per complete rule** and **255 UTF-8 bytes per
+source line by default** (excluding CR/LF). The byte limit includes whitespace
+and is enforced without truncation. Hashcat counts byte-emitting operands
+(`$`, `^`, `i`, `o`, `v`, and A-string payload bytes) by bytes, not Unicode
+characters. Concentrator can apply a lower line-length cap. See
+[Hashcat validation and CI](docs/engineering/HASHCAT_VALIDATION_AND_CI.md).
+
 
 Hashcat 8.0 byte-oriented rule operators (`h`, `H`, `S`, `vNX`, `BNX`),
 Hashcat 8.1 `NnXY`, and `AN<delimiter>STR<delimiter>` are supported by the

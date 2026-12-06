@@ -13,6 +13,25 @@ from dataclasses import dataclass
 from typing import FrozenSet
 
 HASHCAT_MAX_RULE_OPERATIONS = 31
+RULEOPS_MAX_RULE_LINE_BYTES = 255
+# Backwards-compatible alias. The 255-byte source-line default is a RULEOPS
+# safety contract, not a byte-length limit specified by Hashcat itself.
+HASHCAT_MAX_RULE_LINE_BYTES = RULEOPS_MAX_RULE_LINE_BYTES
+
+
+def hashcat_rule_line_length_bytes(rule: str) -> int | None:
+    """Return the UTF-8 byte length of one source line (without CR/LF).
+
+    ``surrogateescape`` preserves undecodable bytes when a file was opened with
+    the matching error handler. ``None`` means the value cannot be encoded as
+    a faithful UTF-8/surrogate-escaped source line.
+    """
+    if not isinstance(rule, str):
+        return None
+    try:
+        return len(rule.encode("utf-8", errors="surrogateescape"))
+    except UnicodeEncodeError:
+        return None
 BASE36 = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 CLASS_CODES = frozenset("ludshHab")
 
@@ -99,7 +118,12 @@ def _consume_operand(text: str, pos: int) -> tuple[str, int, int, bool] | None:
     return char, pos + 1, byte_count, False
 
 
-def parse_hashcat_rule(rule: str, *, max_operations: int = HASHCAT_MAX_RULE_OPERATIONS) -> RuleParse:
+def parse_hashcat_rule(
+    rule: str,
+    *,
+    max_operations: int = HASHCAT_MAX_RULE_OPERATIONS,
+    max_line_bytes: int | None = HASHCAT_MAX_RULE_LINE_BYTES,
+) -> RuleParse:
     """Parse Hashcat rule syntax without assuming a particular backend.
 
     ``valid`` includes syntactically valid -j/-k-only commands; callers that
@@ -112,6 +136,14 @@ def parse_hashcat_rule(rule: str, *, max_operations: int = HASHCAT_MAX_RULE_OPER
         return RuleParse(False, "Rule must be a string.")
     if "\n" in rule or "\r" in rule:
         return RuleParse(False, "A rule must contain exactly one line.")
+    line_bytes = hashcat_rule_line_length_bytes(rule)
+    if line_bytes is None:
+        return RuleParse(False, "Rule contains characters that cannot be encoded as UTF-8.")
+    if max_line_bytes is not None and line_bytes > int(max_line_bytes):
+        return RuleParse(
+            False,
+            f"Rule source line is {line_bytes} UTF-8 bytes; maximum is {int(max_line_bytes)} bytes.",
+        )
 
     pos = 0
     op_count = 0
@@ -452,6 +484,7 @@ def hashcat_rule_operation_count(rule: str) -> int | None:
     parsed = parse_hashcat_rule(
         rule,
         max_operations=max(HASHCAT_MAX_RULE_OPERATIONS, encoded_length),
+        max_line_bytes=None,
     )
     if not parsed.valid or parsed.cli_only:
         return None

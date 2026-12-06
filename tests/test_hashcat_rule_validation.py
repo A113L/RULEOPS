@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from utilities.hashcat_rule_validation import (
     HASHCAT_MAX_RULE_OPERATIONS,
+    HASHCAT_MAX_RULE_LINE_BYTES,
     RULEST_GPU_OPERATORS,
+    hashcat_rule_line_length_bytes,
     is_valid_hashcat_rule_syntax,
     parse_hashcat_rule,
     validate_rule_for_gpu,
@@ -126,6 +128,32 @@ def test_hashcat_expanded_operation_limit_is_31() -> None:
     assert not parse_hashcat_rule("A0/" + "x" * 32 + "/").valid
 
 
+
+def test_shared_parser_enforces_255_utf8_source_bytes_by_default() -> None:
+    assert HASHCAT_MAX_RULE_LINE_BYTES == 255
+
+    exactly_255_bytes = "l" + (" " * 254)
+    assert hashcat_rule_line_length_bytes(exactly_255_bytes) == 255
+    assert parse_hashcat_rule(exactly_255_bytes).valid
+
+    over_255_bytes = "l" + (" " * 255)
+    assert hashcat_rule_line_length_bytes(over_255_bytes) == 256
+    parsed = parse_hashcat_rule(over_255_bytes)
+    assert not parsed.valid
+    assert "256 UTF-8 bytes" in parsed.reason
+
+    # The byte cap is not a Python-character cap: a two-byte operand plus
+    # separators is measured using its UTF-8 representation.
+    unicode_exact = "$é" + (" " * 252)
+    assert len(unicode_exact) == 254
+    assert hashcat_rule_line_length_bytes(unicode_exact) == 255
+    assert parse_hashcat_rule(unicode_exact).valid
+
+    # Internal analysis may explicitly bypass only the source-line cap; the
+    # standard 31-operation limit remains independent and active.
+    assert parse_hashcat_rule(over_255_bytes, max_line_bytes=None).valid
+    assert not parse_hashcat_rule(":" * 32, max_line_bytes=None).valid
+
 def test_insert_string_rejects_positions_beyond_z_but_z_append_is_valid() -> None:
     assert parse_hashcat_rule("AZ/x/").valid
     # Z is position 35 and only a one-byte payload can fit there; lowercase z means append.
@@ -152,6 +180,23 @@ def test_utf8_and_escaped_operands_are_parsed_and_byte_counted() -> None:
     assert escaped_rule.operation_count == 1
     assert escaped_rule.has_non_ascii_or_escape
 
+
+
+def test_hashcat_utf8_operands_expand_byte_emitting_operations() -> None:
+    # Hashcat counts emitted bytes as separate functions for these commands.
+    for rule in ("$é", "^é", "i0é", "o0é", "v0é"):
+        parsed = parse_hashcat_rule(rule)
+        assert parsed.valid, (rule, parsed.reason)
+        assert parsed.operation_count == 2, rule
+
+    # Sixteen two-byte operands fit well below the 255-byte source cap but
+    # expand to 32 functions and must be rejected by the 31-operation limit.
+    for atom in ("$é", "^é", "i0é", "o0é", "v0é"):
+        over_budget = atom * 16
+        assert hashcat_rule_line_length_bytes(over_budget) < 255
+        parsed = parse_hashcat_rule(over_budget)
+        assert not parsed.valid, (atom, parsed.operation_count)
+        assert parsed.operation_count == 32
 
 def test_rule_parsers_reject_unknown_and_incomplete_commands() -> None:
     for rule in ("?", "a", "T", "x1", "sA", "$", "~", "A0", "N0a", "v-!"):

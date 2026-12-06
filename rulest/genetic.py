@@ -393,7 +393,7 @@ class GeneticRuleEvolver:
         return self._random_chain(self._random_depth_biased())
 
     def _clamp(self, tokens):
-        """Clamp depth and Hashcat's aggregate 31-byte operation budget."""
+        """Clamp depth and Hashcat's aggregate 31-operation budget."""
         tokens = list(tokens[:self.max_depth])
         while tokens and not HashcatRuleValidator.validate_rule_for_gpu(' '.join(tokens)):
             tokens.pop()

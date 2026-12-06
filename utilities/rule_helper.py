@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from utilities.hashcat_rule_validation import (
     HASHCAT_MAX_RULE_OPERATIONS,
+    HASHCAT_MAX_RULE_LINE_BYTES,
     NTH_REPLACE_OPS,
     RULEST_GPU_OPERATORS,
     parse_hashcat_rule,
@@ -76,8 +77,12 @@ def apply_hashcat_rule(word: str, rule: str) -> dict:
         ) from exc
     if len(encoded_word) > MAX_INPUT_BYTES:
         raise ValueError(f"Word Input is limited to {MAX_INPUT_BYTES} bytes.")
-    if len(rule) > 1024:
-        raise ValueError("Rule Input is too long (maximum 1024 characters).")
+    rule_bytes = len(rule.encode("utf-8", errors="surrogateescape"))
+    if rule_bytes > HASHCAT_MAX_RULE_LINE_BYTES:
+        raise ValueError(
+            f"Rule Input is limited to {HASHCAT_MAX_RULE_LINE_BYTES} UTF-8 bytes "
+            "per line (Hashcat allows at most 31 operations)."
+        )
 
     parsed = parse_hashcat_rule(rule, max_operations=HASHCAT_MAX_RULE_OPERATIONS)
     if not parsed.valid:

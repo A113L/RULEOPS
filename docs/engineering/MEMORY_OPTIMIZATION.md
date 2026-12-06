@@ -102,7 +102,7 @@ separate from the GA budget and has its own progress bar. It uses count-only
 aggregation: no per-candidate full-word bitmap or Python hit set is allocated.
 
 
-## Observed reservations from the 2026-12-02 RULEST run
+## Historical reservations from the pre-acceleration 2026-12-02 RULEST run
 
 The supplied `engine.log` records the loader's shared-memory reservations for
 one 79,866-word BASE and one 14,344,155-word TARGET:

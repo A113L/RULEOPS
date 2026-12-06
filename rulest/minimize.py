@@ -46,6 +46,8 @@ _PRIORITY_PROBES = (
 
 MINIMIZE_PROBE_BATCH_SIZE = 8
 MINIMIZE_BATCH_SIZE = 25_000
+# Rules per worker task. Tasks are integer slot ranges, never rule strings.
+MINIMIZE_TASK_SIZE = 256
 MINIMIZE_MAX_WORKERS = 12
 _MINIMIZE_UNSUPPORTED_PREFIX = "__UNSUPPORTED__::"
 _UNSUPPORTED_KIND = 1
@@ -64,11 +66,40 @@ def _record_dtype(rule_count):
 
 
 _minimize_worker_probe_words = []
+# Rule text lives in ONE contiguous bytearray plus a uint64 offset table.  Workers
+# inherit it through fork (copy-on-write) and decode a rule only when processing
+# it.  Unlike a list of str objects, a bytearray has no per-rule refcounts, so
+# reading it never dirties pages and never duplicates the rule corpus per worker.
+_minimize_rule_blob = bytearray()
+_minimize_rule_offsets = np.zeros(1, dtype=np.uint64)
 
 
-def _minimize_worker_init(probe_words):
-    global _minimize_worker_probe_words
+def _build_rule_blob(rules):
+    """Pack rules into (blob, offsets) with offsets[i]:offsets[i+1] == rule i."""
+    blob = bytearray()
+    offsets = np.empty(len(rules) + 1, dtype=np.uint64)
+    offsets[0] = 0
+    position = 0
+    for index, rule in enumerate(rules):
+        encoded = rule.encode("utf-8", errors="surrogatepass")
+        blob += encoded
+        position += len(encoded)
+        offsets[index + 1] = position
+    return blob, offsets
+
+
+def _rule_at(index):
+    lo = int(_minimize_rule_offsets[index])
+    hi = int(_minimize_rule_offsets[index + 1])
+    return _minimize_rule_blob[lo:hi].decode("utf-8", errors="surrogatepass")
+
+
+def _minimize_worker_init(probe_words, rule_blob=None, rule_offsets=None):
+    global _minimize_worker_probe_words, _minimize_rule_blob, _minimize_rule_offsets
     _minimize_worker_probe_words = probe_words
+    if rule_blob is not None:
+        _minimize_rule_blob = rule_blob
+        _minimize_rule_offsets = rule_offsets
     _kb.start(terminal=False, quiet=True)
     atexit.register(_kb.stop)
 
@@ -177,26 +208,57 @@ def _chunk_ranges(n_probes):
 
 
 def _minimize_worker_initial(task):
-    index, rule, start, stop = task
+    """Batch task (lo, hi, start, stop): rules lo..hi-1 by offset, first pass.
+
+    Returns (lo, sigs, kinds, depths) as packed bytes, or (lo, None, None, None)
+    when the user interrupted.  No rule strings cross the process boundary.
+    """
+    lo, hi, start, stop = task
     if _kb.poll():
-        return index, b"\x00" * 16, _UNSUPPORTED_KIND + 1, 0
-    signature, kind, depth = _probe_chunk_signature_raw(
-        rule, _minimize_worker_probe_words, start, stop, include_depth=True
-    )
-    return index, signature, kind, depth
+        return lo, None, None, None
+    n = hi - lo
+    sigs = bytearray(16 * n)
+    kinds = bytearray(n)
+    depths = np.empty(n, dtype="<u2")
+    for k in range(n):
+        signature, kind, depth = _probe_chunk_signature_raw(
+            _rule_at(lo + k), _minimize_worker_probe_words, start, stop,
+            include_depth=True,
+        )
+        sigs[16 * k:16 * k + 16] = signature
+        kinds[k] = kind
+        depths[k] = depth
+    return lo, bytes(sigs), bytes(kinds), depths.tobytes()
 
 
 def _minimize_worker_refine(task):
-    slot, rule, previous, previous_kind, start, stop = task
+    """Batch task (lo, hi, start, stop, (idx_u8, prev_sigs, prev_kinds)).
+
+    The payload holds only fixed-width integers/digests for the slot range.
+    """
+    lo, hi, start, stop, (idx_bytes, prev_sigs, prev_kinds) = task
     if _kb.poll():
-        return slot, b"\x00" * 16, _UNSUPPORTED_KIND + 1
-    chunk_signature, chunk_kind = _probe_chunk_signature_raw(
-        rule, _minimize_worker_probe_words, start, stop
-    )
-    signature, kind = _extend_signature_raw(
-        previous, previous_kind, chunk_signature, chunk_kind
-    )
-    return slot, signature, kind
+        return lo, None, None
+    n = hi - lo
+    indices = np.frombuffer(idx_bytes, dtype="<u8")
+    sigs = bytearray(16 * n)
+    kinds = bytearray(n)
+    for k in range(n):
+        previous = prev_sigs[16 * k:16 * k + 16]
+        previous_kind = prev_kinds[k]
+        if previous_kind == _UNSUPPORTED_KIND:
+            # An unsupported record stays unsupported with the same digest.
+            signature, kind = previous, previous_kind
+        else:
+            chunk_signature, chunk_kind = _probe_chunk_signature_raw(
+                _rule_at(int(indices[k])), _minimize_worker_probe_words, start, stop
+            )
+            signature, kind = _extend_signature_raw(
+                previous, previous_kind, chunk_signature, chunk_kind
+            )
+        sigs[16 * k:16 * k + 16] = signature
+        kinds[k] = kind
+    return lo, bytes(sigs), bytes(kinds)
 
 
 def _worker_configuration(n_total):
@@ -204,20 +266,31 @@ def _worker_configuration(n_total):
     return n_workers, n_total >= 500 and n_workers > 1
 
 
-def _make_pool(n_workers, use_mp, probe_words):
-    global _minimize_worker_probe_words
+def _release_rule_blob():
+    global _minimize_rule_blob, _minimize_rule_offsets
+    _minimize_rule_blob = bytearray()
+    _minimize_rule_offsets = np.zeros(1, dtype=np.uint64)
+
+
+def _make_pool(n_workers, use_mp, probe_words, rule_blob=None, rule_offsets=None):
+    global _minimize_worker_probe_words, _minimize_rule_blob, _minimize_rule_offsets
     _minimize_worker_probe_words = probe_words
+    if rule_blob is not None:
+        # Set in the parent too: serves the in-process path and, under fork,
+        # is what the children inherit (initargs are not pickled under fork).
+        _minimize_rule_blob = rule_blob
+        _minimize_rule_offsets = rule_offsets
     if not use_mp:
         return None
     ctx = mp.get_context("fork" if hasattr(os, "fork") else "spawn")
     return ctx.Pool(
         processes=n_workers,
         initializer=_minimize_worker_init,
-        initargs=(probe_words,),
+        initargs=(probe_words, rule_blob, rule_offsets),
     )
 
 
-def _imap(pool, function, tasks, chunksize=128):
+def _imap(pool, function, tasks, chunksize=1):
     if pool is None:
         return map(function, tasks)
     return pool.imap_unordered(function, tasks, chunksize=chunksize)
@@ -362,25 +435,46 @@ def _resolve_final_collisions(records, active_count, rules, rule_counter, keep_m
     if _kb.poll():
         return False
 
-    # The input collection is a Counter: every exact rule string is unique.
-    # Build a compact lexical rank once, then let NumPy apply the complete
-    # deterministic tie-break without a Python loop over hundreds of thousands
-    # of signature groups.
-    lexical_order = sorted(
-        range(size), key=lambda position: rules[int(indices[position])]
-    )
-    lexical_rank = np.empty(size, dtype=np.int32)
-    lexical_rank[np.asarray(lexical_order, dtype=np.intp)] = np.arange(size, dtype=np.int32)
-
+    # Winner per signature group: highest hit count, then shallowest chain, then
+    # lexically smallest rule text.  Rule strings are unique (Counter keys), so
+    # the text is only needed to break exact (count, depth) ties.  Rank on the
+    # two integer keys with NumPy and consult Python strings for tied groups
+    # only, instead of sorting every unresolved rule by its text.
     supported_groups = group_ids[supported_slots]
-    priority_order = np.lexsort((lexical_rank, depths, -counts, supported_groups))
-    sorted_groups = supported_groups[priority_order]
-    winners_mask = np.empty(size, dtype=np.bool_)
-    winners_mask[0] = True
+    order = np.lexsort((depths, -counts, supported_groups))
+    sorted_groups = supported_groups[order]
+    sorted_counts = counts[order]
+    sorted_depths = depths[order]
+    first = np.empty(size, dtype=np.bool_)
+    first[0] = True
     if size > 1:
-        winners_mask[1:] = sorted_groups[1:] != sorted_groups[:-1]
-    winner_slots = supported_slots[priority_order[winners_mask]]
-    keep_mask[active["idx"][winner_slots]] = True
+        first[1:] = sorted_groups[1:] != sorted_groups[:-1]
+    first_position = np.maximum.accumulate(np.where(first, np.arange(size), 0))
+    tied = (sorted_counts == sorted_counts[first_position]) & (
+        sorted_depths == sorted_depths[first_position]
+    )
+    tied_positions = np.flatnonzero(tied)
+    tied_groups = sorted_groups[tied_positions]
+    run_start = np.empty(tied_positions.size, dtype=np.bool_)
+    run_start[0] = True
+    if tied_positions.size > 1:
+        run_start[1:] = tied_groups[1:] != tied_groups[:-1]
+    run_starts = np.flatnonzero(run_start)
+    run_ends = np.append(run_starts[1:], tied_positions.size)
+
+    singles = run_starts[(run_ends - run_starts) == 1]
+    if singles.size:
+        slots = supported_slots[order[tied_positions[singles]]]
+        keep_mask[active["idx"][slots]] = True
+    for run in np.flatnonzero((run_ends - run_starts) > 1):
+        if _kb.poll():
+            return False
+        members = tied_positions[run_starts[run]:run_ends[run]]
+        slots = supported_slots[order[members]]
+        source_indices = active["idx"][slots]
+        winner = min(range(len(source_indices)),
+                     key=lambda k: rules[int(source_indices[k])])
+        keep_mask[source_indices[winner]] = True
     return not _kb.poll()
 
 
@@ -431,6 +525,7 @@ def _minimize_offsets(rule_counter, probe_words, chunks=None):
             (int(rule_counter[rule]) for rule in rules), dtype=np.uint64, count=n_total
         )
         keep_mask = np.zeros(n_total, dtype=np.bool_)
+        rule_blob, rule_offsets = _build_rule_blob(rules)
         activity.set_desc(f"[MINIMIZE] Candidate index ready | rules={n_total:,}", force=True)
     phase_times["setup"] = time.perf_counter() - setup_started
     if _kb.poll():
@@ -441,7 +536,7 @@ def _minimize_offsets(rule_counter, probe_words, chunks=None):
         f"[MINIMIZE] Starting {n_workers if use_mp else 1} signature worker(s)",
         interval=1.0, line_mode=line_mode,
     ):
-        pool = _make_pool(n_workers, use_mp, probe_words)
+        pool = _make_pool(n_workers, use_mp, probe_words, rule_blob, rule_offsets)
     phase_times["pool_startup"] = time.perf_counter() - pool_started
     batch_size = max(1, int(MINIMIZE_BATCH_SIZE))
     early_exit = False
@@ -457,21 +552,22 @@ def _minimize_offsets(rule_counter, probe_words, chunks=None):
             for offset in range(0, n_total, batch_size):
                 stop_at = min(n_total, offset + batch_size)
                 tasks = (
-                    (index, rules[index], start, stop)
-                    for index in range(offset, stop_at)
+                    (lo, min(stop_at, lo + MINIMIZE_TASK_SIZE), start, stop)
+                    for lo in range(offset, stop_at, MINIMIZE_TASK_SIZE)
                 )
-                for index, signature, kind, depth in _imap(pool, _minimize_worker_initial, tasks):
-                    if _kb.poll() or kind > _UNSUPPORTED_KIND:
+                for lo, sigs, kinds, depths in _imap(pool, _minimize_worker_initial, tasks):
+                    if sigs is None or _kb.poll():
                         early_exit = True
                         log_warn("[MIN] Early exit — returning the original rule set without partial deduplication")
                         break
-                    records["sig"][index] = signature
-                    records["kind"][index] = kind
-                    records["depth"][index] = depth
-                    hit_count = int(records["hits"][index])
-                    hits_total += hit_count
-                    done += 1
-                    pending_ui += 1
+                    n = len(kinds)
+                    hi = lo + n
+                    records["sig"][lo:hi] = np.frombuffer(sigs, dtype="V16")
+                    records["kind"][lo:hi] = np.frombuffer(kinds, dtype=np.uint8)
+                    records["depth"][lo:hi] = np.frombuffer(depths, dtype="<u2")
+                    hits_total += int(records["hits"][lo:hi].sum(dtype=np.uint64))
+                    done += n
+                    pending_ui += n
                     pending_ui = _progress_tick(
                         pbar, pending_ui, done, started, hits_total, force=False
                     )
@@ -517,29 +613,30 @@ def _minimize_offsets(rule_counter, probe_words, chunks=None):
                     stop_at = min(active_count, offset + batch_size)
 
                     def refine_tasks():
-                        for slot in range(offset, stop_at):
-                            index = int(records["idx"][slot])
+                        for lo in range(offset, stop_at, MINIMIZE_TASK_SIZE):
+                            hi = min(stop_at, lo + MINIMIZE_TASK_SIZE)
                             yield (
-                                slot,
-                                rules[index],
-                                bytes(records["sig"][slot]),
-                                int(records["kind"][slot]),
-                                start,
-                                stop,
+                                lo, hi, start, stop,
+                                (
+                                    records["idx"][lo:hi].astype("<u8").tobytes(),
+                                    records["sig"][lo:hi].tobytes(),
+                                    records["kind"][lo:hi].tobytes(),
+                                ),
                             )
 
-                    for slot, signature, kind in _imap(
-                            pool, _minimize_worker_refine, refine_tasks(), chunksize=256):
-                        if _kb.poll() or kind > _UNSUPPORTED_KIND:
+                    for lo, sigs, kinds in _imap(
+                            pool, _minimize_worker_refine, refine_tasks()):
+                        if sigs is None or _kb.poll():
                             early_exit = True
                             log_warn("[MIN] Early exit — returning the original rule set without partial deduplication")
                             break
-                        records["sig"][slot] = signature
-                        records["kind"][slot] = kind
-                        index = int(records["idx"][slot])
-                        hits_total += int(rule_counter[rules[index]])
-                        done += 1
-                        pending_ui += 1
+                        n = len(kinds)
+                        hi = lo + n
+                        records["sig"][lo:hi] = np.frombuffer(sigs, dtype="V16")
+                        records["kind"][lo:hi] = np.frombuffer(kinds, dtype=np.uint8)
+                        hits_total += int(records["hits"][lo:hi].sum(dtype=np.uint64))
+                        done += n
+                        pending_ui += n
                         pending_ui = _progress_tick(
                             pbar, pending_ui, done, pass_started, hits_total, force=False
                         )
@@ -607,6 +704,7 @@ def _minimize_offsets(rule_counter, probe_words, chunks=None):
         ):
             _pool_finish(pool, early_exit)
         phase_times["pool_cleanup"] = time.perf_counter() - cleanup_started
+        _release_rule_blob()
         total_elapsed = time.perf_counter() - total_started
         log_info(
             "[MINIMIZE] Phase timings: "

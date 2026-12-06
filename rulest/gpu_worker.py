@@ -18,6 +18,7 @@ from collections import Counter
 import numpy as np
 import pyopencl as cl
 
+from . import state
 from .common import log_warn, _BLOOM_ALREADY_ON_GPU, _kb
 from .gpu_engine import GPUEngine
 from .a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES
@@ -42,6 +43,10 @@ def _gpu_worker_entry(device_spec, params, cmd_q, res_q, hb_q):
     apart from 'driver wedged'."""
     eng = None
     stop_evt = None
+    # multiprocessing uses ``spawn`` here. The worker has a fresh state.py
+    # module instance, so explicitly restore the parent's runtime flags before
+    # constructing the engine or generating any seed/chain candidates.
+    state.apply_worker_params(params)
     _kb.start(terminal=False, quiet=True)
     try:
         os.environ['PYOPENCL_COMPILER_OUTPUT'] = '0'
@@ -74,6 +79,7 @@ def _gpu_worker_entry(device_spec, params, cmd_q, res_q, hb_q):
                 break
             if method == '__set_params__':
                 eng.params = args[0]
+                state.apply_worker_params(args[0])
                 try: res_q.put((call_id, 'ok', None))
                 except Exception: pass
                 continue

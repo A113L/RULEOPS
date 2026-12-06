@@ -9,7 +9,7 @@ import time
 import sys
 from collections import Counter, defaultdict
 
-from . import worker_state
+from . import worker_state, state
 from .common import (
     log_info, log_warn, log_error, log_debug, log_section,
     bold, green, cyan, yellow, _kb, HashcatRuleValidator,
@@ -86,12 +86,15 @@ class GPUExtractor:
         self.params = calculate_dynamic_parameters(base_count, target_count, None, target_hours,
                                                    bloom_mb_override=bloom_mb, bloom_no_shard=bloom_no_shard)
         self.params['MAX_CHAIN_DEPTH'] = self.user_max_depth
-        # Carried in `params` (not just `state.RNG_SEED`) because params is
-        # exactly what crosses the process boundary into each multi-GPU
-        # worker (see gpu_worker._gpu_worker_entry) — state.py is a fresh,
-        # un-seeded module import in a spawned child, so that alone wouldn't
-        # reach the workers.
+        # Runtime settings used by validators must cross the process boundary:
+        # state.py is imported afresh in each spawned multi-GPU worker, so
+        # relying only on the parent module globals silently disables filters
+        # such as --exclude-aggressive-truncation inside those workers.
         self.params['RNG_SEED'] = rng_seed
+        self.params['ALLOW_REJECT_RULES'] = bool(state.ALLOW_REJECT_RULES)
+        self.params['EXCLUDE_AGGRESSIVE_TRUNCATION'] = bool(
+            state.EXCLUDE_AGGRESSIVE_TRUNCATION
+        )
         self.rules_gen = GPUCompatibleRulesGenerator()
         self.gpu_engine = None
         self.validator = HashcatRuleValidator()

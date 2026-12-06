@@ -168,3 +168,23 @@ def test_gpu_worker_entry_releases_engine_references_on_shutdown(monkeypatch):
 
     assert events == ["release"]
     assert result_queue.items[0] == ("__init__", "ok", "test-gpu")
+
+
+def test_extractor_carries_runtime_validator_flags_to_spawn_workers(monkeypatch):
+    from rulest import state
+    from rulest import extractor as extractor_module
+
+    monkeypatch.setattr(
+        extractor_module,
+        "calculate_dynamic_parameters",
+        lambda *_args, **_kwargs: {},
+    )
+    monkeypatch.setattr(state, "ALLOW_REJECT_RULES", True)
+    monkeypatch.setattr(state, "EXCLUDE_AGGRESSIVE_TRUNCATION", True)
+
+    extractor = extractor_module.GPUExtractor(
+        base_count=1, target_count=1, max_depth=2
+    )
+
+    assert extractor.params["ALLOW_REJECT_RULES"] is True
+    assert extractor.params["EXCLUDE_AGGRESSIVE_TRUNCATION"] is True

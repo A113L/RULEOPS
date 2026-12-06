@@ -202,7 +202,7 @@ def main():
 
     state.RNG_SEED = args.seed
     state.ALLOW_REJECT_RULES = args.allow_reject_rules
-    state.EXCLUDE_AGGRESSIVE_TRUNCATION = args.exclude_aggressive_truncation
+    state.set_exclude_aggressive_truncation(args.exclude_aggressive_truncation)
     state.VERBOSE = args.debug
     # Single switch for every profiling signal in the pipeline: the always-cheap
     # per-stage wall-clock table (STAGE 0-3, bloom build, minimize, selection) and

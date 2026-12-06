@@ -71,6 +71,44 @@ class TestValidateRuleForGpu:
         # the validator accepts it (it's a functional no-op, not malformed).
         assert HashcatRuleValidator.validate_rule_for_gpu('') is True
 
+    @pytest.mark.parametrize("rule", [
+        "x01", "O12", "'0", "l x01", "uO12", "'0 x01",
+    ])
+    def test_aggressive_truncation_filter_excludes_entire_chains(self, rule, monkeypatch):
+        monkeypatch.setattr(state, "EXCLUDE_AGGRESSIVE_TRUNCATION", False)
+        monkeypatch.setenv("RULEST_EXCLUDE_AGGRESSIVE_TRUNCATION", "0")
+        state.set_exclude_aggressive_truncation(True)
+        try:
+            assert HashcatRuleValidator.validate_rule_for_gpu(rule) is False
+        finally:
+            state.set_exclude_aggressive_truncation(False)
+
+    @pytest.mark.parametrize("rule", ["[", "]", "l [", "] u"])
+    def test_aggressive_truncation_filter_keeps_single_step_shifts(self, rule, monkeypatch):
+        monkeypatch.setattr(state, "EXCLUDE_AGGRESSIVE_TRUNCATION", False)
+        state.set_exclude_aggressive_truncation(True)
+        try:
+            assert HashcatRuleValidator.validate_rule_for_gpu(rule) is True
+        finally:
+            state.set_exclude_aggressive_truncation(False)
+
+    def test_spawn_worker_runtime_params_restore_aggressive_filter(self, monkeypatch):
+        monkeypatch.setattr(state, "EXCLUDE_AGGRESSIVE_TRUNCATION", False)
+        monkeypatch.setattr(state, "ALLOW_REJECT_RULES", False)
+        monkeypatch.setenv("RULEST_EXCLUDE_AGGRESSIVE_TRUNCATION", "0")
+
+        # GPU workers use multiprocessing ``spawn`` and import fresh module
+        # globals. Their startup/update parameter snapshots must restore the
+        # filter before generate_informed_chains() validates candidate atoms.
+        state.apply_worker_params({
+            "ALLOW_REJECT_RULES": True,
+            "EXCLUDE_AGGRESSIVE_TRUNCATION": True,
+        })
+        assert state.ALLOW_REJECT_RULES is True
+        assert state.EXCLUDE_AGGRESSIVE_TRUNCATION is True
+        assert HashcatRuleValidator.validate_rule_for_gpu("x01") is False
+        assert HashcatRuleValidator.validate_rule_for_gpu("[") is True
+
     def test_allow_reject_rules_flag_disables_exclusion(self):
         # 'Q' is normally excluded by should_exclude_rule.
         assert HashcatRuleValidator.validate_rule_for_gpu('Q') is False

@@ -76,6 +76,8 @@ Usage
     --optimize            Enable chain optimization pass
 """
 
+from __future__ import annotations
+
 import os
 import sys
 import argparse

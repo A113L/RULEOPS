@@ -3,7 +3,7 @@
 > [← Documentation index](../README.md)
 
 
-**Scope:** Rule Ranker → Optimize ruleset. This page documents the optional performance instrumentation; it does not change CELF scoring or selection semantics. It is separate from the RULEST pipeline profiler enabled by `run_rulest.py --profile` and described in [Performance diagnostics](PERFORMANCE_DIAGNOSTICS.md).
+**Scope:** Rule Ranker → Optimize ruleset. This page documents the optional performance instrumentation; it does not change CELF scoring or selection semantics.
 
 When enabled, RULEOPS starts that Ranker job with `RANKER_GREEDY_PROFILE=1`. The CELF
 scorer then emits its detailed stage breakdown and creates its OpenCL command queue with

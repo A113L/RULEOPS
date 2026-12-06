@@ -428,7 +428,7 @@
                 <label class="field"><span>Rule batch size</span><input id="opt_rule_batch_size" type="number" min="1" value="1024"></label>
                 <label class="field"><span>Words per GPU batch</span><input id="opt_words_batch_size" type="number" min="1" value="150000"></label>
                 <label class="field"><span>Maximum word length</span><input id="opt_max_word_len" type="number" min="1" value="32"></label>
-                <label class="field"><span>Maximum rule length (UTF-8 bytes)</span><input id="opt_max_rule_len" type="number" min="1" max="255" value="255"><small>Default 255 bytes per source line; Hashcat separately limits complete rules to 31 operations.</small></label>
+                <label class="field"><span>Maximum rule length</span><input id="opt_max_rule_len" type="number" min="1" value="255"></label>
                 <label class="field"><span>Maximum output length</span><input id="opt_max_output_len" type="number" min="1" value="512"><small>Must be ≥ max word length unless auto-sized.</small></label>
                 <label class="field"><span>Cost alpha</span><input id="opt_cost_alpha" type="number" min="0" step="0.1" value="0"><small>0 = pure marginal coverage.</small></label>
                 <label class="field"><span>OpenCL device ID</span><input id="opt_device" type="number" min="0" placeholder="Auto"></label>
@@ -622,7 +622,7 @@
             <section class="panel">
               <div class="panel-heading"><div class="utility-heading-copy"><div class="utility-heading-title"><span class="section-index">02</span><h2>Extraction settings</h2></div><p>Configure chain depth, stem requirements and worker ranges.</p></div></div>
               <div class="form-grid three-col">
-                <label class="field"><span>Maximum chain depth</span><input id="rulestripper-max-depth" type="number" min="0" max="31" value="0"><small>0 = max atom depth (31); complete rules still obey 31 operations and 255 UTF-8 bytes.</small></label>
+                <label class="field"><span>Maximum chain depth</span><input id="rulestripper-max-depth" type="number" min="0" max="31" value="0"><small>0 = Hashcat maximum (31).</small></label>
                 <label class="field"><span>Minimum stem length</span><input id="rulestripper-min-stem" type="number" min="1" max="256" value="4"></label>
                 <label class="field"><span>Leet ambiguity</span><input id="rulestripper-leet-amb" type="number" min="0" max="12" value="3"></label>
                 <label class="field"><span>Worker processes</span><input id="rulestripper-workers" type="number" min="0" max="256" value="0"><small>0 = CPU count; Windows uses spawn.</small></label>
@@ -1046,11 +1046,11 @@
                 <div class="usecase-head"><span class="usecase-icon" aria-hidden="true">N</span><div><b>Rule Helper</b><small>Preview RULEOPS-supported Hashcat rule chains</small></div></div>
                 <div class="rule-helper-fields">
                   <label class="rule-helper-field" for="rule-helper-word"><span>Word Input</span><input id="rule-helper-word" type="text" maxlength="256" value="password" autocomplete="off" spellcheck="false"></label>
-                  <label class="rule-helper-field" for="rule-helper-rule"><span>Rule Input</span><input id="rule-helper-rule" type="text" maxlength="255" value="c $1" autocomplete="off" spellcheck="false"><small>Maximum 255 UTF-8 bytes per line and 31 expanded Hashcat operations.</small></label>
+                  <label class="rule-helper-field" for="rule-helper-rule"><span>Rule Input</span><input id="rule-helper-rule" type="text" maxlength="1024" value="c $1" autocomplete="off" spellcheck="false"></label>
                   <div class="rule-helper-field rule-helper-result-field"><span>Result</span><output id="rule-helper-result" class="rule-helper-result" aria-live="polite">Password1</output></div>
                 </div>
                 <div class="rule-helper-actions"><span id="rule-helper-status" role="status" aria-live="polite">Ready · edit either input to preview</span><button id="rule-helper-apply" class="about-tool-link rule-helper-button" type="button">Apply rule ↗</button></div>
-                <p class="rule-helper-note">Previews compact and whitespace-separated RULEOPS-supported Hashcat chains, including zero-based NnXY replacement and AN&lt;delimiter&gt;STR&lt;delimiter&gt; string insertion. A-string payloads preserve embedded spaces, UTF-8 and \xHH byte escapes. Rule input is limited to 255 UTF-8 bytes and 31 Hashcat operations.</p>
+                <p class="rule-helper-note">Previews compact and whitespace-separated RULEOPS-supported Hashcat chains, including zero-based NnXY replacement and AN&lt;delimiter&gt;STR&lt;delimiter&gt; string insertion. A-string payloads preserve embedded spaces, UTF-8 and \xHH byte escapes.</p>
               </article>
             </div>
           </section>

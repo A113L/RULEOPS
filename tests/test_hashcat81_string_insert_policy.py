@@ -351,7 +351,7 @@ def test_concentrator_and_control_center_share_the_255_byte_default():
     concentrator = (root / "programs" / "concentrator.py").read_text(encoding="utf-8")
     app = (root / "programs" / "app.py").read_text(encoding="utf-8")
     ui = (root / "web" / "index.html").read_text(encoding="utf-8")
-    assert "type=int, default=HASHCAT_MAX_RULE_LINE_BYTES" in concentrator
+    assert "type=int, default=255" in concentrator
     assert "'max_length': 255" in concentrator
     assert '_int_option(options, "max_length", 255, 1, 255)' in app
     assert 'id="conc_max_length" type="number" min="1" max="255" value="255"' in ui

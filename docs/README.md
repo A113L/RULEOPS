@@ -17,8 +17,6 @@ repository [README](../README.md).
 | Reduce behaviorally duplicate Hashcat rules with probe signatures | [Rule Minimizer guide](guides/MINIMIZER.md) |
 | Extract rule chains from BASE and TARGET wordlists | [Rulestripper quick decomposition](engineering/RULESTRIPPER_QUICK_DECOMPOSITION.md) |
 | Understand CELF exact scoring in Rule Ranker | [Rule Ranker CELF internals](engineering/CELF_RANKER.md) |
-| Understand Concentrator's large-ruleset signature deduplication | [Concentrator deduplication](engineering/CONCENTRATOR_DEDUPLICATION.md) |
-| Profile RULEST pipeline stages and OpenCL events | [Performance diagnostics](engineering/PERFORMANCE_DIAGNOSTICS.md) |
 | Profile Rule Ranker CELF runs | [CELF profiling](engineering/CELF_PROFILING.md) |
 | Compare published RULEOPS ruleset results with other benchmark entries | [Ruleset quality benchmark](engineering/RULESET_QUALITY_BENCHMARK.md) |
 | Understand Aether's GPU timing, throughput and optimization measurements | [Aether benchmarking methodology](engineering/AETHER_BENCHMARKING.md) |
@@ -44,12 +42,11 @@ repository [README](../README.md).
 |---|---|
 | [RULEST CELF](engineering/RULEST_CELF.md) | Exact greedy selection, stale zero-gain batching, GPU winner snapshots, compaction and experimental bitmap initialization |
 | [Rule Ranker CELF](engineering/CELF_RANKER.md) | Exact scoring, GPU deduplication, winner caching, progress/ETA metrics, profiling fields and benchmark interpretation |
-| [Concentrator deduplication](engineering/CONCENTRATOR_DEDUPLICATION.md) | Concentrator's independent large-ruleset signature map, temporary storage and activity progress reporting |
 | [CELF profiling](engineering/CELF_PROFILING.md) | Profiling toggle, first-round candidate diagnostics and interpretation of upper bounds versus exact gains |
 | [RULEST GA Verify](engineering/RULEST_GA_VERIFY.md) | GPU count-only verification, resident BASE buffers, batch sizing and fallback behavior |
-| [Memory optimization](engineering/MEMORY_OPTIMIZATION.md) | Shared wordlists, Stage 0 membership, GPU host buffers, large-target GA behavior and measured loader reservations |
+| [Memory optimization](engineering/MEMORY_OPTIMIZATION.md) | Shared wordlists, Stage 0 membership, GPU host buffers and large-target GA behavior |
 | [PCFG-guided optimization](engineering/PCFG_GUIDED_OPTIMIZATION.md) | How aggregate corpus profiles affect Top-N seed budgets and CELF cost-aware ranking |
-| [Performance diagnostics](engineering/PERFORMANCE_DIAGNOSTICS.md) | RULEST `--profile`, OpenCL event metrics, run-log interpretation, measured stage timings and comparison caveats |
+| [Performance diagnostics](engineering/PERFORMANCE_DIAGNOSTICS.md) | Progress reporting for operations whose total work is not known in advance and safe performance comparisons |
 | [Ruleset quality benchmark](engineering/RULESET_QUALITY_BENCHMARK.md) | Published recovery and efficiency comparison by ruleset size and RULEOPS tool family |
 | [Aether benchmarking methodology](engineering/AETHER_BENCHMARKING.md) | GPU Kernel Time, End-to-End Time, throughput, statistical filtering, operator estimates and fastest-first selection |
 | [Rulestripper quick decomposition](engineering/RULESTRIPPER_QUICK_DECOMPOSITION.md) | BASE/TARGET decomposition model, extraction families, CLI options, performance design and output semantics |

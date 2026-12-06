@@ -9,7 +9,6 @@ mirrors what the kernel below is able to execute.
 import string
 
 from .common import log_info, HashcatRuleValidator, POSITION_CHARS, MAX_RULE_LEN
-from utilities.hashcat_rule_validation import HASHCAT_MAX_RULE_LINE_BYTES
 
 class GPUCompatibleRulesGenerator:
     def __init__(self): self.validator = HashcatRuleValidator()
@@ -46,7 +45,7 @@ class GPUCompatibleRulesGenerator:
         chars2 = string.ascii_letters+string.digits+'!@#$%^&*()_+-=[]{}|;:,.<>?/~'
         for n in digits:
             for sep in chars2: rules.add(f'3{n}{sep}')
-        valid = [r for r in rules if self.validator.validate_rule_for_gpu(r) and 1 <= len(r.encode("utf-8", errors="surrogateescape")) <= HASHCAT_MAX_RULE_LINE_BYTES]
+        valid = [r for r in rules if self.validator.validate_rule_for_gpu(r) and 1<=len(r)<=MAX_RULE_LEN]
         log_info(f"Generated {len(valid):,} atomic rules")
         return valid
 
@@ -554,12 +553,8 @@ __kernel void find_rule_chains_gpu(
     for (int d = 0; d < dep; d++) {{
         int ri = cseq[ci * mcd + d]; if (ri < 0) break;
         int rlen = rl[ri];
-        int separator_len = (d < dep-1) ? 1 : 0;
-        // MAX_CHAIN_STRING_LEN includes the final NUL: allow 255 source
-        // bytes, but never emit a silently truncated multi-atom chain.
-        if (rlen <= 0 || cp + rlen + separator_len > MAX_CHAIN_STRING_LEN-1) return;
-        for (int i = 0; i < rlen; i++) cb[cp++] = rs[ro[ri] + i];
-        if (separator_len) cb[cp++] = ' ';
+        for (int i = 0; i < rlen && cp < MAX_CHAIN_STRING_LEN-2; i++) cb[cp++] = rs[ro[ri] + i];
+        if (d < dep-1 && cp < MAX_CHAIN_STRING_LEN-1) cb[cp++] = ' ';
         int nl; apply(rs + ro[ri], rlen, cur, cl_, cur, &nl);
         if (nl == 0) return;
         cur[nl] = '\0'; cl_ = nl;

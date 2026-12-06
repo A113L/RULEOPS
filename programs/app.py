@@ -35,7 +35,6 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from utilities.gpu_diagnostics import collect_gpu_diagnostics
-from utilities.hashcat_rule_validation import HASHCAT_MAX_RULE_LINE_BYTES
 ROOT = _PROJECT_ROOT
 WEB = ROOT / "web"
 DATA = ROOT / "runs"
@@ -3367,12 +3366,7 @@ def build_ranker_command(mode: str, options: dict, run_dir: Path):
             raw = options.get(key)
             if raw not in (None, ""):
                 minimum = 0 if key == "budget" else 1 if key in {"rule_batch_size", "words_batch_size", "max_word_len", "max_rule_len", "max_output_len"} else 0
-                parsed_value = _int_option(options, key, 1, minimum)
-                if key == "max_rule_len" and parsed_value > HASHCAT_MAX_RULE_LINE_BYTES:
-                    raise ValueError(
-                        f"Maximum rule length is {HASHCAT_MAX_RULE_LINE_BYTES} UTF-8 bytes."
-                    )
-                cmd += [flag, str(parsed_value)]
+                cmd += [flag, str(_int_option(options, key, 1, minimum))]
         budgets = str(options.get("budgets", "") or "").strip()
         if budgets:
             parts = [part.strip() for part in budgets.split(",")]

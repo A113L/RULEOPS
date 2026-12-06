@@ -76,8 +76,6 @@ Usage
     --optimize            Enable chain optimization pass
 """
 
-from __future__ import annotations
-
 import os
 import sys
 import argparse
@@ -101,7 +99,7 @@ from utilities.hashcat_rule_ops import (
 from utilities.hashcat_rule_validation import tokenize_hashcat_rule
 
 
-def _rule_atoms(rule: str) -> list[str]:
+def _rule_atoms(rule: str) -> List[str]:
     """Split a Hashcat rule chain without splitting whitespace inside A strings."""
     atoms = tokenize_hashcat_rule(rule)
     return list(atoms) if atoms is not None else rule.split()
@@ -116,8 +114,6 @@ ENABLE_NEW_MODES = True
 ASCII_RANGE   = 3
 
 MAX_WORD_LEN       = 256
-# Conservative maximum atom depth; Hashcat's authoritative 31-operation
-# budget is separately checked on each complete serialized chain.
 MAX_HASHCAT_CHAIN  = 31
 MAX_GPU_RULES      = 31
 
@@ -1822,19 +1818,6 @@ def main() -> None:
         all_rules = sorted(set(rules) | set(toggle_seeds))
     else:
         all_rules = rules
-
-    # Final export safety net: all ordinary -r rules must satisfy the same
-    # shared 31-operation / 255-UTF-8-byte contract as every other RULEOPS tool.
-    before_export = len(all_rules)
-    # Keep the extractor's deterministic ordering (it returns sorted lists).
-    # Do not turn the export collection into a set at this final validation step.
-    all_rules = [
-        rule for rule in all_rules
-        if HashcatRuleValidator.validate_rule_for_gpu(rule)
-    ]
-    dropped_export_rules = before_export - len(all_rules)
-    if dropped_export_rules:
-        log_warn(f"Skipped {dropped_export_rules:,} rule(s) that failed the shared Hashcat -r export contract")
 
     # Stats
     print("")

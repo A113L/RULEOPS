@@ -31,7 +31,7 @@ from functools import lru_cache
 import time
 from typing import List, Dict, Tuple, Set, Optional
 from .progress import ProgressBar
-from utilities.hashcat_rule_validation import parse_hashcat_rule, tokenize_hashcat_rule
+from utilities.hashcat_rule_validation import tokenize_hashcat_rule
 
 # ====================================================================
 # --- OPTIMIZED RULE SUMMARY ANALYZER ---
@@ -151,11 +151,6 @@ def parse_ranking_file_fast(filepath: str, chunk_size: int = 10000, show_progres
                     effectiveness = int(row[2].strip())
                     uniqueness = int(row[3].strip())
                     rule = row[-1].rstrip("\r\n")
-                    parsed = parse_hashcat_rule(rule)
-                    if not parsed.valid or parsed.cli_only:
-                        if show_progress:
-                            pbar.update(1)
-                        continue
 
                     rules_data.append({
                         'rank': rank,

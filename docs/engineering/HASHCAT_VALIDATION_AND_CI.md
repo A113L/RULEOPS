@@ -14,46 +14,12 @@ its own operator profile. Concentrator's `is_valid_hashcat_rule()` is a
 rule-file syntax check, not a promise that every operator is implemented by
 its minimizer.
 
-Hashcat's rule reference defines a maximum of 31 expanded operations. For
-byte-emitting operands, `$`, `^`, `i`, `o` and `v` consume one operation per
-UTF-8 operand byte; `A` string insertion likewise consumes one operation per
-payload byte. The operation budget is therefore not a source-character count.
-Position arguments use `0`–`9` and `A`–`Z`; lower-case letters remain valid
-literal character operands. Commands such as memory and reject operations are
+Hashcat's rule reference defines a maximum of 31 expanded operations. Position
+arguments use `0`–`9` and `A`–`Z`; lower-case letters remain valid literal
+character operands. Commands such as memory and reject operations are
 `-j`/`-k`-only and are not legal in ordinary `-r` files. The parser keeps those
 categories distinct so a valid transform such as `v0a` cannot be confused with
-a reject operator based on its length. See the upstream
-[Hashcat rule reference](https://github.com/hashcat/hashcat/blob/master/docs/rules.txt)
-and [Hashcat limits](https://github.com/hashcat/hashcat/blob/master/docs/limits.txt).
-
-## Unified RULEOPS rule-file contract
-
-Every RULEOPS tool that imports, validates, transforms, ranks, minimizes, or
-exports an ordinary Hashcat `-r` rule uses the same shared parser and these
-limits:
-
-- **31 operations maximum per complete rule/chain.** Hashcat 8.1 A-string
-  payload bytes each count toward this operation budget.
-- **255 UTF-8 bytes maximum per source line by default.** Count the original
-  rule line after removing only its CR/LF terminator; do not count Unicode
-  code points and do not silently truncate. Leading/trailing spaces that are
-  part of the source line count toward this byte limit.
-- Blank lines and full-line comments are file framing, not rules. CLI-only
-  `-j`/`-k` commands are rejected by ordinary `-r` import/export paths.
-
-The 31-operation cap is Hashcat's rule-engine limit. The 255-byte source-line
-cap is RULEOPS' default input/output safety contract, not a claim that Hashcat
-documentation defines a 255-byte on-disk line limit. `--max_length` in
-Concentrator may lower the input cap (1–255 bytes); other tools use 255 bytes
-by default. A caller may use the parser's explicit `max_line_bytes=None` only
-for internal analysis of synthetic candidates, never to accept or write a
-rule file.
-
-Internal storage reserves one additional byte for a NUL terminator where the
-backend requires it (256-byte CPU/GPU stride for a 255-byte source line).
-Ranker's fixed-width GPU rows store 255 source bytes directly. All output
-writers revalidate before serialization; overlong or over-operation rules are
-rejected rather than truncated.
+a reject operator based on its length.
 
 ## CPU semantic regression coverage
 
@@ -123,4 +89,7 @@ available to later mutation/crossover. Stage 2, GA and CELF enforce the
 aggregate 31-operation limit for each complete chain. Explicit A rules remain
 supported by parser, validator, CPU and OpenCL interpreters.
 
-Concentrator exposes an optional lower `--max_length` byte cap; the hard RULEOPS default remains 255 UTF-8 bytes for every standard rule-file consumer.
+The Concentrator's maximum input-line setting is a separate UTF-8 byte-length
+bound (255 bytes by default), not Hashcat's operation limit. Keeping these
+limits separate prevents long but valid `A` rule lines from being dropped
+before syntax validation.

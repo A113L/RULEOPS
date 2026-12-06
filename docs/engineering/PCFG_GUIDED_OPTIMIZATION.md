@@ -9,11 +9,6 @@
 > (`--pcfg-profile` / `profile_informed_priors`), which supersedes that plan.
 > See `../CHANGELOG.md` for the full history, including the CELF
 > cost-profile follow-up this file now also documents.
->
-> Terminology: the PCFG profile is aggregate input metadata. It is not the
-> RULEST execution profiler enabled by `run_rulest.py --profile`; the two
-> mechanisms have different inputs and outputs. See
-> [`PERFORMANCE_DIAGNOSTICS.md`](PERFORMANCE_DIAGNOSTICS.md) for runtime timing.
 
 ## Source profile
 

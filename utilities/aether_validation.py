@@ -17,11 +17,10 @@ from pathlib import Path
 from typing import Any, Iterable
 import json
 
-from .hashcat_rule_validation import (
-    HASHCAT_MAX_RULE_LINE_BYTES, HASHCAT_MAX_RULE_OPERATIONS, parse_hashcat_rule,
-)
+from .hashcat_rule_validation import parse_hashcat_rule
 
-AETHER_MAX_RULE_BYTES = HASHCAT_MAX_RULE_LINE_BYTES
+HASHCAT_MAX_RULE_OPERATIONS = 31
+AETHER_MAX_RULE_BYTES = 255  # one byte is reserved for the packed-buffer terminator
 
 # Aether's actual OpenCL support profile.  Syntax is parsed centrally by
 # hashcat_rule_validation; these sets only describe this backend's semantics.
@@ -107,17 +106,15 @@ def validate_rule_lines(lines: Iterable[str]) -> dict[str, Any]:
             comments += 1
             continue
 
-        source_bytes = len(line.encode("utf-8", "surrogateescape"))
         candidate = line.lstrip()
-        if source_bytes > AETHER_MAX_RULE_BYTES:
-            status, reason, operations, _signatures = (
-                "unsupported",
-                f"Source line is {source_bytes} UTF-8 bytes; maximum is {AETHER_MAX_RULE_BYTES} bytes.",
-                0,
-                (),
+        status, reason, operations, _signatures = _parse_rule(candidate)
+        encoded_length = len(candidate.encode("utf-8", "surrogateescape"))
+        if status == "valid" and encoded_length > AETHER_MAX_RULE_BYTES:
+            status = "unsupported"
+            reason = (
+                f"Valid Hashcat rule, but its {encoded_length}-byte source line exceeds "
+                f"Aether's {AETHER_MAX_RULE_BYTES}-byte packed rule limit."
             )
-        else:
-            status, reason, operations, _signatures = _parse_rule(candidate)
         result = RuleLineResult(line_number, candidate, status, reason, operations)
         results.append(result)
         if status == "valid":

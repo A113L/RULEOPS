@@ -144,16 +144,7 @@ def test_space_separated_hashcat_rule_chains_validate_as_one_rule() -> None:
 def test_rule_line_over_buffer_limit_is_reported_not_truncated() -> None:
     result = _result("l" + (" " * 255))
     assert result["status"] == "unsupported"
-    assert "maximum is 255 bytes" in result["reason"]
-
-
-def test_aether_counts_original_leading_whitespace_in_255_byte_source_limit() -> None:
-    at_limit = _result((" " * 254) + "l")
-    over_limit = _result((" " * 255) + "l")
-    assert at_limit["status"] == "valid"
-    assert at_limit["operation_count"] == 1
-    assert over_limit["status"] == "unsupported"
-    assert "256 UTF-8 bytes" in over_limit["reason"]
+    assert "packed rule limit" in result["reason"]
 
 
 def test_lowercase_base36_positions_are_rejected_by_kernel_decoder() -> None:

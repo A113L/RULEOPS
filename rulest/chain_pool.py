@@ -29,24 +29,6 @@ def collect_atomic_rule_tokens(
     })
 
 
-def normalize_a_string_terminal(tokens: list) -> list:
-    """Reorder a chain so every A-string operation moves after the rest.
-
-    The relative order of the ordinary operations is preserved, and so is
-    the relative order of the A-string operations among themselves; only an
-    A-string operation's position relative to the ordinary ones changes.
-    This lets a chain that interleaves A with ordinary operations (an
-    imported seed chain, or a GA individual produced by crossover/mutation)
-    be normalized into a Hashcat-valid shape instead of being discarded or
-    truncated. Returns a new list; ``tokens`` is left untouched.
-    """
-    ordinary = [token for token in tokens if not contains_a_string_operator(token)]
-    a_strings = [token for token in tokens if contains_a_string_operator(token)]
-    if len(ordinary) == len(tokens):
-        return list(tokens)
-    return ordinary + a_strings
-
-
 def build_chain_sequence_indices(
     chains: Iterable[str],
     rule_index: Mapping[str, int],

@@ -64,26 +64,6 @@ second joined copy.
 The OpenCL word-offset ABI remains `int32`, so a single flattened word byte
 buffer is limited to less than 2 GiB, consistent with the existing GPU path.
 
-## Rule minimizer storage
-
-The integrated `rulest/minimize.py` path keeps the rule corpus in a single UTF-8
-byte buffer plus a `uint64` offset table. In multiprocessing mode, both are
-placed in one shared-memory segment; workers attach to it and receive integer
-index ranges instead of pickled rule strings. `_rule_at()` slices the corpus
-through `memoryview`, so it does not first allocate a temporary `bytes` slice.
-The interpreter API still consumes Python `str`, so each rule is decoded when
-it is evaluated; this is a bounded per-evaluation object, not a retained copy
-of the entire rule corpus.
-
-Candidate metadata is held in fixed-width NumPy records (kind, 128-bit
-signature, source index, parsed depth and hit count). Signature records are
-sorted and compacted in place, and subsequent probe batches revisit only
-unresolved collisions. The integrated bulk path bypasses the shared per-process
-LRU rule-application cache to avoid retaining one-off probe-output strings in
-every worker. The standalone `programs/minimizer.py` also uses compact in-memory
-records and source indices; its worker count is controlled separately by its
-CLI option.
-
 ## Stage 3 genetic search on large targets
 
 Large target wordlists use bounded samples during GA generations. Generation 0
@@ -100,53 +80,3 @@ After the GA generation budget ends, candidate hit counts are corrected against
 the full target in bounded candidate batches. This exact-verification phase is
 separate from the GA budget and has its own progress bar. It uses count-only
 aggregation: no per-candidate full-word bitmap or Python hit set is allocated.
-
-
-## Historical reservations from the pre-acceleration 2026-12-02 RULEST run
-
-The supplied `engine.log` records the loader's shared-memory reservations for
-one 79,866-word BASE and one 14,344,155-word TARGET:
-
-| Input | Data segment | Offset segment | Reported total |
-|---|---:|---:|---:|
-| BASE | 0.6 MiB | 0.6 MiB | 1.3 MiB |
-| TARGET | 133.4 MiB | 109.4 MiB | 242.9 MiB |
-| Combined loader reservation | — | — | about 244.2 MiB |
-
-These are loader-reported shared-memory reservations, not total process RSS,
-peak RSS, Python heap size or total machine memory use. The log does not report
-per-worker RSS. The same run used eight integrated minimizer workers and logged in-memory
-offset indexing. The 244.2 MiB figure is only the combined BASE/TARGET loader
-reservation; it does not quantify the minimizer's rule buffer, signature
-records, private worker allocations or transient arrays. Do not infer that the
-minimizer's complete RAM cost was only 244.2 MiB.
-
-The log separately prints Bloom filter sizes of 128 MiB and 256 MiB at
-different initialization points. They are separate diagnostics and are not
-known from this log to be simultaneous allocations in host RAM. It also prints
-CELF workspace sizing estimates (`seen-scratch=438MB` and `876MB`) against
-different reported VRAM estimates. These are GPU workspace sizing diagnostics
-and must not be added to the shared-host-memory totals.
-
-The latest 2026-12-05 `engine(1).log` profile reports a 65.04-second
-minimization interval for 1,612,586 candidates, 50 probes and 12 workers. It
-explicitly identifies in-memory offset indexing and no temporary database.
-The same run reports 2.3 MiB of BASE loader reservation and 242.9 MiB of TARGET
-loader reservation (about 245.2 MiB combined), plus a CELF target hash-map
-preparation path that uses a zero-copy host view over shared TARGET bytes and
-reports no Python string materialization. It separately logs a 54.7 MiB target
-lengths array and a 54.7 MiB target-slot map. These measurements describe
-specific structures, not total process memory.
-
-`--profile` records wall time and OpenCL event buckets; it does not sample RSS
-or Python allocations. The 2026-12-02 and 2026-12-05 runs used different
-candidate counts and worker counts (8 versus 12), so their loader reservations
-and minimizer times do not establish peak-memory reduction. Neither log reports
-parent RSS, aggregate worker RSS or a process-tree high-water mark.
-
-A proper RAM comparison therefore needs an independent process-tree/worker
-memory measurement on the target server, using the same BASE/TARGET files,
-worker count and command-line options before and after a change. Record at
-least peak parent RSS and peak worker RSS (or aggregate process-tree RSS), and
-state which metric was measured. Shared-memory segment sizes alone are not a
-substitute for that measurement.

@@ -6,12 +6,6 @@
 **Scope:** aggregate-only wordlist composition reporting. The profiler does
 not generate password candidates or rules.
 
-This PCFG profile is an **input-data report**, not RULEST runtime profiling.
-It can be passed to seed generation (for example via `--topn-profile`) or CELF
-cost weighting; it does not produce stage timings or OpenCL event measurements.
-For runtime profiling, use `run_rulest.py --profile` and see
-[Performance diagnostics](../engineering/PERFORMANCE_DIAGNOSTICS.md).
-
 
 RULEOPS includes an aggregate-only profiler for inspecting the composition of a
 wordlist before an authorized password-security assessment. It reports length

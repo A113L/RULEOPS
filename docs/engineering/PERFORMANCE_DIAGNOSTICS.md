@@ -221,6 +221,93 @@ The post-profile code changes have not been benchmarked on the user's physical
 RTX 3060 Ti yet. The numbers above describe the uploaded profile, not a claim
 that version 2.8.0 has already improved those measurements further.
 
+## Additional RULEST engine run — 2026-12-02 (`engine.log`)
+
+This section records the separate end-to-end run supplied in `engine.log`.
+The timestamps in that log are **2026-12-02 08:24:06–08:36:50**. The wrapper
+reports **764.1 s (12:44.1)** from process start to exit, while RULEST's own
+completion line reports **741.7 s (12:21.7)**. The 22.4 s difference is not
+attributed to a specific phase in the log and should not be assigned to any
+stage without a more detailed profile.
+
+This is an observed production run, not a controlled benchmark. Its dataset,
+seed configuration and run date differ from the 2026-12-06 RTX 3060 Ti profile
+above; the numbers below must not be used to calculate a before/after speedup
+against that report.
+
+### Workload and memory reported by the run
+
+| Item | Logged value |
+|---|---:|
+| GPU | NVIDIA GeForce RTX 3060 Ti; 38 compute units; approximately 4.2 GiB reported VRAM |
+| BASE | 79,866 words |
+| TARGET | 14,344,155 words |
+| BASE shared-memory reservation | 1.3 MiB (data 0.6 MiB + offsets 0.6 MiB) |
+| TARGET shared-memory reservation | 242.9 MiB (data 133.4 MiB + offsets 109.4 MiB) |
+| Bloom configuration messages | 128 MiB: 5.203% fill, 0.000733% FPR; later 256 MiB: 2.636% fill, 0.000048% FPR |
+
+The shared-memory figures are the input buffers explicitly reported by the
+loader. They are **not** process RSS, peak resident memory or a measurement of
+the minimizer's private allocations. The log contains no peak-RAM or per-worker
+RSS measurement, so it cannot establish the run's maximum host-memory use.
+The two Bloom messages are separate initialization reports; do not add them
+together as if they were one measured allocation.
+
+The run enabled Stage 1, Stage S and Stage 2 (depths 2–8), while Stage 0 and
+Stage 3 were disabled. Top-N complementary seed generation was enabled. The
+`--target-hours 0.5` setting is not a 30-minute cap on the complete job: the
+startup summary explicitly marks Stage S as excluded from the time budget, and
+the overall process also includes minimization and output generation.
+
+### Stage timings and throughput
+
+| Phase | Observed duration / rate | Logged result |
+|---|---:|---|
+| Top-N seed generation | about 34–36 s | Analysed 12,720,136 target passwords; generated 120,051 candidates; kept 100,017 new seeds (17 atomic + 100,000 chains) |
+| Stage 1 single-rule sweep | under 1 s in the visible progress output; 1.3 G combinations/s reported | 79,866 BASE words × 12,904 atomic rules; 3,534 unique rules passed the Bloom filter |
+| Stage S numeric seed pass | about 3:59; terminal progress rate 487.8 M combinations/s | 1,465,374 chains across eight depth levels (d2–d9); 627,226 unique seed chains passed the Bloom filter |
+| Stage 2 rule-chain search | about 5:25; terminal progress rate 174.2 M combinations/s | Depths d2–d8; final progress line reports 432,007 rules and 27,000,000 hits |
+| Functional minimization | about 1:21 | 1,029,737 candidates; 50 probes in seven progressive passes; 8 workers; in-memory offset indexing, no temporary database |
+| Final rule write + eight budget files | about 23 s | 792,940-rule output plus budgets 64, 250, 5,000, 25,000, 50,000, 150,000, 250,000 and 500,000 |
+
+The stage rates above are the rates printed by each progress reporter, not an
+independent benchmark of total end-to-end throughput. Stage 1's displayed
+throughput is especially short-lived because the sweep completed within the
+same timestamp second in the log.
+
+### Minimizer result from this run
+
+The minimizer reported:
+
+| Metric | Value |
+|---|---:|
+| Candidates | 1,029,737 |
+| Probe words | 50 |
+| Progressive pass layout | 8 + 8 + 8 + 8 + 8 + 8 + 2 probes |
+| Workers | 8 |
+| Indexing | In-memory offsets; no temporary database |
+| Rules kept | 792,940 |
+| Rules removed | 236,797 (23.0%) |
+| Wall time from minimizer start to `[MINIMIZE] Done` | about 81 s |
+
+This log is direct evidence that this run used the in-memory offset-indexing
+path and completed the minimizer in roughly 1 minute 21 seconds. It does not
+show how much of that time was spent in each internal minimizer sub-phase, nor
+does it report a peak-RAM value. The SQLite-specific progress description above
+is therefore not a description of this particular run.
+
+There is a one-rule accounting discrepancy in the log: the minimizer's own
+summary reports **236,797 removed** (which equals 1,029,737 − 792,940), while
+the final top-level summary reports **236,796 removed**. The kept count and
+minimizer-local arithmetic agree; downstream metrics should use the candidate
+and kept counts or reconcile this counter discrepancy before treating the
+removed count as authoritative.
+
+The run ended with exit code 0. Since the earlier 2026-12-06 profile uses a
+different workload and reports a different minimizer candidate count, these
+81 seconds should be retained as a separate run observation, not presented as
+a measured speedup over the 8:21 profile figure.
+
 ## Reading performance numbers
 
 - A progress percentage describes the stage whose total is known; it is not

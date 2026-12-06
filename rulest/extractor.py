@@ -31,7 +31,7 @@ from .progress import ActivityHeartbeat
 from utilities.hashcat_rule_validation import contains_a_string_operator
 from .a_string_family import (
     DEFAULT_STAGE_S_A_STRING_MAX_RULES, count_a_string_rules,
-    select_top_a_string_payloads,
+    select_top_a_string_payloads, select_a_string_chain_atoms,
 )
 
 class GPUExtractor:
@@ -72,6 +72,7 @@ class GPUExtractor:
         self.stage_s_a_string_max_rules = max(0, int(stage_s_a_string_max_rules))
         self.stage_s_a_string_enabled = bool(stage_s_a_string_enabled)
         self.normalize_a_strings = bool(normalize_a_strings)
+        self.rng_seed = rng_seed
         self.topn_seeds = bool(topn_seeds)
         # NOTE: 0 (or a negative number) is the documented "unlimited" value
         # for both of these (Web UI fields, CLI --topn-n/--topn-max-seeds,
@@ -87,16 +88,7 @@ class GPUExtractor:
         self.params = calculate_dynamic_parameters(base_count, target_count, None, target_hours,
                                                    bloom_mb_override=bloom_mb, bloom_no_shard=bloom_no_shard)
         self.params['MAX_CHAIN_DEPTH'] = self.user_max_depth
-        # Runtime settings used by validators must cross the process boundary:
-        # state.py is imported afresh in each spawned multi-GPU worker, so
-        # relying only on the parent module globals silently disables filters
-        # such as --exclude-aggressive-truncation inside those workers.
-        self.params['RNG_SEED'] = rng_seed
-        self.params['ALLOW_REJECT_RULES'] = bool(state.ALLOW_REJECT_RULES)
-        self.params['EXCLUDE_AGGRESSIVE_TRUNCATION'] = bool(
-            state.EXCLUDE_AGGRESSIVE_TRUNCATION
-        )
-        self.params['NORMALIZE_A_STRINGS'] = self.normalize_a_strings
+        self._apply_runtime_params()
         self.rules_gen = GPUCompatibleRulesGenerator()
         self.gpu_engine = None
         self.validator = HashcatRuleValidator()
@@ -116,6 +108,22 @@ class GPUExtractor:
             log_info(f"[SEED] Loaded {bold(str(len(seeds)))} seed rules")
         except Exception as e: log_warn(f"Seed load failed: {e}")
         return seeds
+
+    def _apply_runtime_params(self):
+        """Re-attach settings that calculate_dynamic_parameters does not own.
+
+        This method must run after every replacement of ``self.params``.
+        Missing these keys silently resets worker-side validation and A-string
+        placement to module defaults in multiprocessing/spawn runs.
+        """
+        self.params.update({
+            'RNG_SEED': self.rng_seed,
+            'ALLOW_REJECT_RULES': bool(state.ALLOW_REJECT_RULES),
+            'EXCLUDE_AGGRESSIVE_TRUNCATION': bool(
+                state.EXCLUDE_AGGRESSIVE_TRUNCATION
+            ),
+            'NORMALIZE_A_STRINGS': bool(self.normalize_a_strings),
+        })
 
     def _note_gpu_phase(self, stage_name, source=None):
         """Fold the just-finished GPU call's detailed host/event breakdown
@@ -266,6 +274,10 @@ class GPUExtractor:
         seed_pass_depth = max(9, self.user_max_depth)  # seed pass explores numeric/year patterns that need
                                                         # depth >=9 regardless of the user's general --max-depth
         self.params['MAX_CHAIN_DEPTH'] = seed_pass_depth
+        # calculate_dynamic_parameters returns a fresh dict. Reapply all
+        # runtime flags before handing the snapshot to a single- or multi-GPU
+        # engine; otherwise spawned workers silently revert to defaults.
+        self._apply_runtime_params()
         self.gpu_engine.params = self.params
 
         topn_injected_set = set()
@@ -416,10 +428,10 @@ class GPUExtractor:
         extra_seeds = [s for s in all_seeds if len(split_rule_chain(s)) <= 1]
         extra_valid = [s for s in extra_seeds if s not in builtin_set]
         rules_phase1 = list(dict.fromkeys(rules + ts_extra_singles + extra_valid))
-        # Stage 2 / GA receive the ordinary rule pool plus A-string atoms
-        # that actually passed the dedicated Stage-S Bloom sweep. The full
-        # curated A-string inventory is not injected blindly: only the
-        # Bloom-positive rules are promoted below.
+        # Stage 2 / GA receive ordinary rules, Bloom-positive A atoms, and a
+        # bounded sample of the curated A family. Bloom-positive-only A atoms
+        # are biased toward terminal use; the sample allows A operations to
+        # participate before later ordinary operators as well.
         rules_phase2 = list(rules_phase1)
         seed_chains = [
             s for s in all_seeds
@@ -511,12 +523,36 @@ class GPUExtractor:
                         )
                         all_counts.update(a_string_hits)
                         if a_string_hits:
-                            # Promote only Bloom-positive A atoms into Stage 2
-                            # and GA. Their counts also make them eligible as
-                            # hot building blocks; the full A inventory is not
-                            # copied into later-stage pools.
+                            # Keep exact-hit A rules hot, but do not use that
+                            # Bloom-only subset as the entire A universe: an A
+                            # rule may be an intermediate operation whose
+                            # following ordinary operator produces TARGET.
                             rules_phase2 = merge_bloom_positive_a_string_hits(
                                 rules_phase2, single, a_string_hits,
+                            )
+
+                        # Promote a bounded, deterministic sample of the full
+                        # curated A family for Stage 2/GA. When normalization
+                        # is OFF, the shared atom sampler can now place these
+                        # A rules at any chain index; when ON, it places them
+                        # at the terminal index. This is separate from the
+                        # Stage-S direct-hit count and avoids a 196k-rule GPU
+                        # pool while retaining diverse payloads/positions.
+                        a_chain_atoms = select_a_string_chain_atoms(
+                            a_payloads,
+                            max_rules=min(8_192, self.stage_s_a_string_max_rules),
+                        )
+                        if a_chain_atoms:
+                            before_a_pool = len(rules_phase2)
+                            rules_phase2 = list(dict.fromkeys([
+                                *rules_phase2, *a_chain_atoms,
+                            ]))
+                            added_a_atoms = len(rules_phase2) - before_a_pool
+                            log_info(
+                                f"[A-STRING] Stage-2/GA chain pool: {added_a_atoms:,} "
+                                f"additional curated A atoms (sampled from "
+                                f"{stage_s_rule_count:,}; normalization="
+                                f"{'ON: terminal' if self.normalize_a_strings else 'OFF: any position'})"
                             )
                         log_info(
                             f"[A-STRING]  {bold(green(str(len(a_string_hits))))} A-string rules "

@@ -20,7 +20,7 @@ def test_build_command_maps_all_cli_options(tmp_path, monkeypatch):
         "output_name": "rules.txt", "device": "0,1", "max_depth": 4,
         "target_hours": 1.5, "max_chains": 200, "rng_seed": "123456789", "bloom_mb": 512,
         "bloom_no_shard": True, "allow_reject_rules": True, "no_builtin_seeds": True,
-        "normalize_a_strings": True,
+        "normalize_a_strings": True, "exclude_aggressive_truncation": True,
         "stage_s_a_string_enabled": True, "stage_s_a_string_max_rules": 26233,
         "token_strip": True, "token_strip_min_stem": 5, "token_strip_max_prefix": 2,
         "token_strip_max_suffix": 3, "token_strip_min_leet_amb": 4,
@@ -45,7 +45,7 @@ def test_build_command_maps_all_cli_options(tmp_path, monkeypatch):
     assert command[command.index("--stage-s-a-string-max-rules") + 1] == "26233"
     assert "--disable-stage-s-a-strings" not in command
     for flag in [
-        "--bloom-no-shard", "--allow-reject-rules", "--no-builtin-seeds", "--normalize-a-strings", "--token-strip",
+        "--bloom-no-shard", "--allow-reject-rules", "--no-builtin-seeds", "--normalize-a-strings", "--exclude-aggressive-truncation", "--token-strip",
         "--genetic", "--exact-recovery", "--debug", "--profile",
     ]:
         assert flag in command
@@ -131,6 +131,10 @@ def test_optional_stage_switches_are_explicit_in_the_gui():
     assert 'id="stage_s_a_string_max_rules"' in html
     assert 'id="normalize_a_strings"' in html
     assert 'normalize_a_strings: false' in js
+    assert 'id="exclude_aggressive_truncation"' in html
+    assert 'exclude_aggressive_truncation: false' in js
+    assert 'Object.keys(defaults).forEach((key) => {' in js
+    assert "config[key] = el.type === \'checkbox\' ? el.checked : el.value;" in js
     assert "including non-terminal positions" in html
     assert "these chains remain eligible" in html
     assert "--normalize-a-strings" in (app.ROOT / "rulest" / "cli.py").read_text(encoding="utf-8")

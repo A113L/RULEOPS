@@ -2,6 +2,8 @@
 Command-line entry point: argument parsing and the Stage 0/1/S/2/3 pipeline
 summary/report printing that wraps GPUExtractor.extract_rules().
 """
+from __future__ import annotations
+
 import os
 import sys
 import gc
@@ -11,7 +13,7 @@ import argparse
 import atexit
 import datetime
 import multiprocessing as mp
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -21,9 +23,11 @@ from .common import (
     print_banner, _print_controls, log_info, log_warn, log_error,
     bold, cyan, green, yellow, red, dim, _kb, safe_worker_count, set_global_seed,
     MAX_HASHCAT_CHAIN, BUILTIN_PROBES, EarlyExitRequested, split_rule_chain,
+    HashcatRuleValidator, is_aggressive_truncation_rule,
 )
 from .devices import list_devices
 from .extractor import GPUExtractor
+from .chain_pool import normalize_a_string_terminal
 from .a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES, MAX_STAGE_S_A_STRING_RULES
 from .token_strip import DEFAULT_TOKEN_STRIP_MAX_RULES
 from .multi_gpu import MultiGPUEngine
@@ -35,6 +39,56 @@ from .profiling import stage_profiler
 from utilities.hashcat_rule_format import format_hashcat_rule
 from utilities.hashcat_rule_validation import contains_a_string_operator
 
+
+
+def _apply_output_rule_policy(
+    rule: str, *, exclude_aggressive_truncation: bool, normalize_a_strings: bool,
+) -> str | None:
+    """Apply the requested CLI policy to one complete output chain.
+
+    This intentionally does not rely only on mutable module-global flags: the
+    parsed CLI values are authoritative at the final candidate/selection and
+    file-writing boundaries as well as inside the GPU workers.
+    """
+    if not isinstance(rule, str) or not rule:
+        return None
+    if rule == ':':
+        return rule
+    if exclude_aggressive_truncation and is_aggressive_truncation_rule(rule):
+        return None
+    if normalize_a_strings:
+        parts = split_rule_chain(rule)
+        normalized = normalize_a_string_terminal(parts)
+        if normalized != parts:
+            rule = ' '.join(normalized)
+    # Re-check after normalization and validate the final serialized chain.
+    if exclude_aggressive_truncation and is_aggressive_truncation_rule(rule):
+        return None
+    if not HashcatRuleValidator.validate_rule_for_gpu(rule):
+        return None
+    return rule
+
+
+def _apply_output_policy_to_counts(
+    counts, *, exclude_aggressive_truncation: bool, normalize_a_strings: bool,
+):
+    """Return policy-compliant counts plus rejected/normalized counters."""
+    output = Counter()
+    removed = 0
+    normalized = 0
+    for rule, count in counts.items():
+        accepted = _apply_output_rule_policy(
+            rule,
+            exclude_aggressive_truncation=exclude_aggressive_truncation,
+            normalize_a_strings=normalize_a_strings,
+        )
+        if accepted is None:
+            removed += 1
+            continue
+        if accepted != rule:
+            normalized += 1
+        output[accepted] += count
+    return output, removed, normalized
 
 
 def main():
@@ -223,6 +277,14 @@ def main():
         os.environ["RULEST_CELF_PROFILE"] = "1"
     stage_profiler.configure(profiling_on)
     print_banner()
+    log_info(
+        "[CONFIG] Aggressive truncation filter: "
+        + ("ON (x/O/' chains excluded)" if state.EXCLUDE_AGGRESSIVE_TRUNCATION else "OFF (x/O/' chains allowed)")
+    )
+    log_info(
+        "[CONFIG] A-string chain normalization: "
+        + ("ON (A operations moved to chain end)" if state.NORMALIZE_A_STRINGS else "OFF (A operations may occur at any chain position)")
+    )
     _print_controls()
     if args.list_devices: list_devices(); sys.exit(0)
     if not args.base_wordlist or not args.target_wordlist:
@@ -251,6 +313,15 @@ def main():
                 max_depth=args.max_depth,
                 exclude_aggressive_truncation=args.exclude_aggressive_truncation,
             )
+            celf_seed_rules = list(dict.fromkeys(
+                accepted
+                for rule in celf_seed_rules
+                if (accepted := _apply_output_rule_policy(
+                    rule,
+                    exclude_aggressive_truncation=bool(args.exclude_aggressive_truncation),
+                    normalize_a_strings=bool(args.normalize_a_strings),
+                )) is not None
+            ))
         except (OSError, ValueError) as exc:
             log_error(f'[CELF SEED] {exc}')
             sys.exit(1)
@@ -464,6 +535,18 @@ def main():
         with stage_profiler.track("Minimization (dedup)", unit="rule") as _mint:
             final_counts = minimize_by_signature(raw_counts, BUILTIN_PROBES)
             _mint.set_count(raw_candidate_count)
+    final_counts, policy_removed, policy_mapped = _apply_output_policy_to_counts(
+        final_counts,
+        exclude_aggressive_truncation=bool(args.exclude_aggressive_truncation),
+        normalize_a_strings=bool(args.normalize_a_strings),
+    )
+    if policy_removed or policy_mapped:
+        log_info(
+            f"[POLICY] Final candidate policy: removed={policy_removed:,}, "
+            f"A-chains normalized={policy_mapped:,}; "
+            f"aggressive_truncation={'excluded' if args.exclude_aggressive_truncation else 'allowed'}, "
+            f"A_string_normalization={'ON' if args.normalize_a_strings else 'OFF'}"
+        )
     if ':' not in final_counts: final_counts[':'] = 0
     final_a_candidates = sum(1 for rule in final_counts if contains_a_string_operator(rule))
     if raw_a_candidates or final_a_candidates:
@@ -526,6 +609,25 @@ def main():
             si = None
             si = list(final_counts.items())
     def _write_ruleset_file(path, ordered_rules, sort_desc, extra_header=None):
+        # Last line of defense: every writer (frequency, CELF and budget
+        # sweeps) must honor the same active validator flags, even if an
+        # upstream stage or imported candidate path accidentally bypassed it.
+        before_export_validation = len(ordered_rules)
+        ordered_rules = list(dict.fromkeys(
+            accepted
+            for rule in ordered_rules
+            if (accepted := _apply_output_rule_policy(
+                rule,
+                exclude_aggressive_truncation=bool(args.exclude_aggressive_truncation),
+                normalize_a_strings=bool(args.normalize_a_strings),
+            )) is not None
+        ))
+        dropped_at_export = before_export_validation - len(ordered_rules)
+        if dropped_at_export:
+            log_warn(
+                f"[OUT] Final validator removed {dropped_at_export:,} rule(s) "
+                "that violate the active export policy"
+            )
         quit_at_write_start = _kb.quit_requested
         with open(path, 'w', encoding='utf-8') as f:
             f.write("# rulest — GPU-Compatible Hashcat Rules Engine (optimized)\n")
@@ -534,6 +636,14 @@ def main():
             f.write(f"# Target         : {os.path.basename(args.target_wordlist)}\n")
             f.write(f"# Depth          : 1-{args.max_depth}\n")
             f.write(f"# Format         : {args.output_format}\n")
+            f.write(
+                "# Aggressive truncation: "
+                + ("excluded (x/O/')\n" if args.exclude_aggressive_truncation else "allowed (x/O/')\n")
+            )
+            f.write(
+                "# A-string normalization: "
+                + ("enabled (A operations at chain end)\n" if args.normalize_a_strings else "disabled (A operations may be anywhere)\n")
+            )
             if raw_a_candidates or final_a_candidates:
                 f.write('# A-string support: Hashcat 8.1.0+ required (AN"STR" rule function)\n')
                 f.write('# A-string positions are UTF-8-byte based; each inserted byte must end at position <= 35, or use append z.\n')

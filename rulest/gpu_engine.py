@@ -1430,13 +1430,71 @@ class GPUEngine:
             a_chain_probability = 0.0
 
         def _draw_chain(use_hot):
-            if not bool(prepared.get(
+            normalize_enabled = bool(prepared.get(
                 'normalize_a_strings',
                 getattr(self, 'params', {}).get('NORMALIZE_A_STRINGS', False),
-            )):
+            ))
+            if not normalize_enabled:
                 if not all_costs:
                     return None
                 min_all_cost = all_costs[0]
+
+                # A-string atoms used to enter this sampler only through the
+                # Bloom-positive terminal-hit subset. Even after adding the
+                # curated pool, purely uniform draws could leave every
+                # recovered A chain at the end. Reserve a bounded share of
+                # Stage-2 attempts for an A atom in a genuinely intermediate
+                # position. The other positions are sampled from ordinary
+                # atoms, and the A position is selected uniformly from the
+                # non-terminal slots. The remaining attempts retain the
+                # unrestricted combined-pool sampler below.
+                force_intermediate_a = (
+                    int(depth) >= 2
+                    and bool(a_costs)
+                    and bool(valid_costs)
+                    and random.random() < min(0.5, a_chain_probability)
+                )
+                if force_intermediate_a:
+                    a_position = random.randrange(int(depth) - 1)
+                    hot_positions = [
+                        index for index in range(int(depth))
+                        if index != a_position
+                    ]
+                    hot_position = (
+                        random.choice(hot_positions)
+                        if use_hot and hot_buckets and hot_positions else -1
+                    )
+                    parts = []
+                    remaining = 31
+                    for index in range(int(depth)):
+                        slots_after = int(depth) - index - 1
+                        if index == a_position:
+                            reserve = slots_after * min_cost
+                            max_cost = remaining - reserve
+                            token = _pick(a_costs, a_buckets, a_prefix, max_cost)
+                        else:
+                            if a_position > index:
+                                reserve = min_a_string_cost + max(0, slots_after - 1) * min_cost
+                            else:
+                                reserve = slots_after * min_cost
+                            max_cost = remaining - reserve
+                            if index == hot_position:
+                                token = _pick(hot_costs, hot_buckets, hot_prefix, max_cost)
+                                if token is None:
+                                    token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
+                            else:
+                                token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
+                        if token is None:
+                            return None
+                        parts.append(token)
+                        remaining -= cost_by_rule[token]
+                    candidate = ' '.join(parts)
+                    if len(candidate.encode('utf-8', errors='surrogateescape')) > MAX_CHAIN_STRING_LEN - 1:
+                        return None
+                    return candidate
+
+                # Non-forced candidates retain the original unrestricted
+                # sampler, including the possibility of A at any position.
                 if int(depth) * min_all_cost > 31:
                     return None
                 hot_position = random.randrange(int(depth)) if use_hot and hot_all_costs else -1

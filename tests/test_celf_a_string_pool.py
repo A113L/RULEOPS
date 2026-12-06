@@ -14,6 +14,7 @@ from rulest.chain_pool import (
 )
 from rulest.genetic import GeneticRuleEvolver
 from rulest.gpu_engine import GPUEngine
+from rulest.a_string_family import select_a_string_chain_atoms
 
 
 def test_stage2_ga_and_celf_chain_pool_include_a_strings_by_default():
@@ -237,6 +238,38 @@ def test_stage2_and_ga_preserve_composite_atoms_with_nonterminal_a_by_default():
     assert safe_terminal_a in evolver.rule_pool
 
 
+def test_stage2_generated_chain_places_a_string_before_ordinary_operator_when_normalization_off(monkeypatch):
+    a_rule = 'A2"xy"'
+    engine = GPUEngine.__new__(GPUEngine)
+    engine.params = {'NORMALIZE_A_STRINGS': False}
+
+    # Force the dedicated non-terminal A sampling path and pick its only
+    # available A atom followed by the only ordinary atom.
+    draws = iter([0, 0, 0])
+    monkeypatch.setattr('rulest.gpu_engine.random.random', lambda: 0.0)
+    monkeypatch.setattr('rulest.gpu_engine.random.randrange', lambda _n: next(draws))
+
+    chains = engine._gen_random_chains(
+        2, 1, [a_rule, 'u'], [], set(), set(),
+    )
+    assert chains == {f'{a_rule} u'}
+
+
+def test_stage2_generated_chain_keeps_a_string_terminal_when_normalization_on(monkeypatch):
+    a_rule = 'A2"xy"'
+    engine = GPUEngine.__new__(GPUEngine)
+    engine.params = {'NORMALIZE_A_STRINGS': True}
+
+    draws = iter([0, 0])
+    monkeypatch.setattr('rulest.gpu_engine.random.random', lambda: 0.0)
+    monkeypatch.setattr('rulest.gpu_engine.random.randrange', lambda _n: next(draws))
+
+    chains = engine._gen_random_chains(
+        2, 1, [a_rule, 'u'], [], set(), set(),
+    )
+    assert chains == {f'u {a_rule}'}
+
+
 def test_stage2_and_ga_normalize_composite_atoms_with_nonterminal_a_when_enabled():
     a_then_x = 'A2"xy" x01'
     x_then_a = 'x01 A2"xy"'
@@ -455,3 +488,24 @@ def test_ga_mutation_and_crossover_normalize_rather_than_truncate_after_a_string
     # ordinary operations' order (u, O01, c) and moves A to the end.
     assert crossed == ['u', 'O01', 'c', a_rule]
     assert crossed[-1] == a_rule
+
+
+def test_a_string_chain_pool_sample_spans_payloads_and_positions():
+    from utilities.hashcat_rule_ops import parse_hashcat_string_insert
+    from utilities.hashcat_rule_validation import validate_rule_for_gpu
+
+    payloads = [b"alpha", b"beta", "😎".encode("utf-8"), b"password"]
+    selected = select_a_string_chain_atoms(payloads, max_rules=16)
+
+    assert len(selected) == 16
+    assert len(set(selected)) == 16
+    parsed = [parse_hashcat_string_insert(rule) for rule in selected]
+    assert len({payload for _position, payload in parsed}) > 1
+    assert len({position for position, _payload in parsed}) > 1
+    assert all(validate_rule_for_gpu(rule) for rule in selected)
+
+
+def test_a_string_chain_pool_sample_respects_small_limits():
+    payloads = [b"abc", b"xyz"]
+    assert select_a_string_chain_atoms(payloads, max_rules=0) == []
+    assert len(select_a_string_chain_atoms(payloads, max_rules=3)) == 3

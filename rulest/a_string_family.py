@@ -352,6 +352,52 @@ def iter_a_string_rule_batches(
         yield batch
 
 
+def select_a_string_chain_atoms(
+    payloads: Iterable[bytes],
+    *,
+    max_rules: int = 8_192,
+) -> list[str]:
+    """Select a deterministic, evenly spaced A-atom sample for chain search.
+
+    The Stage-S Bloom sweep only identifies A rules that independently map a
+    BASE word to TARGET. That is sufficient for terminal A operations, but it
+    starves chains where A is an intermediate operation followed by another
+    transform. This bounded sample makes non-terminal A placement genuinely
+    available to Stage 2/GA without uploading the full 196k-rule inventory.
+
+    Sampling spans the complete ordered payload/position inventory, so the
+    resulting atoms cover different payloads and insertion positions.
+    """
+    payloads = list(payloads or ())
+    limit = max(0, int(max_rules))
+    total = count_a_string_rules(payloads)
+    if limit <= 0 or total <= 0:
+        return []
+    wanted = min(total, limit)
+    if wanted == total:
+        return [
+            rule
+            for batch in iter_a_string_rule_batches(payloads, max_rules=total)
+            for rule in batch
+        ]
+
+    # Integer quantiles avoid RNG dependence and include both ends of the
+    # ordered inventory. At most ``wanted`` target indices are materialized.
+    targets = [((index * (total - 1)) // max(1, wanted - 1)) for index in range(wanted)]
+    selected: list[str] = []
+    target_index = 0
+    source_index = 0
+    for batch in iter_a_string_rule_batches(payloads, max_rules=total):
+        for rule in batch:
+            if target_index < wanted and source_index == targets[target_index]:
+                selected.append(rule)
+                target_index += 1
+            source_index += 1
+            if target_index >= wanted:
+                return selected
+    return selected
+
+
 def pack_a_string_rule_batch(rules: Iterable[str]):
     """Pack generated A atoms into compact, pre-decoded GPU metadata.
 

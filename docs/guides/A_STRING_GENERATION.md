@@ -55,22 +55,15 @@ After deduplication within each group: `text=690`, `emoji=2,799`, `symbols=1,235
 
 After rotation and global deduplication, the generator produces **5,775 unique UTF-8 payloads**. Hashcat 8.1 validates A-string positions in bytes: for a payload of `L` bytes, legal insertion positions are `0` through `36 − L`, plus append `z`. The complete inventory therefore contains **196,810 valid positional rules**.
 
-## 4. Terminal A-String Chain Policy
+4. Terminal A-String Chain Policy
 
-Stage S continues to evaluate standalone A-string insertion rules. When
-Bloom-positive A-string atoms enter Stage 2 or the Stage-3 genetic algorithm,
-newly generated chains use them only as the final operation: ordinary rule
-operations form the prefix and one A-string insertion is appended at the end.
-This prevents later truncation/overwrite operations such as `x` or `O` from
-modifying the inserted text.
+Stage S continues to evaluate standalone A-string insertion rules. Bloom-positive A-string atoms promoted to Stage 2 and the Stage-3 genetic algorithm are normalized to terminal position when incorporated into composite chains. Newly generated A-containing chains place ordinary rule operations first and A-string insertion operations at the end, preventing subsequent truncation or overwrite operations such as x or O from modifying the inserted text.
 
-Existing chains are never reordered to achieve this policy. An imported seed
-chain or composite pool entry containing A is accepted only when its A
-operation is already terminal within that entry; otherwise it is excluded
-from Stage 2 / GA. During GA crossover or mutation,
-if an A atom is introduced before an existing suffix, that suffix is discarded
-rather than moving A across operations, because reordering would change rule
-semantics. Ordinary-only chains remain unchanged.
+Existing imported seed chains and composite pool entries are normalized rather than rejected solely because an A-string operation was originally non-terminal. Normalization moves A-string operations after ordinary operations while preserving the relative order of operations within each group. This changes their relative execution order where necessary to enforce terminal-A semantics.
+
+The same normalization policy applies to Stage-2 chain construction, GA population pool preparation, mutation and crossover. When an A atom is introduced before an existing ordinary-operation suffix, the ordinary operations are retained and placed before the A-string insertion instead of being discarded or silently lost.
+
+Hashcat validation and the maximum 31-operation limit are enforced on the resulting normalized chains. Ordinary-only chains retain their original operation order and semantics.
 
 ## 5. Complete Group Lists
 

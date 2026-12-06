@@ -94,7 +94,11 @@ from tqdm import tqdm
 from .token_strip import PackedWordBuffer
 from .tokenstrip_hashset import FlatHashSet64
 from .shared_target_postings import SharedTargetLookup, SharedTargetPostings
-from .common import safe_worker_count, HashcatRuleValidator, should_exclude_rule
+from . import state
+from .common import (
+    safe_worker_count, HashcatRuleValidator, should_exclude_rule,
+    is_aggressive_truncation_rule,
+)
 from utilities.hashcat_rule_ops import (
     apply_hashcat8_operator, apply_hashcat_string_insert,
 )
@@ -1417,10 +1421,16 @@ def _worker_close_shared():
 
 def _worker_init_shared(base_desc, target_desc, membership_desc, lookup_desc,
                         postings_desc, max_depth, min_stem_len,
-                        max_leet_ambiguity, enable_new_modes):
+                        max_leet_ambiguity, enable_new_modes,
+                        exclude_aggressive_truncation):
     """Attach to owner-created shared buffers; initializer arguments are names/ints only."""
     global _WORKER_BASE, _WORKER_TARGET, _WORKER_MEMBERSHIP
     global _WORKER_LOOKUP, _WORKER_POSTINGS, _WORKER_CONFIG, _WORKER_FINALIZER
+    # Rulestripper runs its own multiprocessing pool. Under ``spawn`` workers
+    # import state.py afresh, so the parent process' runtime flag is not enough.
+    # Apply the explicit initializer value in every worker before any rule
+    # generator calls HashcatRuleValidator.
+    state.set_exclude_aggressive_truncation(exclude_aggressive_truncation)
     _WORKER_BASE = PackedWordBuffer.attach(*base_desc)
     try:
         _WORKER_TARGET = PackedWordBuffer.attach(*target_desc)
@@ -1524,6 +1534,7 @@ def extract_stripper_rules_mp(
     enable_new_modes: bool = True,
     ascii_range: int = 3,
     start_method: Optional[str] = None,
+    exclude_aggressive_truncation: bool = True,
 ) -> List[str]:
     """Extract rules with shared UTF-8 buffers and spawn-safe range tasks.
 
@@ -1532,6 +1543,10 @@ def extract_stripper_rules_mp(
     task messages contain only two integer offsets, never a chunk of words.
     """
     del ascii_range  # retained in the public CLI for backwards compatibility
+    # Rulestripper defaults to filtering aggressive truncation chains.
+    # Callers can explicitly opt back in by passing False.
+    state.set_exclude_aggressive_truncation(exclude_aggressive_truncation)
+    exclude_truncation = bool(state.EXCLUDE_AGGRESSIVE_TRUNCATION)
     if max_depth <= 0:
         max_depth = MAX_HASHCAT_CHAIN
     n_workers = safe_worker_count(workers or mp.cpu_count())
@@ -1569,6 +1584,7 @@ def extract_stripper_rules_mp(
     log_info("  min stem      : " + bold(str(min_stem_len)))
     log_info("  leet-amb      : " + bold(str(max_leet_ambiguity)))
     log_info("  new modes     : " + bold(green("enabled") if enable_new_modes else yellow("disabled")))
+    log_info("  truncation    : " + bold(green("excluded") if exclude_truncation else yellow("allowed")))
     log_info("  memory        : " + cyan("BASE/TARGET shared UTF-8 + uint64 offsets; range-only Pool tasks"))
     print()
     sys.stdout.flush()
@@ -1596,6 +1612,7 @@ def extract_stripper_rules_mp(
             target_lookup.descriptor() if target_lookup is not None else None,
             postings.descriptor() if postings is not None else None,
             max_depth, min_stem_len, max_leet_ambiguity, enable_new_modes,
+            exclude_truncation,
         )
 
         pool = ctx.Pool(processes=n_workers, initializer=_worker_init_shared, initargs=initializer_args)
@@ -1741,6 +1758,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help='Skip toggle-chain seed generation')
     tun.add_argument('--no-new-modes', action='store_true',
                      help='Skip extended extraction modes (insert, swap, range, Hashcat 8, etc.)')
+    tun.add_argument('--exclude-aggressive-truncation', action=argparse.BooleanOptionalAction, default=True,
+                     help="Exclude every generated chain containing x (extract), O (omit) or ' (truncate-at-position). Enabled by default; use --no-exclude-aggressive-truncation to allow them.")
     tun.add_argument('--ascii-range',  type=int, default=3,
                      metavar='N', help='Max ASCII offset for transform mode (default: 3)')
 
@@ -1767,6 +1786,7 @@ def main() -> None:
     VERBOSE = args.debug
     ENABLE_NEW_MODES = not args.no_new_modes
     ASCII_RANGE = args.ascii_range
+    state.set_exclude_aggressive_truncation(args.exclude_aggressive_truncation)
     if args.no_color:
         _disable_color()
 
@@ -1808,6 +1828,7 @@ def main() -> None:
             chunk_size=args.chunk_size,
             enable_new_modes=ENABLE_NEW_MODES,
             ascii_range=args.ascii_range,
+            exclude_aggressive_truncation=args.exclude_aggressive_truncation,
         )
     finally:
         target_buffer.close()
@@ -1855,6 +1876,7 @@ def main() -> None:
         fh.write("# Depth          : 1–" + str(args.max_depth or MAX_HASHCAT_CHAIN) + "\n")
         fh.write("# Workers        : " + str(args.workers or mp.cpu_count()) + "\n")
         fh.write("# New modes      : " + ('enabled' if ENABLE_NEW_MODES else 'disabled') + "\n")
+        fh.write("# Aggressive truncation: " + ('excluded' if state.EXCLUDE_AGGRESSIVE_TRUNCATION else 'allowed') + "\n")
         fh.write("# Toggle seeds   : " + ('included' if not args.no_toggle_seeds else 'skipped') + "\n")
         fh.write("#\n")
         fh.write("# Rules          : " + f"{len(all_rules):,}" + "  (" + depth_summary + ")\n")

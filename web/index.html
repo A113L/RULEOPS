@@ -633,6 +633,7 @@
               </div>
               <div class="toggle-row"><div><b>Toggle-chain seed rules</b><small>Append common T-position and leet combinations.</small></div><label class="switch"><input id="rulestripper-toggle-seeds" type="checkbox" checked><span></span></label></div>
               <div class="toggle-row"><div><b>Enhanced extraction modes</b><small>Insert, swap, range, character duplicate, ASCII, truncate and purge.</small></div><label class="switch"><input id="rulestripper-new-modes" type="checkbox" checked><span></span></label></div>
+              <div class="toggle-row"><div><b>Exclude aggressive truncation rules</b><small>Do not generate or export any chain containing <code>x</code> (extract), <code>O</code> (omit) or <code>'</code> (truncate-at-position). Applies inside every worker and to final output. On by default; disable to allow these operators.</small></div><label class="switch"><input id="rulestripper-exclude-aggressive-truncation" type="checkbox" checked><span></span></label></div>
               <div class="toggle-row"><div><b>Debug output</b><small>Print additional extraction diagnostics.</small></div><label class="switch"><input id="rulestripper-debug" type="checkbox"><span></span></label></div>
               <label class="field" style="margin-top:14px"><span>Output filename</span><input id="rulestripper-output-name" type="text" value="rulestripper_rules.rule"></label>
             </section>

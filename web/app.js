@@ -2700,6 +2700,7 @@ function utilityOptions(tool) {
       ascii_range: readUtilityNumber('rulestripper-ascii-range', 'ASCII range'),
       no_toggle_seeds: !$('rulestripper-toggle-seeds').checked,
       no_new_modes: !$('rulestripper-new-modes').checked,
+      exclude_aggressive_truncation: $('rulestripper-exclude-aggressive-truncation').checked,
       debug: $('rulestripper-debug').checked,
       output_name: $('rulestripper-output-name').value,
     };

@@ -3519,6 +3519,12 @@ def build_rulestripper_command(options: dict, run_dir: Path):
         cmd.append("--no-toggle-seeds")
     if options.get("no_new_modes"):
         cmd.append("--no-new-modes")
+    # Rulestripper excludes aggressive truncation chains by default. Keep the
+    # positive flag explicit in generated commands; expose an explicit opt-out.
+    if options.get("exclude_aggressive_truncation", True):
+        cmd.append("--exclude-aggressive-truncation")
+    else:
+        cmd.append("--no-exclude-aggressive-truncation")
     if options.get("debug"):
         cmd.append("--debug")
     cmd.append("--no-color")

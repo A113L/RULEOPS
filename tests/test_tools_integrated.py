@@ -29,6 +29,7 @@ def test_rulestripper_builder_uses_shared_memory_runner_and_bounds(tmp_path, mon
     cmd, output = app_module.build_rulestripper_command({
         "max_depth": 6, "min_stem": 4, "leet_amb": 3,
         "workers": 0, "chunk_size": 0, "ascii_range": 3,
+        "exclude_aggressive_truncation": True,
         "output_name": "extracted.rule",
     }, tmp_path)
 
@@ -36,7 +37,42 @@ def test_rulestripper_builder_uses_shared_memory_runner_and_bounds(tmp_path, mon
     assert cmd[2] == str(ROOT / "programs" / "cli" / "run_rulestripper.py")
     assert str(base) in cmd and str(target) in cmd
     assert "--max-depth" in cmd and "6" in cmd
+    assert "--exclude-aggressive-truncation" in cmd
     assert "--no-color" in cmd
+
+
+def test_rulestripper_builder_enables_aggressive_truncation_filter_by_default(tmp_path, monkeypatch):
+    base = tmp_path / "base.txt"
+    target = tmp_path / "target.txt"
+    base.write_text("password\n", encoding="utf-8")
+    target.write_text("sswor\n", encoding="utf-8")
+    _set_upload(monkeypatch, "rulestripper_base", base)
+    _set_upload(monkeypatch, "rulestripper_target", target)
+
+    cmd, _ = app_module.build_rulestripper_command({}, tmp_path)
+    assert "--exclude-aggressive-truncation" in cmd
+    assert "--no-exclude-aggressive-truncation" not in cmd
+
+
+def test_rulestripper_builder_can_explicitly_allow_aggressive_truncation(tmp_path, monkeypatch):
+    base = tmp_path / "base.txt"
+    target = tmp_path / "target.txt"
+    base.write_text("password\n", encoding="utf-8")
+    target.write_text("sswor\n", encoding="utf-8")
+    _set_upload(monkeypatch, "rulestripper_base", base)
+    _set_upload(monkeypatch, "rulestripper_target", target)
+
+    cmd, _ = app_module.build_rulestripper_command({"exclude_aggressive_truncation": False}, tmp_path)
+    assert "--no-exclude-aggressive-truncation" in cmd
+    assert "--exclude-aggressive-truncation" not in cmd
+
+
+def test_rulestripper_ui_has_on_by_default_aggressive_truncation_toggle():
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    assert 'id="rulestripper-exclude-aggressive-truncation" type="checkbox" checked' in html
+    assert "On by default; disable to allow these operators." in html
+    assert "exclude_aggressive_truncation: $('rulestripper-exclude-aggressive-truncation').checked" in js
 
 
 def test_minimizer_builder_forwards_probe_options(tmp_path, monkeypatch):

@@ -4,8 +4,59 @@
 
 
 This page records implementation details that are useful when interpreting
-progress output. It is not a benchmark report and does not claim a universal
-speedup.
+progress output and profiling reports. Measurements are tied to the exact run,
+inputs and device stated below; they are not universal speed guarantees.
+
+## RULEST runtime profiling: enablement and interpretation
+
+RULEST has a dedicated execution profiler. Enable it with `--profile` on
+`programs/cli/run_rulest.py` (or set `RULEST_PROFILE=1` / `RULEST_CELF_PROFILE=1`
+for a caller that cannot pass CLI flags). The CLI switch enables both:
+
+- the unified `[PROFILE] Per-stage wall-clock breakdown`, which reports tracked
+  stage wall time, percentage of total runtime, throughput where a count and
+  unit are available, repeated-call counts, and an `Untracked / overhead` row;
+- detailed OpenCL event accounting, attached to GPU-stage rows when available:
+  host allocation, host enqueue, GPU kernel time, H2D, D2H, synchronization
+  wait, call count and average kernel time per call.
+
+The tracked wall-clock stages include Stage 0, Bloom build, Stage 1, Stage S,
+Stage 2, Stage 3, integrated minimization and CELF selection. The GPU event
+profile is collected by instrumented GPU paths; a skipped stage or a path that
+does not expose event data may have no GPU breakdown even though its wall time
+is still tracked.
+
+A profiling capture can be made from the repository root with the same BASE,
+TARGET and tuning arguments as the normal run:
+
+```bash
+set -o pipefail
+python programs/cli/run_rulest.py BASE.txt TARGET.txt --profile \
+  --output reports/rulest-profile.rule 2>&1 | tee reports/rulest-profile.log
+```
+
+Add the remaining production options to that command unchanged when reproducing
+a measured workload. `--topn-profile PATH` is different: it supplies an
+aggregate PCFG composition report to Top-N seed generation and does **not**
+enable execution profiling. Do not confuse the two options.
+
+GPU event totals require an OpenCL queue created with profiling enabled and
+available event timestamps. Synchronization wait is host wall time spent
+waiting for queued work and can overlap GPU kernel execution; do not add it to
+kernel time as if the buckets were disjoint. H2D/D2H represent transfer-event
+time, not all host-side preparation. The RULEST profiler does not sample
+process RSS, per-worker memory, Python allocation counts or OS page cache.
+Use an external process-tree memory sampler for those questions. Separately,
+the integrated minimizer emits a `[MINIMIZE] Phase timings:` line in current
+source builds; that line reports its internal CPU phases regardless of the
+global RULEST `--profile` table.
+
+The supplied `engine.log` run dated 2026-12-02 is a detailed progress log, not
+a complete `--profile` capture: its recorded command includes `--topn-profile`
+but not `--profile`, and it contains no `[PROFILE] Per-stage wall-clock`
+table. It supports timestamp-derived stage durations and progress-reporter
+throughput only. The run is documented separately below and must not be used
+to infer GPU-event breakdowns or peak RAM.
 
 ## RULEST GPU chain counting and BASE residency
 
@@ -95,17 +146,14 @@ generations through mutation/crossover. This avoids dedicating initial
 population slots to the Stage-S family while retaining its later search
 coverage.
 
-## SQLite minimization progress
+## Separate Concentrator processing path
 
-The minimizer's candidate-evaluation phases have known work counts and retain
-percentage progress bars. Inter-pass SQLite statements do not expose a reliable
-final work total, even though SQLite's progress handler reports virtual-machine
-(VM) instruction activity.
-
-The UI therefore creates an activity indicator lazily, on the first SQLite
-progress callback, and reports accumulated VM operations and elapsed time. It
-does not display an empty `/?` bar, invent a percentage, or leave a misleading
-`0/?` line for very short statements that finish before the first callback.
+Concentrator has its own large-ruleset functional-deduplication implementation.
+It is separate from both the integrated RULEST pipeline minimizer and the
+standalone Rule Minimizer CLI. Its implementation and progress reporting are
+documented in [Concentrator deduplication](CONCENTRATOR_DEDUPLICATION.md).
+Do not apply its storage or progress behavior to the Rule Minimizer timings
+reported on this page.
 
 ## RTX 3060 Ti profile report — 2026-12-06
 
@@ -219,7 +267,9 @@ been measured on the RTX 3060 Ti.
 
 The post-profile code changes have not been benchmarked on the user's physical
 RTX 3060 Ti yet. The numbers above describe the uploaded profile, not a claim
-that version 2.8.0 has already improved those measurements further.
+that version 2.8.0 has already improved those measurements further. Neither the
+profile summary nor the 2026-12-02 `engine.log` provides parent-process or
+worker-process peak RSS; neither can be used as a measured maximum-RAM figure.
 
 ## Additional RULEST engine run — 2026-12-02 (`engine.log`)
 
@@ -251,13 +301,24 @@ loader. They are **not** process RSS, peak resident memory or a measurement of
 the minimizer's private allocations. The log contains no peak-RAM or per-worker
 RSS measurement, so it cannot establish the run's maximum host-memory use.
 The two Bloom messages are separate initialization reports; do not add them
-together as if they were one measured allocation.
+together as if they were one measured allocation. The log also prints CELF GPU
+workspace sizing diagnostics (`batch=256`, `seen-scratch=438MB` at a reported
+VRAM estimate of about 2.0 GiB, and later `batch=512`, `seen-scratch=876MB` at
+about 4.2 GiB). These are workspace sizing messages, not a measurement of
+process RSS or proof that the full scratch values were simultaneously resident.
 
 The run enabled Stage 1, Stage S and Stage 2 (depths 2–8), while Stage 0 and
-Stage 3 were disabled. Top-N complementary seed generation was enabled. The
-`--target-hours 0.5` setting is not a 30-minute cap on the complete job: the
-startup summary explicitly marks Stage S as excluded from the time budget, and
-the overall process also includes minimization and output generation.
+Stage 3 were disabled. Top-N complementary seed generation was enabled and
+selection mode was `frequency`, not CELF/greedy. The `--target-hours 0.5`
+setting is not a 30-minute cap on the complete job: the startup summary
+explicitly marks Stage S as excluded from the search time budget, and the
+overall process also includes minimization and output generation.
+
+The visible numeric Stage-S progress bar itself ran for about 3:59; the full
+Stage-S section also includes approximately 15 seconds of seed injection and
+preparation. Similarly, the Stage-2 progress bar ran about 5:25, while its
+section spans approximately 5:28 from heading to completion. The table records
+the timed progress bars, not a profiler-attributed stage-wall-clock split.
 
 ### Stage timings and throughput
 
@@ -267,7 +328,7 @@ the overall process also includes minimization and output generation.
 | Stage 1 single-rule sweep | under 1 s in the visible progress output; 1.3 G combinations/s reported | 79,866 BASE words × 12,904 atomic rules; 3,534 unique rules passed the Bloom filter |
 | Stage S numeric seed pass | about 3:59; terminal progress rate 487.8 M combinations/s | 1,465,374 chains across eight depth levels (d2–d9); 627,226 unique seed chains passed the Bloom filter |
 | Stage 2 rule-chain search | about 5:25; terminal progress rate 174.2 M combinations/s | Depths d2–d8; final progress line reports 432,007 rules and 27,000,000 hits |
-| Functional minimization | about 1:21 | 1,029,737 candidates; 50 probes in seven progressive passes; 8 workers; in-memory offset indexing, no temporary database |
+| Functional minimization | about 1:21 | 1,029,737 candidates; 50 probes in seven progressive passes; 8 workers; in-memory offset-indexed rule corpus |
 | Final rule write + eight budget files | about 23 s | 792,940-rule output plus budgets 64, 250, 5,000, 25,000, 50,000, 150,000, 250,000 and 500,000 |
 
 The stage rates above are the rates printed by each progress reporter, not an
@@ -285,7 +346,7 @@ The minimizer reported:
 | Probe words | 50 |
 | Progressive pass layout | 8 + 8 + 8 + 8 + 8 + 8 + 2 probes |
 | Workers | 8 |
-| Indexing | In-memory offsets; no temporary database |
+| Indexing | In-memory offset-indexed rule corpus |
 | Rules kept | 792,940 |
 | Rules removed | 236,797 (23.0%) |
 | Wall time from minimizer start to `[MINIMIZE] Done` | about 81 s |
@@ -293,8 +354,17 @@ The minimizer reported:
 This log is direct evidence that this run used the in-memory offset-indexing
 path and completed the minimizer in roughly 1 minute 21 seconds. It does not
 show how much of that time was spent in each internal minimizer sub-phase, nor
-does it report a peak-RAM value. The SQLite-specific progress description above
-is therefore not a description of this particular run.
+does it report a peak-RAM value. The command line also lacks RULEST's `--profile` flag, so there is no unified
+`[PROFILE]` stage table or OpenCL event breakdown for this run. The current
+integrated minimizer source additionally emits a `[MINIMIZE] Phase timings:`
+line for setup, pool startup, initial/refinement signatures, sort/compact,
+final resolution, survivor rebuild and pool cleanup independently of the
+global `--profile` switch. That line is absent from this `engine.log` too, so
+this file cannot attribute the 81-second minimizer interval to those sub-phases;
+the log appears to come from a build that predates that sub-phase report or to
+have omitted it. No per-subphase timings can be reconstructed from the visible
+progress bars alone; the separate Concentrator implementation is documented
+outside the Rule Minimizer section.
 
 There is a one-rule accounting discrepancy in the log: the minimizer's own
 summary reports **236,797 removed** (which equals 1,029,737 − 792,940), while

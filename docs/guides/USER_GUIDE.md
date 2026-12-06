@@ -367,13 +367,25 @@ Common CLI options:
 | `-e`, `--exact-recovery` | Adds an exact TARGET recovery report. |
 | `-S`, `--seed` | Random seed for reproducibility. |
 | `-D`, `--debug` | Verbose logging. |
-| `-p`, `--profile` | Profiles stages and GPU CELF metrics. |
+| `-p`, `--profile` | Enables RULEST per-stage wall-clock profiling and detailed OpenCL event metrics (host allocation/enqueue, GPU kernel, H2D/D2H and synchronization wait). Use for tuning; it adds a small profiling overhead. |
 
 `--depth2-chains` through `--depth10-chains` let you override limits for individual depths. The full option list is available with:
 
 ```bash
 python programs/cli/run_rulest.py --help
 ```
+
+To save a profiler capture, add `--profile` to the same RULEST command and
+capture both output streams:
+
+```bash
+set -o pipefail
+python programs/cli/run_rulest.py BASE.txt TARGET.txt --profile \
+  --output reports/rulest-profile.rule 2>&1 | tee reports/rulest-profile.log
+```
+
+`--topn-profile PATH` is not the execution profiler: it supplies an aggregate
+PCFG composition report to Top-N seed generation.
 
 ---
 

@@ -4,6 +4,29 @@
 
 _No unreleased changes._
 
+## 2026-12-06 — RULEST profiling and performance documentation refresh
+
+- Documented the RULEST `--profile` switch, the unified per-stage wall-clock
+  table and the OpenCL event fields (host allocation/enqueue, kernel, H2D, D2H
+  and synchronization wait). Clarified that `--topn-profile` is a PCFG input,
+  not execution profiling.
+- Added the 2026-12-02 integrated RULEST run observations to the minimizer and
+  memory guides: 1,029,737 candidates, 50 progressive probes, eight workers,
+  offset-indexed in-memory processing and an approximately 81-second
+  minimization interval.
+- Distinguished loader-reported shared-memory reservations from process/worker
+  RSS and from separately logged Bloom/GPU workspace sizing messages.
+- Split Concentrator's independent large-ruleset deduplication notes into a
+  dedicated engineering page, keeping them separate from Rule Minimizer docs.
+- Updated minimizer memory documentation for the UTF-8 rule blob, offset table,
+  shared-memory workers, `memoryview` lookup and bounded signature compaction.
+- Removed obsolete storage-backend wording from the Rule Minimizer guide; the
+  standalone and integrated minimizers are documented as in-memory paths.
+- Marked the 2026-12-02 `engine.log` as a progress log rather than a complete
+  `--profile` capture because it contains no `[PROFILE]` table or OpenCL event
+  breakdown. Preserved distinct dated run reports without claiming a
+  cross-workload speedup.
+
 ## v2.8.0 — 2026-12-06
 
 ### Hashcat 8.1 A-string position validation
@@ -540,7 +563,7 @@ Commit: [686c69c](https://github.com/A113L/RULEOPS/commit/686c69c1dd8542141d8f73
 
 - Reworked the standalone and integrated minimizers to use compact NumPy records, fixed-width signatures, and source indexes.
 - Processed candidates in batches and refined signature collisions progressively.
-- Replaced the previous SQLite-backed large-input path with offset-indexed in-memory processing.
+- Moved minimizer candidate indexing to compact offset-indexed in-memory processing.
 - Added and updated minimizer tests.
 
 Commit: [19d10f4](https://github.com/A113L/RULEOPS/commit/19d10f41dcd1defca76bad2b4f112f7042289356)

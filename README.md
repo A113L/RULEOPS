@@ -195,6 +195,12 @@ python programs/minimizer.py celf_selected.rule --output final.rule --workers 4
 
 Each step is also available from the Control Center UI.
 
+For RULEST execution profiling, add `--profile` to the `run_rulest.py`
+command and capture the terminal output; see
+[`docs/engineering/PERFORMANCE_DIAGNOSTICS.md`](docs/engineering/PERFORMANCE_DIAGNOSTICS.md).
+The separate `--topn-profile` option only supplies PCFG metadata to seed
+budgeting.
+
 ### Curated rule-file candidates in RULEST CELF
 
 RULEST can add curated Hashcat rules directly to its CELF candidate pool. The

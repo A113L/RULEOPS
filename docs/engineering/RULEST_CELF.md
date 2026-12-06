@@ -72,7 +72,11 @@ Set `RULEST_CELF_PROFILE=1` (or enable the corresponding application profiling
 option) to collect winner snapshot and device-copy counts, GPU compaction calls
 and bytes, seen-bitmap clear work, and CPU-side heap / callback / winner-commit
 timings. A successful normal GPU run should show snapshot and compaction calls
-and substantially fewer `record` calls / `exact_record_scans`.
+and substantially fewer `record` calls / `exact_record_scans`. For a complete
+RULEST pipeline stage table and GPU event summaries across the GPU search
+stages, use `--profile`; the switches share the same underlying instrumentation
+but this CELF-specific section describes only the selection-specific counters.
+See [Performance diagnostics](PERFORMANCE_DIAGNOSTICS.md).
 
 The dead-seed batching change is covered by `tests/test_selection.py`, including
 randomized comparison against exact greedy selection. Hardware OpenCL benchmarking

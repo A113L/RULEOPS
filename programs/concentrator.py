@@ -33,7 +33,10 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from utilities.hashcat_rule_ops import apply_hashcat8_operator, apply_hashcat_string_insert
-from utilities.hashcat_rule_validation import is_valid_hashcat_rule_syntax, tokenize_hashcat_rule
+from utilities.hashcat_rule_validation import (
+    HASHCAT_MAX_RULE_LINE_BYTES, is_valid_hashcat_rule_syntax,
+    tokenize_hashcat_rule,
+)
 from utilities.hashcat_rule_format import (
     PRINTABLE_ASCII, OPERATOR_ARGS, ALL_OPERATORS, ALL_RULE_CHARS,
     TOKEN_REGEX, OPERATOR_REGEX, OPERATORS_REQUIRING_ARGS, expand_hashcat_rule,
@@ -203,7 +206,7 @@ CRACK_FOCUSED_TOKENS: List[str] = [tok for tok in [
 def _rule_tokens(rule: str) -> List[str]:
     """Tokenize a Hashcat rule, preserving complete AN<d>STR<d> operands."""
     parsed = tokenize_hashcat_rule(rule)
-    return list(parsed) if parsed is not None else TOKEN_REGEX.findall(rule)
+    return list(parsed) if parsed is not None else []
 
 
 def _has_banned_op(rule: str) -> bool:
@@ -568,7 +571,7 @@ def setup_opencl() -> bool:
         return False
 
 
-def gpu_validate_rules(rules_list: List[str], max_rule_length: int = 255) -> List[bool]:
+def gpu_validate_rules(rules_list: List[str], max_rule_length: int = HASHCAT_MAX_RULE_LINE_BYTES) -> List[bool]:
     """Validate rule-file syntax with the canonical parser, independent of hardware.
 
     This API name is retained for compatibility with the Concentrator pipeline.
@@ -586,7 +589,10 @@ def gpu_validate_rules(rules_list: List[str], max_rule_length: int = 255) -> Lis
             results.append(False)
             continue
         try:
-            within_buffer = len(rule.encode("utf-8")) <= max_rule_length
+            within_buffer = (
+                len(rule.encode("utf-8", errors="surrogateescape"))
+                <= min(int(max_rule_length), HASHCAT_MAX_RULE_LINE_BYTES)
+            )
         except UnicodeEncodeError:
             within_buffer = False
         results.append(within_buffer and is_valid_hashcat_rule(rule))
@@ -625,11 +631,16 @@ def process_single_file(filepath: str, max_rule_length: int) -> Tuple[Dict[str, 
                 if line.startswith('#'):
                     comment_lines += 1
                     continue
+                source_bytes = len(line.encode('utf-8', 'surrogateescape'))
+                if source_bytes > min(int(max_rule_length), HASHCAT_MAX_RULE_LINE_BYTES):
+                    continue
+                if not is_valid_hashcat_rule_syntax(line):
+                    continue
                 tokens = _rule_tokens(line)
                 if not tokens:
                     continue
                 clean = ''.join(tokens)
-                if not clean or len(clean.encode('utf-8', 'surrogateescape')) > max_rule_length:
+                if not clean:
                     continue
                 if _has_banned_op(clean):
                     continue
@@ -2306,7 +2317,8 @@ def inverse_mode_filter(
 
 def expand_rule(rule: str) -> str:
     """Return *rule* with each operator+args token separated by a space."""
-    return ' '.join(_rule_tokens(rule))
+    from utilities.hashcat_rule_format import expand_hashcat_rule
+    return expand_hashcat_rule(rule)
 
 
 def save_rules(
@@ -2332,10 +2344,21 @@ def save_rules(
     def _extract_rule(item) -> str:
         return item[0] if isinstance(item, tuple) else item
 
-    clean_data = [item for item in data if not _has_banned_op(_extract_rule(item))]
+    clean_data = []
+    for item in data:
+        rule = _extract_rule(item)
+        if _has_banned_op(rule) or not is_valid_hashcat_rule_syntax(rule):
+            continue
+        try:
+            output_line = expand_rule(rule) if STATE.output_format == 'expanded' else rule
+        except ValueError:
+            continue
+        if len(output_line.encode('utf-8', 'surrogateescape')) > HASHCAT_MAX_RULE_LINE_BYTES:
+            continue
+        clean_data.append(item)
     dropped = len(data) - len(clean_data)
     if dropped:
-        print_warning(f"save_rules: dropped {dropped:,} rule(s) containing banned operators.")
+        print_warning(f"save_rules: dropped {dropped:,} rule(s) that were invalid, CLI-only, banned, over 31 operations, or over 255 UTF-8 bytes.")
     if not clean_data:
         print_error("No producible rules to save after banned-op filter!")
         return False
@@ -2947,14 +2970,17 @@ def interactive_mode() -> Optional[Dict]:
         max_rule_len  = 0
         for fp in all_fps[:10]:
             try:
-                with open(fp, 'r', errors='ignore') as fh:
+                with open(fp, 'r', encoding='utf-8', errors='surrogateescape') as fh:
                     for line in fh:
                         line = line.rstrip('\r\n')
-                        if not line or not line.strip() or line.lstrip().startswith('#') or len(line.encode('utf-8', 'surrogateescape')) > 100:
+                        if not line or not line.strip() or line.lstrip().startswith('#'):
+                            continue
+                        source_bytes = len(line.encode('utf-8', 'surrogateescape'))
+                        if source_bytes > HASHCAT_MAX_RULE_LINE_BYTES or not is_valid_hashcat_rule_syntax(line):
                             continue
                         total_rules += 1
                         unique_rules.add(line)
-                        max_rule_len = max(max_rule_len, len(line))
+                        max_rule_len = max(max_rule_len, source_bytes)
             except OSError:
                 continue
 
@@ -2964,7 +2990,7 @@ def interactive_mode() -> Optional[Dict]:
         print(f"  Sampled rules:  {total_rules}")
         print(f"  Est. total:     {est_total:,}")
         print(f"  Unique sample:  {len(unique_rules)}")
-        print(f"  Max rule len:   {max_rule_len}")
+        print(f"  Max input line: {max_rule_len} UTF-8 bytes")
 
         if est_total < 1000:
             recommended_mode = 'combo'
@@ -3045,9 +3071,9 @@ def interactive_mode() -> Optional[Dict]:
     while True:
         try:
             n = int(input(f"{Colors.YELLOW}Max rule line length in UTF-8 bytes [255]: {Colors.END}") or '255')
-            if n > 0:
+            if 1 <= n <= HASHCAT_MAX_RULE_LINE_BYTES:
                 settings['max_length'] = n; break
-            print_error("Positive number required.")
+            print_error(f"Enter a value between 1 and {HASHCAT_MAX_RULE_LINE_BYTES} bytes.")
         except ValueError:
             print_error("Invalid number.")
 
@@ -3255,7 +3281,7 @@ if __name__ == '__main__':
         parser.add_argument('-gt', '--generate_target', type=int, default=10000)
         parser.add_argument('-ml', '--markov_length',   nargs='+', type=int, default=None)
         parser.add_argument('-d',  '--use_disk',        action='store_true')
-        parser.add_argument('-m',  '--max_length',      type=int, default=255, help='Maximum source-line length in UTF-8 bytes (default: 255); Hashcat still limits each rule to 31 operations.')
+        parser.add_argument('-m',  '--max_length',      type=int, default=HASHCAT_MAX_RULE_LINE_BYTES, help=f'Maximum source-line length in UTF-8 bytes (default: {HASHCAT_MAX_RULE_LINE_BYTES}); Hashcat still limits each rule to 31 operations.')
         parser.add_argument('--temp-dir',  default=None)
         parser.add_argument('--in-memory', action='store_true')
         parser.add_argument('--no-gpu',    action='store_true')
@@ -3280,6 +3306,8 @@ if __name__ == '__main__':
                              help='Auto-confirm prompts (e.g. large functional-redundancy runs)')
 
         args = parser.parse_args()
+        if not 1 <= args.max_length <= HASHCAT_MAX_RULE_LINE_BYTES:
+            parser.error(f"--max_length must be between 1 and {HASHCAT_MAX_RULE_LINE_BYTES} UTF-8 bytes")
 
         if args.markov_length is None:
             args.markov_length = [1, 3]

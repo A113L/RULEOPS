@@ -1289,9 +1289,12 @@ def _celf_candidate_is_eligible(rule: str) -> bool:
     tokens = split_rule_chain(rule)
     if not tokens:
         return False
-    encoded_size = sum(len(token) for token in tokens) + max(0, len(tokens) - 1)
+    try:
+        encoded_size = len(rule.encode("utf-8", errors="surrogateescape"))
+    except UnicodeEncodeError:
+        return False
     return (
-        encoded_size <= MAX_CHAIN_STRING_LEN - 2
+        encoded_size <= MAX_CHAIN_STRING_LEN - 1
         and len(tokens) <= MAX_HASHCAT_CHAIN
         and HashcatRuleValidator.validate_rule_for_gpu(rule)
     )

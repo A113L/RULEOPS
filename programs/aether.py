@@ -1195,7 +1195,7 @@ class RulePerformanceTester:
         self.max_rule_len = 256
         self.max_result_len = 512
         print(f"{Colors.CYAN}Max word length: {self.max_word_len}{Colors.END}")
-        print(f"{Colors.CYAN}Max rule length: {self.max_rule_len}{Colors.END}")
+        print(f"{Colors.CYAN}Rule line limit: 255 UTF-8 bytes (packed stride: {self.max_rule_len} bytes incl. NUL){Colors.END}")
         print(f"{Colors.CYAN}Max result length: {self.max_result_len}{Colors.END}")
     
     @staticmethod

@@ -55,7 +55,24 @@ After deduplication within each group: `text=690`, `emoji=2,799`, `symbols=1,235
 
 After rotation and global deduplication, the generator produces **5,775 unique UTF-8 payloads**. Hashcat 8.1 validates A-string positions in bytes: for a payload of `L` bytes, legal insertion positions are `0` through `36 − L`, plus append `z`. The complete inventory therefore contains **196,810 valid positional rules**.
 
-## 4. Complete Group Lists
+## 4. Terminal A-String Chain Policy
+
+Stage S continues to evaluate standalone A-string insertion rules. When
+Bloom-positive A-string atoms enter Stage 2 or the Stage-3 genetic algorithm,
+newly generated chains use them only as the final operation: ordinary rule
+operations form the prefix and one A-string insertion is appended at the end.
+This prevents later truncation/overwrite operations such as `x` or `O` from
+modifying the inserted text.
+
+Existing chains are never reordered to achieve this policy. An imported seed
+chain or composite pool entry containing A is accepted only when its A
+operation is already terminal within that entry; otherwise it is excluded
+from Stage 2 / GA. During GA crossover or mutation,
+if an A atom is introduced before an existing suffix, that suffix is discarded
+rather than moving A across operations, because reordering would change rule
+semantics. Ordinary-only chains remain unchanged.
+
+## 5. Complete Group Lists
 
 The following blocks preserve every value from the exported generator inventory. Plain-text payloads are listed as-is; Unicode collections include both the `U+XXXX` identifier and the corresponding character.
 
@@ -6172,7 +6189,7 @@ U+0C39	హ
 U+0CB9	ಹ
 ```
 
-## 5. A-String Generation Positions
+## 6. A-String Generation Positions
 
 Each payload is inserted at every legal byte position (0 through `36 − UTF-8 byte length`) and at append position `z`. The total number of positional rules varies by payload length:
 
@@ -6185,7 +6202,7 @@ All groups and lists above are taken from the generator code in the supplied arc
 
 The document is UTF-8 encoded.
 
-## 6. Rule-File Serialization and Limits
+## 7. Rule-File Serialization and Limits
 
 The generator writes safe payloads as literal UTF-8 inside the `A` operator's
 chosen delimiter. This avoids inflating ordinary phrases, emoji and scripts
@@ -6199,7 +6216,8 @@ Unicode code points. A complete rule chain must stay within Hashcat's 31
 operation limit. Stage 2 generation, GA breeding and CELF preflight now enforce
 that aggregate budget so overlong chains are not exported as invalid rules.
 
-The Concentrator separately allows input rule lines up to 255 UTF-8 bytes by
-default. This source-line buffer limit must not be confused with Hashcat's
-31-operation limit: a syntactically valid A-string rule line can be longer
-than 31 characters while still containing no more than 31 rule operations.
+All RULEOPS rule-file consumers enforce a default source-line limit of 255
+UTF-8 bytes (excluding CR/LF); Concentrator can choose a lower input limit but
+cannot raise the shared default. This source-line safety limit is independent
+of Hashcat's 31-operation limit: a valid A-string line can be longer than 31
+characters while still containing no more than 31 operations.

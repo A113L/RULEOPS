@@ -79,7 +79,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from utilities.hashcat_rule_ops import apply_hashcat8_operator, apply_hashcat_string_insert
-from utilities.hashcat_rule_validation import tokenize_hashcat_rule
+from utilities.hashcat_rule_validation import parse_hashcat_rule, tokenize_hashcat_rule
 
 try:
     from tqdm import tqdm
@@ -921,10 +921,13 @@ def read_rules(path: str) -> List[str]:
     """
     rules: List[str] = []
     try:
-        with open(path, encoding='utf-8', errors='ignore') as fh:
+        with open(path, encoding='utf-8', errors='surrogateescape') as fh:
             for line in fh:
                 r = line.rstrip('\r\n')
-                if r and not r.startswith('#'):
+                if not r or r.startswith('#'):
+                    continue
+                parsed = parse_hashcat_rule(r)
+                if parsed.valid and not parsed.cli_only:
                     rules.append(r)
     except FileNotFoundError:
         print(red(f"[ERROR] Rule file not found: {path}"), file=sys.stderr)
@@ -1475,6 +1478,10 @@ def main() -> None:
 
     # ── --debug-rule: trace one rule and exit ─────────────────────────
     if args.debug_rule is not None:
+        parsed_debug_rule = parse_hashcat_rule(args.debug_rule)
+        if not parsed_debug_rule.valid or parsed_debug_rule.cli_only:
+            print(red(parsed_debug_rule.reason or "Invalid Hashcat -r rule (max 31 operations, max 255 UTF-8 bytes)."), file=sys.stderr)
+            sys.exit(2)
         debug_rule(args.debug_rule, probe, multibyte=args.multibyte)
         sys.exit(0)
 

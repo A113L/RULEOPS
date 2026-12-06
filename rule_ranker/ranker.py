@@ -5,7 +5,7 @@ Ranker v6.0 – GPU-Accelerated Hashcat Rule Ranking
 Multi-Pass MAB with Early Elimination for large rule sets.
 Optionally runs in legacy exhaustive mode (v3.2).
 All GPU‑compatible Hashcat rules are implemented.
-MAX_RULE_LEN = 255, comprehensive rule application.
+MAX_RULE_LEN = 255 UTF-8 source bytes per rule (shared RULEOPS input contract).
 
 Changelog v6.0 (architecture/correctness fixes):
 - Independent per-rule GPU fingerprint tables; no shared uniqueness bitmap or race-order credit.
@@ -50,6 +50,7 @@ from time import time
 
 from utilities.hashcat_rule_validation import (
     HASHCAT_MAX_RULE_OPERATIONS,
+    HASHCAT_MAX_RULE_LINE_BYTES,
     RULEST_GPU_OPERATORS,
     should_exclude_rule as _shared_should_exclude_rule,
     validate_rule_for_gpu as _shared_validate_rule_for_gpu,
@@ -76,7 +77,7 @@ from .hashing import (
 # ====================================================================
 MAX_WORD_LEN = 256                # Maximum length of a base word
 MAX_OUTPUT_LEN = 512              # Maximum length of a transformed word
-MAX_RULE_LEN = 255                # Increased to support any Hashcat rule
+MAX_RULE_LEN = HASHCAT_MAX_RULE_LINE_BYTES  # Fixed row capacity in UTF-8 bytes
 MAX_RULES_IN_BATCH = 1024
 LOCAL_WORK_SIZE = 256
 
@@ -491,7 +492,7 @@ def load_rules(path):
     if invalid_count > 0:
         print(f"{yellow('Warning:')} {cyan(f'{invalid_count:,}')} rules were skipped because they are not GPU-compatible (rulest validator).")
     if overlong_count > 0:
-        print(f"{yellow('Warning:')} {cyan(f'{overlong_count:,}')} rules longer than {MAX_RULE_LEN} characters were skipped (no truncation).")
+        print(f"{yellow('Warning:')} {cyan(f'{overlong_count:,}')} rules longer than {MAX_RULE_LEN} UTF-8 bytes were skipped (no truncation).")
     print(f"{green('Loaded')} {cyan(f'{len(rules_list):,}')} {bold('valid rules.')}")
     return rules_list
 
@@ -562,6 +563,10 @@ def encode_rule_fixed(rule_str, rule_id, max_rule_len=MAX_RULE_LEN):
     """
     rule_bytes = rule_str.encode('utf-8', errors='surrogateescape')
     rule_len = len(rule_bytes)
+    if rule_len > max_rule_len:
+        raise ValueError(
+            f"Rule is {rule_len} UTF-8 bytes; the GPU row limit is {max_rule_len} bytes."
+        )
     encoded = np.zeros(max_rule_len, dtype=np.uint8)
     encoded[:rule_len] = np.frombuffer(rule_bytes, dtype=np.uint8, count=rule_len)
     return encoded
@@ -2725,7 +2730,7 @@ def main(argv=None):
     else:
         print(f"{bold('MULTI-PASS MAB MODE – Early Elimination')}")
     print(f"{green('=' * 80)}")
-    print(f"{blue('GPU Rules:')} Validated Hashcat-compatible subset with {MAX_RULE_LEN}‑char support")
+    print(f"{blue('GPU Rules:')} Validated Hashcat-compatible subset with {MAX_RULE_LEN} UTF-8-byte rule support")
     print(f"{blue('Fingerprinting:')} FNV-1a-64 with independent per-rule open-addressing tables")
     print(f"{blue('Validation:')} Rules are filtered using rulest’s HashcatRuleValidator (banned ops excluded)")
     print(f"{blue('MAB sampling:')} fresh stratified wordlist samples per trial")

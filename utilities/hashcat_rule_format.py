@@ -69,19 +69,28 @@ def expand_hashcat_rule(rule: str) -> str:
     Existing spaces are treated as Expanded-format separators, so the helper
     is idempotent for already-expanded rules.
     """
-    from utilities.hashcat_rule_validation import tokenize_hashcat_rule
+    from utilities.hashcat_rule_validation import parse_hashcat_rule
 
     text = str(rule)
-    atoms = tokenize_hashcat_rule(text)
-    if atoms is not None:
-        return ' '.join(atoms)
-    return ' '.join(TOKEN_REGEX.findall(text))
+    parsed = parse_hashcat_rule(text)
+    if not parsed.valid or parsed.cli_only:
+        raise ValueError(parsed.reason or "Rule is not valid in a Hashcat -r rule file.")
+    return ' '.join(operator + args for operator, args in parsed.signatures)
 
 
 def format_hashcat_rule(rule: str, output_format: str = 'line') -> str:
     """Format one rule as compact ``line`` or token-spaced ``expanded``."""
+    from utilities.hashcat_rule_validation import parse_hashcat_rule
+
+    text = str(rule)
     if output_format == 'line':
-        return str(rule)
-    if output_format == 'expanded':
-        return expand_hashcat_rule(str(rule))
-    raise ValueError(f"Unsupported Hashcat rule output format: {output_format}")
+        formatted = text
+    elif output_format == 'expanded':
+        formatted = expand_hashcat_rule(text)
+    else:
+        raise ValueError(f"Unsupported Hashcat rule output format: {output_format}")
+    parsed = parse_hashcat_rule(formatted)
+    if not parsed.valid or parsed.cli_only:
+        raise ValueError(parsed.reason or "Rule is not valid in a Hashcat -r rule file.")
+    return formatted
+

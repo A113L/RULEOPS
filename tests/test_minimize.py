@@ -265,3 +265,125 @@ def test_final_collision_resolution_aborts_cleanly_on_early_quit(monkeypatch):
 
     assert completed is False
     assert keep_mask.tolist() == [False, False]
+
+
+def test_shared_rule_blob_keeps_offsets_and_decodes_without_bytes_slice():
+    import rulest.minimize as minimize_module
+
+    info = minimize_module._build_rule_blob(["l", "ąż", "s a@"], shared=True)
+    shm, rule_count, blob_size = info
+    try:
+        assert rule_count == 3
+        assert blob_size == len("lążs a@".encode("utf-8"))
+        assert isinstance(minimize_module._minimize_rule_blob, memoryview)
+        assert minimize_module._rule_at(0) == "l"
+        assert minimize_module._rule_at(1) == "ąż"
+        assert minimize_module._rule_at(2) == "s a@"
+        # Shared-memory-backed offsets and blob are views, not independent
+        # per-rule byte/string arrays.
+        assert minimize_module._minimize_rule_blob.obj is shm.buf.obj
+    finally:
+        minimize_module._release_rule_blob()
+
+
+def test_signature_parse_limit_does_not_encode_the_complete_rule():
+    import rulest.minimize as minimize_module
+
+    class NoEncodeRule(str):
+        def encode(self, *args, **kwargs):
+            raise AssertionError("the complete rule should not be encoded for parse_limit")
+
+    signature, kind = minimize_module._probe_chunk_signature_raw(
+        NoEncodeRule("l"), ["ABC"], 0, 1
+    )
+    assert kind == minimize_module._SUPPORTED_KIND
+    assert len(signature) == 16
+
+
+def test_signature_record_sort_is_in_place_without_lexsort(monkeypatch):
+    import numpy as np
+    import rulest.minimize as minimize_module
+
+    records = np.zeros(3, dtype=minimize_module._record_dtype(3))
+    records["kind"] = [1, 0, 0]
+    records["sig"] = [b"b" * 16, b"c" * 16, b"a" * 16]
+
+    def no_lexsort(*args, **kwargs):
+        raise AssertionError("in-place sort should not allocate a lexsort index array")
+
+    monkeypatch.setattr(minimize_module.np, "lexsort", no_lexsort)
+    minimize_module._sort_signature_records(records)
+    keys = [(int(row["kind"]), bytes(row["sig"])) for row in records]
+    assert keys == sorted(keys)
+
+
+def test_low_memory_final_resolution_preserves_winner_and_unsupported_rules():
+    import numpy as np
+    import rulest.minimize as minimize_module
+
+    rules = ["zz", "bb", "aa", "zeta", "alpha", "Q", "M"]
+    counter = Counter({"zz": 5, "bb": 10, "aa": 10, "zeta": 7, "alpha": 7, "Q": 1, "M": 1})
+    records = np.zeros(len(rules), dtype=minimize_module._record_dtype(len(rules)))
+    records["idx"] = np.arange(len(rules), dtype=records.dtype["idx"])
+    records["kind"] = [0, 0, 0, 0, 0, 1, 1]
+    records["sig"] = [
+        b"a" * 16, b"a" * 16, b"a" * 16,
+        b"b" * 16, b"b" * 16,
+        b"c" * 16, b"c" * 16,
+    ]
+    records["hits"] = [5, 10, 10, 7, 7, 1, 1]
+    records["depth"] = [1, 2, 1, 1, 1, 1, 1]
+    keep_mask = np.zeros(len(rules), dtype=np.bool_)
+
+    assert minimize_module._resolve_final_collisions(
+        records, len(records), rules, counter, keep_mask
+    )
+    assert [rules[i] for i in np.flatnonzero(keep_mask)] == ["aa", "alpha", "Q", "M"]
+
+
+def test_minimizer_bypasses_the_large_process_local_rule_lru_cache():
+    import rulest.minimize as minimize_module
+
+    cached_applier = minimize_module._MINIMIZER_CACHED_RULE_APPLIER
+    cached_applier.cache_clear()
+    assert minimize_module._apply_compiled_chain(["l", "u"], "AbC") == "ABC"
+    assert cached_applier.cache_info().currsize == 0
+
+    # The stage drops entries left behind by earlier pipeline work, then stays
+    # uncached during its bulk rule/probe loop.
+    cached_applier("l", "AbC")
+    assert cached_applier.cache_info().currsize == 1
+    result = minimize_module.minimize_by_signature(Counter({"l": 1}), ["abc"])
+    assert result == Counter({"l": 1})
+    assert cached_applier.cache_info().currsize == 0
+
+    # The GA public helper retains its historical cached behavior.
+    minimize_module.compute_rule_signature_hash("l", ["AbC"])
+    assert cached_applier.cache_info().currsize > 0
+    cached_applier.cache_clear()
+
+
+def test_minimizer_shared_rule_blob_is_attachable_from_spawn_worker():
+    import multiprocessing as mp
+    import rulest.minimize as minimize_module
+
+    if "spawn" not in mp.get_all_start_methods():
+        return
+
+    info = minimize_module._build_rule_blob(["l", "u", "s a@"], shared=True)
+    shm, rule_count, blob_size = info
+    pool = None
+    try:
+        pool = mp.get_context("spawn").Pool(
+            processes=1,
+            initializer=minimize_module._minimize_worker_init,
+            initargs=(['ABC'], shm.name, rule_count, blob_size),
+        )
+        result = pool.map(minimize_module._minimize_worker_initial, [(0, 3, 0, 1)])
+        assert len(result[0][1]) == 16 * 3
+        assert len(result[0][2]) == 3
+    finally:
+        if pool is not None:
+            pool.close()
+            pool.join()
+        minimize_module._release_rule_blob()

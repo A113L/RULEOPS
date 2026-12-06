@@ -4,8 +4,59 @@
 
 
 This page records implementation details that are useful when interpreting
-progress output. It is not a benchmark report and does not claim a universal
-speedup.
+progress output and profiling reports. Measurements are tied to the exact run,
+inputs and device stated below; they are not universal speed guarantees.
+
+## RULEST runtime profiling: enablement and interpretation
+
+RULEST has a dedicated execution profiler. Enable it with `--profile` on
+`programs/cli/run_rulest.py` (or set `RULEST_PROFILE=1` / `RULEST_CELF_PROFILE=1`
+for a caller that cannot pass CLI flags). The CLI switch enables both:
+
+- the unified `[PROFILE] Per-stage wall-clock breakdown`, which reports tracked
+  stage wall time, percentage of total runtime, throughput where a count and
+  unit are available, repeated-call counts, and an `Untracked / overhead` row;
+- detailed OpenCL event accounting, attached to GPU-stage rows when available:
+  host allocation, host enqueue, GPU kernel time, H2D, D2H, synchronization
+  wait, call count and average kernel time per call.
+
+The tracked wall-clock stages include Stage 0, Bloom build, Stage 1, Stage S,
+Stage 2, Stage 3, integrated minimization and CELF selection. The GPU event
+profile is collected by instrumented GPU paths; a skipped stage or a path that
+does not expose event data may have no GPU breakdown even though its wall time
+is still tracked.
+
+A profiling capture can be made from the repository root with the same BASE,
+TARGET and tuning arguments as the normal run:
+
+```bash
+set -o pipefail
+python programs/cli/run_rulest.py BASE.txt TARGET.txt --profile \
+  --output reports/rulest-profile.rule 2>&1 | tee reports/rulest-profile.log
+```
+
+Add the remaining production options to that command unchanged when reproducing
+a measured workload. `--topn-profile PATH` is different: it supplies an
+aggregate PCFG composition report to Top-N seed generation and does **not**
+enable execution profiling. Do not confuse the two options.
+
+GPU event totals require an OpenCL queue created with profiling enabled and
+available event timestamps. Synchronization wait is host wall time spent
+waiting for queued work and can overlap GPU kernel execution; do not add it to
+kernel time as if the buckets were disjoint. H2D/D2H represent transfer-event
+time, not all host-side preparation. The RULEST profiler does not sample
+process RSS, per-worker memory, Python allocation counts or OS page cache.
+Use an external process-tree memory sampler for those questions. Separately,
+the integrated minimizer emits a `[MINIMIZE] Phase timings:` line in current
+source builds; that line reports its internal CPU phases regardless of the
+global RULEST `--profile` table.
+
+The supplied `engine.log` run dated 2026-12-02 is a detailed progress log, not
+a complete `--profile` capture: its recorded command includes `--topn-profile`
+but not `--profile`, and it contains no `[PROFILE] Per-stage wall-clock`
+table. It supports timestamp-derived stage durations and progress-reporter
+throughput only. The run is documented separately below and must not be used
+to infer GPU-event breakdowns or peak RAM.
 
 ## RULEST GPU chain counting and BASE residency
 
@@ -95,131 +146,256 @@ generations through mutation/crossover. This avoids dedicating initial
 population slots to the Stage-S family while retaining its later search
 coverage.
 
-## SQLite minimization progress
+## Separate Concentrator processing path
 
-The minimizer's candidate-evaluation phases have known work counts and retain
-percentage progress bars. Inter-pass SQLite statements do not expose a reliable
-final work total, even though SQLite's progress handler reports virtual-machine
-(VM) instruction activity.
+Concentrator has its own large-ruleset functional-deduplication implementation.
+It is separate from both the integrated RULEST pipeline minimizer and the
+standalone Rule Minimizer CLI. Its implementation and progress reporting are
+documented in [Concentrator deduplication](CONCENTRATOR_DEDUPLICATION.md).
+Do not apply its storage or progress behavior to the Rule Minimizer timings
+reported on this page.
 
-The UI therefore creates an activity indicator lazily, on the first SQLite
-progress callback, and reports accumulated VM operations and elapsed time. It
-does not display an empty `/?` bar, invent a percentage, or leave a misleading
-`0/?` line for very short statements that finish before the first callback.
+## Current post-acceleration RULEST profile — 2026-12-05 (`engine(1).log`)
 
-## RTX 3060 Ti profile report — 2026-12-06
+This is the current reference run for performance diagnostics. It is the
+user-supplied execution-profile log dated **2026-12-05 22:31:59–23:02:18** and
+was launched with `--profile`. It supersedes the older pre-acceleration
+observations as the current performance reference. Do not copy the older
+`engine.log` timings into current benchmark tables.
 
-The following measurements are from one user-supplied `--profile` run on an
-NVIDIA GeForce RTX 3060 Ti (38 compute units, approximately 4.2 GiB reported
-available VRAM). The inputs were 79,866 BASE words and 12,914,187 TARGET words;
-the run used 256 MiB Bloom storage, 196,810 Hashcat-valid A-string rules,
-Stage-2 depths 2–8, and a GA population of 800 over 400 generations. These are
-observed run values, not a controlled multi-run benchmark.
+### Workload and configuration
 
-| Stage / pass | Observed throughput | Prior user baseline | Ratio |
-|---|---:|---:|---:|
-| Stage 1 single-rule sweep | 3.405 G combinations/s | 0.900 G/s | 3.78× |
-| Stage S numeric seed pass (terminal rate) | 1.4 G combinations/s | 0.500 G/s | 2.80× |
-| Stage 2 rule-chain search | 1.3 G combinations/s | 0.250 G/s | 5.20× |
-| Stage 3 GA evolution (generation progress rate) | 33.3 M combinations/s | 20.0 M/s | 1.67× |
+| Item | Observed value |
+|---|---:|
+| GPU | NVIDIA GeForce RTX 3060 Ti; 38 compute units; approximately 4.2 GB reported VRAM |
+| BASE | 79,866 words |
+| TARGET | 14,344,373 words |
+| External seed file | 50,000 lines scanned; 49,813 accepted; 1 invalid; 186 over depth |
+| Top-N source | 12,720,136 target passwords analysed; up to 150,000 seeds configured |
+| Token-Strip | enabled; 12 workers; exact Python-set membership using the POSIX fork/COW path |
+| Stage S | enabled; families A–Q plus A-string insertion; curated A-string candidate cap 196,810 |
+| Stage 1 | enabled; single-rule GPU sweep |
+| Stage 2 | enabled; chain search at depths 2–8 |
+| Stage 3 | enabled; GA population 800, 400 generations, 15% elite |
+| Selection | greedy CELF over the real TARGET; unbounded saturation budget; `cost_alpha=0` |
+| Minimization | enabled; 50 probes; progressive groups of `8+8+8+8+8+8+2`; 12 workers |
+| Output | expanded rules; eight budget cuts from 64 through 250,000 rules |
 
-The geometric mean of the Stage-S and Stage-2 ratios is **3.82×**, which is
-reasonably described as roughly fourfold for those two GPU search passes. Across
-Stage S, Stage 2 and GA together, the geometric mean is **2.89×**; the GA result
-must not be reported as fourfold. Stage 1 is a separate single-rule pass and
-its 3.78× ratio is shown independently. The Stage-S A-string subpass scanned
-15,718,427,460 BASE×rule combinations in about four seconds (approximately
-3.9 G combinations/s) and promoted 23,450 unique Bloom-positive A-string atoms.
+`--topn-profile reports/pcfg.rockyou.json` and
+`--select-cost-profile reports/pcfg.rockyou.json` provide corpus-composition
+metadata. They are distinct from `--profile`, which enables execution timing.
+The run marks Stage 0 and Stage S as excluded from the `--target-hours 0.5`
+search budget; their wall time is nevertheless part of the end-to-end runtime.
 
-### Wall-clock profile
+### End-to-end wall-clock profile
 
-| Phase | Wall time | Share of 36:41 total |
-|---|---:|---:|
-| CELF greedy selection | 8:40 | 23.7% |
-| Functional minimization | 8:21 | 22.8% |
-| Stage 3 GA | 5:37 | 15.3% |
-| Stage 2 chain search | 5:20 | 14.6% |
-| Stage 0 Token-Strip | 3:33 | 9.7% |
-| Stage S seed extraction | 2:48 | 7.7% |
-| Bloom build | 0:10 | 0.5% |
-| Stage 1 single-rule search | under one second | under 0.1% |
-| Untracked / overhead | 2:08 | 5.8% |
+The unified profiler reports **30:00 (1,800.8 s)** of engine wall time. The
+outer WEB wrapper reports **1,819.1 s (30:19.1)** to process exit; that includes
+about 18.3 s outside the engine's tracked total. The following table is the
+profiler's own stage breakdown. Rounded display times and shares are preserved
+from the log; exact durations are included where the stage also emitted them.
 
-Stage 2's 5:20 wall time is not a GPU-kernel stall. Its visible chain-search
-progress bar ran for about 2:29, while the full Stage-2 profiler interval was
-5:20; roughly 2:51 was therefore spent before/around the visible GPU sweep in
-candidate preparation, validation, seed import, weighted pool construction,
-rule indexing and orchestration. The GPU profile recorded 100.711 seconds of
-OpenCL kernel time over 2,357 calls, 1.189 seconds of host enqueue and
-negligible H2D/D2H payload transfer. The 99.906-second synchronization-wait
-figure overlaps device execution and must not be added to kernel time. The
-kernel itself is not what explains the pause at the Stage-2 heading.
+| Stage / phase | Wall time | Share | Logged throughput / note |
+|---|---:|---:|---|
+| Selection (CELF greedy) | 12:07 (727.82 s) | 40.4% | 1,775.5 candidates/s |
+| Stage 3 — Genetic Algorithm | 5:43 (343.69 s) | 19.1% | 1.2 generations/s; 400 generations |
+| Stage 0 — Token-Strip | 3:41 (221.17 s) | 12.3% | 64,857.9 target words/s |
+| Stage S — Seed Extraction | 3:07 (187.29 s) | 10.4% | 11,917.2 rules/chains/s |
+| Stage 2 — Rule Chain Search | 2:07 (127.15 s) | 7.1% | 3,757.3 chains/s |
+| Minimization (dedup) | 1:05 (65.04 s) | 3.6% | 24,792.6 rules/s |
+| Bloom filter build | 0:04 (4.62 s) | 0.3% | 3,105,953 words/s |
+| Stage 1 — Single Rule Search | under 1 s (0.31 s) | 0.0% | 3.328 G combinations/s |
+| Untracked / overhead | 2:03 | 6.9% | Not attributed to a named stage |
+| **Total** | **30:00 (1,800.8 s)** | **100.0%** | |
 
-At the point where the log entered Stage 2, the depth budget requested
-1,920,951 generated chain candidates across d2–d8. The 535,157
-`seed_chains_total` value is a separate set of explicit imported seed chains,
-not an additional part of the depth budget. The older log's fields
-`STAGE0=400,701`, `Top-N=89,288`, `custom=55,613` and
-`S0-in-seed-pool=410,211` were overlapping provenance counts; they must not be
-summed as if they were disjoint. Version 2.8.0 reports exclusive provenance
-buckets (Top-N > custom > Stage-0 > other), plus the unique seed-chain total.
-It also reports Bloom-positive A-string atoms separately from A-containing
-chain seeds. In this run Stage S promoted 23,450 A-string atoms; 319,203 of
-the Bloom-positive Stage-2 chain rules contained A-string operations.
-Stage-S A-string atoms remain eligible as Stage-2 chain atoms and later GA
-mutation/crossover inputs, but are deliberately excluded from GA
-generation-zero individuals.
+The priority order is now clear: CELF selection is the largest cost by a wide
+margin, followed by GA, Stage 0 and Stage S. The integrated minimizer is 3.6%
+of this run, so further minimizer-only speedups have a limited effect on total
+runtime unless the workload or the user's RAM constraints differ materially.
 
-Version 2.8.0 prepares the Stage-2 atom byte-cost classes and cumulative
-weighted-pick tables once per run rather than re-parsing and re-summing them
-for every sampled token. The same weighted selection and aggregate 31-byte
-Hashcat-operation budget are preserved. Activity heartbeats now cover atomic
-pool validation, seed import, bucket preparation, per-depth chain generation
-and GPU rule/index preparation, making this formerly quiet preparation work
-visible before the Stage-2 scan bar begins.
+### Search stages and output
 
-### Minimization and GA analysis
+- **Stage 0:** scanned 14,344,373 TARGET words against 79,866 BASE words with
+  12 workers. It extracted 605,988 rules. The log identifies exact Python-set
+  membership and the POSIX fork/COW fast path.
+- **Top-N:** analysed 12,720,136 target passwords and retained 83,191 new seeds
+  from 120,051 generated candidates (36,641 Stage-0 duplicates and 219 other
+  duplicates skipped).
+- **Stage 1:** scanned 1,042,091,568 BASE×atomic-rule combinations in 0.31 s;
+  6,789 unique rules passed the Bloom filter.
+- **Stage S A-string pass:** selected 5,775 payloads and evaluated the curated
+  196,810 valid positional rules over 15,718,427,460 combinations in about
+  four seconds. 27,817 unique A-string rules passed the Bloom filter.
+- **Stage S numeric/pattern pass:** generated 2,034,975 chains across eight
+  depth levels (d2–d9). The complete Stage-S wall interval was 187.29 s.
+- **Stage 2:** searched rule chains at depths d2–d8; the complete stage took
+  127.15 s.
+- **Stage 3:** ran 400 generations with population 800 and 15% elite. It
+  completed in 343.69 s and reported 48,343 unique chains passing Bloom, with
+  47,857 net new rules in the stage summary.
+- **Post-minimization output:** the minimizer retained 1,291,098 rules. Greedy
+  CELF selected 589,193 rules and recovered exactly 7,544,296 of 14,344,373
+  TARGET words (**52.59%**). The A-string selection line reports 3,990 rules
+  selected from 136,709 Hashcat-valid Bloom-positive A-containing candidates.
 
-The measured minimization run processed 1,482,984 candidates, retained
-1,173,409 and removed 309,575 (20.9%). It evaluated 50 probes progressively:
-the first eight-probe signature pass consumed about 4:06; the six refinement
-passes together consumed about 1:19. The remaining roughly 2:56 of the 8:21
-wall time was not separately attributed in the uploaded run. The profile
-therefore confirms that minimization is a major cost (22.8% of the full run),
-but does not identify a single dominant sub-phase within the unassigned time.
+The output budget sweep reported recovery of 5.85% at 64 rules, 11.07% at 250,
+28.52% at 5,000, 33.42% at 10,000, 39.64% at 25,000, 43.81% at 50,000,
+48.65% at 150,000 and 50.21% at 250,000.
 
-Version 2.8.0 now records setup, worker startup, initial and refinement
-signature evaluation, sort/compact, final collision resolution, survivor
-rebuild and worker cleanup separately. Heartbeats cover setup, pool startup,
-compaction, final resolution, survivor rebuild and shutdown so a long quiet
-phase no longer looks like a dead process. The offset record carries parsed
-chain depth and hit count through compaction; final resolution no longer
-re-parses every unresolved rule or re-looks up its count. The integrated
-minimizer can use up to 12 workers, still clamped to detected CPU capacity.
-These changes need a new hardware run to quantify their speedup; the 8:21
-figure above is the pre-change baseline, not a 2.8.0 post-change measurement.
+### CELF selection — dominant current bottleneck
 
-The GA ran 400 generations at population 800 and a 25% BASE-word sample
-(about 19,966 of 79,866 words per generation). It completed in 5:37 at about
-1.2 generations/s and reported 33.3 M combinations/s on the progress metric.
-That is 1.67× the stated 20 M/s prior baseline, not a fourfold increase. Its
-GPU profile recorded 7.271 seconds of kernel time, 1.737 seconds of D2H and
-11.292 seconds of synchronization wait across 825 calls. The sync figure
-partly overlaps device work. The small device-kernel share relative to the
-337-second wall time identifies CPU-side bitmap/fitness processing and
-breeding as the primary optimization targets rather than the GA kernel alone.
+The CELF stage took **727.82 s (12:07.82)**, 40.4% of total engine wall time.
+Its prepared candidate pool contained 1,292,286 entries and the greedy pass
+selected 589,193 rules. The log exposes several useful, non-additive views of
+this stage:
 
-Version 2.8.0 replaces dense population-vocabulary matrix multiplication for
-fitness sharing with exact sparse inverted postings, precomputes byte-cost
-prefix tables for GA random-chain sampling, and emits wall timings for
-population evaluation, decode/registry, marginal fitness, fitness sharing and
-breeding when profiling is enabled. These optimizations preserve the existing
-Jaccard sharing and fitness calculation; their post-change speedup has not yet
-been measured on the RTX 3060 Ti.
+| CELF profile field | Observed value |
+|---|---:|
+| Target hash-table host build / arrays | 11.550 s |
+| Target hash-table GPU allocation + upload | 1.500 s |
+| Candidate-pool sequential / host preparation | 29.648 s |
+| Candidate-pool GPU allocation + upload | 0.733 s |
+| CPU-profile wall | 550.297 s |
+| └ heap build | 18.012 s |
+| └ heap push/pop | 13.006 s (2,077,581 pushes / 3,257,243 pops) |
+| └ score callback wall | 351.260 s |
+| └ winner commit | 36.958 s |
+| └ controller / progress / other | 131.062 s |
+| OpenCL score-profile wall | 385.918 s |
+| └ host allocation | 1.919 s |
+| └ host enqueue | 108.601 s |
+| └ GPU kernel time | 252.032 s |
+| └ H2D / fills / readback | 0.729 s / 12.978 s / 0.920 s |
+| └ synchronization wait | 256.416 s |
+| Winner bitmap fetches | 589,193 calls; 28.8 MiB; 71.783 s |
+| GPU winner compaction | 589,193 calls; 28.8 MiB; 72.137 s |
+| Snapshot activity | 674,725 snapshots; 1,153,768.8 MiB cumulative; 16.867 s |
+| Seen-bitmap clears | 670,830 calls; 3,063,702.8 MiB cumulative; 9.225 s GPU time |
+| Total OpenCL kernel launches | 1,935,304 (756,918 score, 589,193 compaction, 589,193 clear) |
 
-The post-profile code changes have not been benchmarked on the user's physical
-RTX 3060 Ti yet. The numbers above describe the uploaded profile, not a claim
-that version 2.8.0 has already improved those measurements further.
+The CPU-profile wall, OpenCL-profile wall and stage wall are separate
+instrumentation views with overlapping work; **do not sum them**. In the GPU
+profile, synchronization wait overlaps queued GPU execution and is not an
+additional disjoint cost on top of kernel time. Snapshot and bitmap byte counts
+are cumulative activity across many operations, not simultaneously resident
+RAM or a peak-memory measurement.
+
+The CELF path builds its TARGET hash table from the shared-memory wordlist via
+`source=shared-memory offsets (zero-copy host view)`. The log reports
+125,572,921 target bytes, a 54.7 MiB lengths array and a 54.7 MiB target-slot
+map, with no Python string materialization and 0.15 s of preparation time.
+The GPU base word list is resident once (1.2 MiB) and reused during CELF
+rescoring. These details are stronger evidence about the active data path than
+a general assumption that every TARGET word is decoded into a Python string.
+
+**Optimization implication:** CELF is the first target for further end-to-end
+work. The largest visible areas are score-callback work, kernel execution and
+synchronization, winner bitmap fetch/compaction, and the controller/progress
+portion. Any tuning should preserve exact marginal-coverage results and be
+re-profiled on the same corpus and GPU.
+
+### Stage 3 — GA profile
+
+The GA evolution wall time was **343.69 s**. Its internal phase totals were:
+
+| GA phase | Wall time |
+|---|---:|
+| Population evaluation | 53.23 s |
+| Decode and registry | 13.12 s |
+| Marginal and fitness | 56.17 s |
+| Fitness sharing | 32.67 s |
+| Breeding | 184.27 s |
+| **Measured evolution wall** | **343.68 s** |
+
+Breeding accounts for about 53.6% of the measured GA evolution wall. The
+separate OpenCL profile reports 778 GPU calls, 7.200 s of GPU kernel time,
+1.734 s D2H and 7.059 s synchronization wait; host allocation and enqueue were
+0.812 s and 0.678 s. The small kernel time relative to the 343.69 s stage wall
+means the GA's next optimization targets are primarily CPU-side evolution
+work—especially breeding, fitness and registry processing—not just the GPU
+kernel. Synchronization wait overlaps GPU activity and should not be added to
+kernel time.
+
+### Integrated minimizer — current post-acceleration measurement
+
+The integrated minimizer processed **1,612,586** candidates with **50 probes**
+in seven progressive passes (`8+8+8+8+8+8+2`) and **12 workers**. The log
+explicitly says `Indexing: in-memory offsets (no temporary database)`. It
+retained **1,291,098** rules and removed **321,488 (19.9%)** according to the
+minimizer's own result block.
+
+| Minimizer phase | Wall time |
+|---|---:|
+| Setup | 1.76 s |
+| Worker-pool startup | 0.56 s |
+| Initial signatures | 21.37 s |
+| Refinement signatures | 30.94 s |
+| Sort / compact | 5.58 s |
+| Final collision resolution | 2.58 s |
+| Survivor rebuild | 1.40 s |
+| Worker cleanup | 0.20 s |
+| **Internal phase total** | **64.40 s** |
+| **Integrated stage wall** | **65.04 s** |
+
+The profiler reports **24,792.6 rules/s** and a **3.6%** share of the complete
+run. The internal phase sum is 64.40 s; the enclosing stage reports 65.04 s.
+This log therefore confirms that minimization is no longer the dominant
+end-to-end bottleneck for this workload.
+
+The earlier 2026-12-02 `engine.log` is a **pre-acceleration historical
+observation**: 1,029,737 candidates, 8 workers and about 81 s (roughly
+12.7k candidates/s). The current profile processes 56.6% more candidates in
+65.04 s and reports 24.8k rules/s—approximately 1.95× the earlier observed
+throughput. This is useful context for the acceleration, but it is **not a
+controlled A/B benchmark**: worker count and candidate corpus differ, and the
+older run had a different stage configuration. Do not present the ratio as a
+general speedup guarantee.
+
+The final top-level summary reports 321,487 removed, one fewer than the
+minimizer-local result of 321,488. The minimizer-local arithmetic is consistent
+(1,612,586 − 1,291,098 = 321,488); retain this one-rule reporting discrepancy
+in any downstream accounting.
+
+### Host-memory and device-memory observations
+
+| Allocation / structure | Logged size | Interpretation |
+|---|---:|---|
+| BASE shared loader data | 0.6 MiB | Host shared-memory data segment |
+| BASE offsets | 0.6 MiB | Host shared-memory offset segment |
+| BASE membership | 1.0 MiB | Loader-reported membership structure |
+| BASE shared reservation total | 2.3 MiB | Loader-reported total |
+| TARGET shared data | 133.4 MiB | Host shared-memory data segment |
+| TARGET offsets | 109.4 MiB | Host shared-memory offset segment |
+| TARGET shared reservation total | 242.9 MiB | Loader-reported total |
+| BASE + TARGET loader reservation | about 245.2 MiB | Not total process memory |
+| CELF target lengths array | 54.7 MiB | Host array |
+| CELF target-slot map | 54.7 MiB | Host-side map reported by CELF setup |
+| CELF GPU workspace sizing | batch 512; seen-scratch about 876 MB | GPU workspace sizing diagnostic, not host RSS |
+| Bloom filter | 128 MiB at an earlier setup point; 256 MiB at later GPU setup | Separate log messages; do not add as one confirmed simultaneous allocation |
+
+The minimizer uses an in-memory offset index and 12 signature workers. CELF
+reports a zero-copy host view over shared TARGET bytes and explicitly says
+`no Python string materialization` for target hash-map preparation. These are
+implementation-path observations, not process-memory samples.
+
+The log does **not** contain peak parent RSS, aggregate worker RSS, Python heap
+usage, allocator high-water marks or OS page-cache measurements. Consequently
+it cannot establish a peak host-RAM figure or a measured RAM reduction. The
+245.2 MiB loader reservation is only the shared BASE/TARGET input reservation;
+it excludes rule buffers, signature records, private worker objects, CELF
+arrays and other process allocations.
+
+### Historical pre-acceleration run — 2026-12-02 (`engine.log`)
+
+The earlier `engine.log` is retained only as historical context. It used a
+different configuration: Stage 0 and Stage 3 were disabled, selection mode
+was `frequency` rather than greedy CELF, and the run did not pass `--profile`.
+The wrapper reported 764.1 s (12:44.1); the engine reported 741.7 s
+(12:21.7). Its minimizer processed 1,029,737 candidates with 8 workers and
+50 probes in about 81 s, retaining 792,940 rules. Its BASE/TARGET loader
+reservation was about 244.2 MiB. Since both the workload and implementation
+state differ, these figures are **not the current performance baseline** and
+must not be mixed into the 2026-12-05 wall-clock table.
 
 ## Reading performance numbers
 

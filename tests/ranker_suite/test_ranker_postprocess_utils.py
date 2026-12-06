@@ -157,7 +157,7 @@ class TestSaveOutput:
 class TestSaveOutputMulti:
     def test_creates_one_file_pair_per_budget(self, tmp_path):
         out_path = tmp_path / "selected.rule"
-        selected = [("a", 10), ("b", 8), ("c", 5), ("d", 1)]
+        selected = [("l", 10), ("u", 8), ("c", 5), ("r", 1)]
         rp.save_output_multi(selected, str(out_path), [2, 4])
 
         top2 = tmp_path / "selected_top2.rule"
@@ -167,16 +167,16 @@ class TestSaveOutputMulti:
         top2_rules = [
             ln for ln in top2.read_text(encoding="utf-8").splitlines() if ln != ":"
         ]
-        assert top2_rules == ["a", "b"]
+        assert top2_rules == ["l", "u"]
 
     def test_budget_exceeding_selection_writes_all(self, tmp_path, capsys):
         out_path = tmp_path / "selected.rule"
-        selected = [("a", 10), ("b", 5)]
+        selected = [("l", 10), ("u", 5)]
         rp.save_output_multi(selected, str(out_path), [100])
         top100 = tmp_path / "selected_top100.rule"
         assert top100.exists()
         rules = [ln for ln in top100.read_text(encoding="utf-8").splitlines() if ln != ":"]
-        assert rules == ["a", "b"]
+        assert rules == ["l", "u"]
 
     def test_also_writes_exact_output_path(self, tmp_path):
         # Regression test: passing --budgets used to mean the literal
@@ -184,14 +184,14 @@ class TestSaveOutputMulti:
         # the other half of the "-o doesn't save to the given path"
         # bug. The exact path must always end up on disk too.
         out_path = tmp_path / "selected.rule"
-        selected = [("a", 10), ("b", 8), ("c", 5), ("d", 1)]
+        selected = [("l", 10), ("u", 8), ("c", 5), ("r", 1)]
         rp.save_output_multi(selected, str(out_path), [2, 4])
 
         assert out_path.exists()
         all_rules = [
             ln for ln in out_path.read_text(encoding="utf-8").splitlines() if ln != ":"
         ]
-        assert all_rules == ["a", "b", "c", "d"]
+        assert all_rules == ["l", "u", "c", "r"]
 
 
 class TestPostprocessCLI:

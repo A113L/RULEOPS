@@ -50,6 +50,12 @@
       setStatus('Empty rule: identity transformation.');
       return;
     }
+    const ruleBytes = new TextEncoder().encode(rule).length;
+    if (ruleBytes > 255) {
+      resultOutput.textContent = 'No result';
+      setStatus(`Rule input is ${ruleBytes} UTF-8 bytes; maximum is 255 bytes (31 Hashcat operations).`, true);
+      return;
+    }
 
     if (requestController) requestController.abort();
     requestController = new AbortController();

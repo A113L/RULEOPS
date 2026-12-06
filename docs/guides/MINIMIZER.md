@@ -28,6 +28,12 @@ The implementation evaluates an initial diverse batch of probes first, then refi
 
 In the integrated RULEST pipeline, minimization uses an offset-indexed NumPy record array and progressively compacts unresolved signature collisions in place. The pipeline can use up to 12 worker processes, clamped to the available CPU capacity. It retains each candidate's parsed depth and hit count in the record so final collision resolution does not need to parse or look up every remaining rule again. This worker policy is separate from the standalone CLI's explicit `--workers` setting.
 
+### In-memory storage and worker model
+
+The integrated minimizer packs the rule corpus into one UTF-8 byte buffer with a `uint64` offset table. When multiprocessing is used, the buffer and offsets are placed in shared memory; workers attach to that segment by name and receive bounded integer index ranges rather than serialized rule strings. Rule lookup takes a `memoryview` slice, avoiding an intermediate `bytes` object. The Python rule interpreter still requires a `str`, so one decoded string is created at the evaluation boundary; the path avoids retaining a second corpus or sending millions of strings through worker queues.
+
+Each candidate is represented by a fixed-width NumPy record containing its signature, kind, source index, parsed depth and hit count. Sorting and collision compaction happen in the active record buffer; later probe batches evaluate only unresolved collisions. The integrated bulk path also bypasses the common per-process LRU cache so one-off probe outputs do not accumulate as cached Python strings. The standalone CLI uses compact in-memory records and source indices as well, but its explicit `--workers` option controls its own worker pool.
+
 **Important limitation:** matching signatures prove matching behavior only on the finite active probe set. They do not prove that two rules are equivalent for every possible input word. Add representative probe words or a probe wordlist when the intended input domain requires extra coverage.
 
 ## 3. Example: an input-specific `L` / `B` collision
@@ -172,6 +178,13 @@ Run `python programs/minimizer.py --help` for the CLI's current help text.
 
 The input is read as one rule per line. Empty lines and lines beginning with `#` are skipped. A `#` inside a rule line is not treated as an inline comment because it can be a valid rule argument.
 
+Every active input line must satisfy the shared RULEOPS Hashcat `-r` contract:
+**at most 31 operations per complete rule and 255 UTF-8 bytes per source line**
+(the CR/LF line terminator is excluded). The byte count includes expanded-format
+spaces and any leading/trailing whitespace. Over-limit or CLI-only `-j`/`-k`
+commands are skipped; the Minimizer never truncates a rule. The same contract
+applies to `--debug-rule`, `--debug-file`, and the retained output.
+
 Both concatenated Hashcat syntax (`lr$1`) and space-separated syntax (`l r $1`) are accepted, including mixed lines. The parser also recognizes `\xNN` escapes in argument positions.
 
 The Python applicator implements the rule operations used by the current RULEOPS interpreter, including Hashcat 8 byte-level operations `h`, `H`, `S`, `vNX` and `BNX`, as well as `NnXY`. This is an implemented subset, not a claim that every Hashcat command is supported by this standalone interpreter.
@@ -182,13 +195,62 @@ If a rule contains an unsupported opcode, it receives a rule-specific unsupporte
 
 The output file starts with comments recording the generation time, source filename, probe count, input rule count, number kept, and number removed. The retained rules follow, one per line, in their original relative order.
 
-The terminal summary reports the input count, retained count, removed count and removal percentage. In the integrated pipeline, `--profile` also reports timings for candidate indexing, worker startup, initial signatures, refinement signatures, signature sorting/compaction, final collision resolution, survivor rebuilding and worker cleanup. Activity heartbeats are shown during setup and other phases that do not have a determinate progress total; these distinguish active work from a stalled process. The tool also prints a Hashcat verification hint. You can independently inspect candidate counts with a command such as:
+The terminal summary reports the input count, retained count, removed count and removal percentage. In current integrated RULEST builds, the minimizer emits a `[MINIMIZE] Phase timings:` line with setup, pool startup, initial signatures, refinement signatures, sorting/compaction, final collision resolution, survivor rebuild and worker cleanup. This internal phase line is separate from the global `--profile` table: `--profile` reports the total minimization-stage wall time and OpenCL event details for applicable GPU stages, not those internal CPU sub-phases. Activity heartbeats are shown during setup and other phases that do not have a determinate progress total; these distinguish active work from a stalled process. The tool also prints a Hashcat verification hint. You can independently inspect candidate counts with a command such as:
 
 ```bash
 hashcat --stdout -r minimized.rule password.txt | sort -u | wc -l
 ```
 
 That command checks output uniqueness for the chosen wordlist and is not a substitute for choosing representative probe inputs.
+
+## 8.1 Historical pre-acceleration integrated RULEST run (2026-12-02)
+
+One production `engine.log` run on an RTX 3060 Ti processed 1,029,737
+minimization candidates with 50 probes in seven progressive groups
+(`8+8+8+8+8+8+2`) and eight workers. The integrated path used an in-memory,
+offset-indexed rule corpus. It completed from the minimizer start to
+`[MINIMIZE] Done` in about 81 seconds, retained 792,940 rules and reported
+236,797 removed (23.0%). This is a single workload observation, not a runtime
+guarantee for the standalone CLI or a controlled before/after benchmark.
+
+The supplied log does not contain the `[MINIMIZE] Phase timings:` line emitted
+by current source builds, so it provides no per-subphase timing breakdown. It
+also does not provide process/worker peak RSS. Its shared wordlist-buffer
+reservations are documented separately in
+[Memory optimization](../engineering/MEMORY_OPTIMIZATION.md). For a real
+RULEST execution profile, add `--profile` to the `run_rulest.py` command; see
+[Performance diagnostics](../engineering/PERFORMANCE_DIAGNOSTICS.md). Do not
+confuse that switch with `--topn-profile`, which only supplies PCFG metadata to
+Top-N seed generation.
+
+## 8.2 Latest integrated RULEST profile (2026-12-05)
+
+The newer user-supplied `engine(1).log` is the current post-acceleration
+reference. It processed **1,612,586 candidates** using **50 probes** in seven
+progressive groups (`8+8+8+8+8+8+2`) and **12 workers**. The log explicitly
+reports `in-memory offsets (no temporary database)`. The integrated stage
+completed in **65.04 seconds** at **24,792.6 rules/s**, retained **1,291,098**
+rules and reported **321,488 removed (19.9%)** in the minimizer-local summary.
+
+The internal timings were: setup 1.76 s, pool startup 0.56 s, initial
+signatures 21.37 s, refinement signatures 30.94 s, sort/compact 5.58 s, final
+resolution 2.58 s, survivor rebuild 1.40 s and pool cleanup 0.20 s (64.40 s
+combined). The global RULEST profile assigns minimization **1:05 / 3.6%** of
+the 30:00 run, so it is no longer the main end-to-end bottleneck in this
+workload; CELF selection dominates at 12:07 / 40.4%.
+
+Against the 2026-12-02 pre-acceleration observation (1,029,737 candidates,
+8 workers, about 81 s / roughly 12.7k candidates/s), this run processed 56.6%
+more candidates in less time and reports approximately 1.95× the observed
+throughput. This is not a controlled A/B test: worker count and candidate
+corpus differ. Treat it as a useful run-to-run observation, not a universal
+speedup guarantee. Neither log measures peak parent or worker RSS.
+
+The minimizer-local accounting is internally consistent:
+1,612,586 − 1,291,098 = 321,488 removed. The final top-level summary reports
+321,487, a one-rule discrepancy that should be kept visible in downstream
+accounting. See [Performance diagnostics](../engineering/PERFORMANCE_DIAGNOSTICS.md)
+for the full stage, CELF, GA and memory profile.
 
 ## 9. Control Center workflow
 

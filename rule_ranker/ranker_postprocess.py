@@ -51,7 +51,9 @@ import time
 
 import numpy as np
 
-from utilities.hashcat_rule_validation import tokenize_hashcat_rule
+from utilities.hashcat_rule_validation import (
+    HASHCAT_MAX_RULE_LINE_BYTES, parse_hashcat_rule, tokenize_hashcat_rule,
+)
 from utilities.hashcat_rule_ops import parse_hashcat_string_insert
 
 from .hashing import (
@@ -70,7 +72,7 @@ from .hashing import (
 # Smaller, realistic values reduce private-memory pressure on the GPU.
 MAX_WORD_LEN = 32
 MAX_OUTPUT_LEN = 512
-MAX_RULE_LEN = 255
+MAX_RULE_LEN = HASHCAT_MAX_RULE_LINE_BYTES
 LOCAL_WORK_SIZE = 256
 DEFAULT_WORDS_PER_GPU_BATCH = 150000
 MAX_DISPATCH_ITEMS = 32 * 1024 * 1024
@@ -321,10 +323,10 @@ def load_candidate_rules(args):
                 r = line.rstrip("\r\n")
                 if not r or r == ':' or r.startswith('#'):
                     continue
-                # A-string operands may contain spaces and other bytes. Keep
-                # valid A rules intact, but never let an unterminated/malformed
-                # A atom fall through to the legacy conservative scanner.
-                if 'A' in r and not parse_hashcat_rule(r).valid:
+                # All source rules use the shared Hashcat -r contract: <=31
+                # operations, <=255 UTF-8 bytes, and no CLI-only commands.
+                parsed = parse_hashcat_rule(r)
+                if not parsed.valid or parsed.cli_only:
                     continue
                 rules.append(r)
     elif args.ranking_csv:
@@ -341,12 +343,21 @@ def load_candidate_rules(args):
                         return 0.0
 
                 rows.sort(key=score_of, reverse=True)
-                rules = [row['Rule_Data'] for row in rows if row.get('Rule_Data')]
+                for row in rows:
+                    rule = row.get('Rule_Data')
+                    if not rule:
+                        continue
+                    parsed = parse_hashcat_rule(rule)
+                    if parsed.valid and not parsed.cli_only:
+                        rules.append(rule)
             else:
                 heap = []
                 for seq, row in enumerate(reader):
                     rule = row.get('Rule_Data')
                     if not rule:
+                        continue
+                    parsed = parse_hashcat_rule(rule)
+                    if not parsed.valid or parsed.cli_only:
                         continue
                     try:
                         score = float(row.get('Combined_Score', 0))
@@ -370,7 +381,7 @@ def load_candidate_rules(args):
     # truncation can change Hashcat rule semantics.
     too_long = [r for r in rules if len(r.encode('utf-8', errors='surrogateescape')) > MAX_RULE_LEN]
     if too_long:
-        log(f"{yellow('Skipped')} {cyan(f'{len(too_long):,}')} {yellow('rules longer than')} {cyan(str(MAX_RULE_LEN))} {yellow('characters.')}")
+        log(f"{yellow('Skipped')} {cyan(f'{len(too_long):,}')} {yellow('rules longer than')} {cyan(str(MAX_RULE_LEN))} {yellow('UTF-8 bytes.')}")
         rules = [r for r in rules if len(r.encode('utf-8', errors='surrogateescape')) <= MAX_RULE_LEN]
     log(f"{green('Candidate pool:')} {cyan(f'{len(rules):,}')} {bold('rules')}")
     return rules
@@ -426,6 +437,13 @@ def save_output(selected, output_path):
         key=lambda item: int(item[1]),
         reverse=True,
     )
+    for rule, _gain in ranked_selected:
+        parsed = parse_hashcat_rule(rule)
+        if not parsed.valid or parsed.cli_only:
+            raise ValueError(
+                "Refusing to write a rule that violates the Hashcat -r contract "
+                "(maximum 31 operations and 255 UTF-8 bytes)."
+            )
 
     with open(rule_path, 'w', newline='\n', encoding='utf-8') as f:
         f.write(":\n")
@@ -505,7 +523,7 @@ def main(argv=None):
     ap.add_argument('--max-word-len', type=int, default=MAX_WORD_LEN,
                     help=f"Words/cracked entries longer than this are skipped (default {MAX_WORD_LEN}).")
     ap.add_argument('--max-rule-len', type=int, default=MAX_RULE_LEN,
-                    help=f"Max characters per hashcat rule considered (default {MAX_RULE_LEN}).")
+                    help=f"Max UTF-8 bytes per Hashcat source line considered (default {MAX_RULE_LEN}; hard cap 255).")
     ap.add_argument('--max-output-len', type=int, default=MAX_OUTPUT_LEN,
                     help=f"Max length of a rule's output word the GPU kernel will produce (default {MAX_OUTPUT_LEN}).")
     ap.add_argument('--auto-max-output-len', action='store_true',
@@ -525,6 +543,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     MAX_WORD_LEN = args.max_word_len
+    if not 1 <= args.max_rule_len <= HASHCAT_MAX_RULE_LINE_BYTES:
+        ap.error(f"--max-rule-len must be between 1 and {HASHCAT_MAX_RULE_LINE_BYTES} UTF-8 bytes")
     MAX_RULE_LEN = args.max_rule_len
     MAX_OUTPUT_LEN = args.max_output_len
     if MAX_OUTPUT_LEN < MAX_WORD_LEN and not args.auto_max_output_len:

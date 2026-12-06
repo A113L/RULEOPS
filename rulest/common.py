@@ -25,6 +25,7 @@ from . import state
 from utilities.hashcat_rule_ops import apply_hashcat8_operator, apply_hashcat_string_insert
 from utilities.hashcat_rule_validation import (
     HASHCAT_MAX_RULE_OPERATIONS,
+    HASHCAT_MAX_RULE_LINE_BYTES,
     RULEST_GPU_OPERATORS,
     parse_hashcat_rule,
     tokenize_hashcat_rule,
@@ -394,9 +395,9 @@ def _print_controls():
     print()
 
 MAX_WORD_LEN = 256
-MAX_RULE_LEN = 255  # Hashcat rule source may use escaped AN"STR" operands up to the 31-op limit.
+MAX_RULE_LEN = HASHCAT_MAX_RULE_LINE_BYTES + 1  # 255 source bytes + NUL terminator.
 MAX_OUTPUT_LEN = 512
-MAX_CHAIN_STRING_LEN = 256  # Includes escaped Hashcat 8.1 A<pos>"STR" atoms and their chain separators.
+MAX_CHAIN_STRING_LEN = HASHCAT_MAX_RULE_LINE_BYTES + 1  # 255 source bytes + NUL terminator.
 MAX_HASHCAT_CHAIN = 31
 
 
@@ -751,8 +752,16 @@ def py_apply_chain(chain, word):
     cur = word
     if not isinstance(chain, str):
         return None
-    parse_limit = max(HASHCAT_MAX_RULE_OPERATIONS, len(chain.encode("utf-8", errors="surrogatepass")))
-    parsed = parse_hashcat_rule(chain, max_operations=parse_limit)
+    # This interpreter is also used to compare synthetic composite chains;
+    # file-ingestion limits (255 source bytes / 31 operations) are enforced at
+    # the rule-file and GPU export boundaries, not in this analysis helper.
+    # Four bytes per code point is a safe upper bound on A-string byte
+    # operations; this avoids materializing a full UTF-8 copy just to set the
+    # parser ceiling.
+    parse_limit = max(HASHCAT_MAX_RULE_OPERATIONS, len(chain) * 4)
+    parsed = parse_hashcat_rule(
+        chain, max_operations=parse_limit, max_line_bytes=None
+    )
     if not parsed.valid or parsed.cli_only:
         return None
     for operator, args in parsed.signatures:

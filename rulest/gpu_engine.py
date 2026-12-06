@@ -1259,16 +1259,16 @@ class GPUEngine:
 
     @staticmethod
     def _build_chain_generation_data(valid, hot, activity=None):
-        """Precompute byte-cost buckets and weighted pickers once per Stage 2.
+        """Precompute ordinary and terminal-A cost buckets once per Stage 2.
 
-        The old generator rebuilt these buckets for every depth and recomputed
-        the cumulative eligible atom count for every sampled atom.  For a
-        depth-2..8 sweep that repeatedly reparsed the complete atomic pool and
-        walked up to 31 buckets millions of times.  Prefix totals preserve the
-        same uniform-over-eligible-atoms sampling distribution in O(log B).
+        A-string insertion is intentionally modelled as a terminal atom:
+        generated chains may contain ordinary operations followed by one A
+        insertion, but never operations after that insertion.  Separate
+        weighted pickers preserve the existing O(log B) atom sampling path.
         """
         cost_by_rule = {}
         valid_buckets = defaultdict(list)
+        a_string_buckets = defaultdict(list)
         for position, rule in enumerate(valid):
             if position % 4096 == 0:
                 if _kb.poll():
@@ -1280,14 +1280,25 @@ class GPUEngine:
             cost = hashcat_rule_operation_count(rule)
             if cost is None or cost < 1 or cost > 31:
                 continue
+            if contains_a_string_operator(rule):
+                operations = split_rule_chain(rule)
+                a_positions = [idx for idx, operation in enumerate(operations)
+                               if contains_a_string_operator(operation)]
+                if a_positions != [len(operations) - 1]:
+                    continue
+                a_string_buckets[cost].append(rule)
+            else:
+                valid_buckets[cost].append(rule)
             cost_by_rule[rule] = cost
-            valid_buckets[cost].append(rule)
 
         hot_buckets = defaultdict(list)
+        hot_a_string_buckets = defaultdict(list)
         for rule in hot:
             cost = cost_by_rule.get(rule)
-            if cost is not None:
-                hot_buckets[cost].append(rule)
+            if cost is None:
+                continue
+            target = hot_a_string_buckets if contains_a_string_operator(rule) else hot_buckets
+            target[cost].append(rule)
 
         def _weighted_picker(buckets):
             costs = sorted(buckets)
@@ -1301,6 +1312,10 @@ class GPUEngine:
 
         valid_costs, valid_ordered, valid_prefix = _weighted_picker(valid_buckets)
         hot_costs, hot_ordered, hot_prefix = _weighted_picker(hot_buckets)
+        a_costs, a_ordered, a_prefix = _weighted_picker(a_string_buckets)
+        hot_a_costs, hot_a_ordered, hot_a_prefix = _weighted_picker(hot_a_string_buckets)
+        ordinary_count = sum(len(bucket) for bucket in valid_buckets.values())
+        a_string_count = sum(len(bucket) for bucket in a_string_buckets.values())
         return {
             "cost_by_rule": cost_by_rule,
             "valid_costs": valid_costs,
@@ -1309,17 +1324,26 @@ class GPUEngine:
             "hot_costs": hot_costs,
             "hot_buckets": hot_ordered,
             "hot_prefix": hot_prefix,
+            "a_string_costs": a_costs,
+            "a_string_buckets": a_ordered,
+            "a_string_prefix": a_prefix,
+            "hot_a_string_costs": hot_a_costs,
+            "hot_a_string_buckets": hot_a_ordered,
+            "hot_a_string_prefix": hot_a_prefix,
+            "ordinary_count": ordinary_count,
+            "a_string_count": a_string_count,
             "min_cost": valid_costs[0] if valid_costs else 32,
+            "min_a_string_cost": a_costs[0] if a_costs else 32,
         }
 
     def _gen_random_chains(self, depth, count, valid, hot, existing, new_set,
                            *, prepared=None, activity=None, stats=None):
-        """Generate bounded chains without exceeding Hashcat's 31 byte-ops.
+        """Generate bounded chains; any A-string atom is always the final atom.
 
-        Costs and weighted bucket pickers can be shared across all depth levels
-        in one Stage-2 pass. The optional prepared= argument preserves the
-        method's standalone/test usage while avoiding repeated parsing in the
-        main pipeline.
+        The chance of an A-ending candidate approximates the chance that the
+        former unrestricted sampler would have drawn at least one A atom at
+        this depth.  Ordinary atoms fill the prefix; a single A atom is then
+        appended as the terminal operation.
         """
         started = time.perf_counter()
         if count <= 0 or depth <= 0 or not valid:
@@ -1340,9 +1364,16 @@ class GPUEngine:
         hot_costs = prepared["hot_costs"]
         hot_buckets = prepared["hot_buckets"]
         hot_prefix = prepared["hot_prefix"]
+        a_costs = prepared["a_string_costs"]
+        a_buckets = prepared["a_string_buckets"]
+        a_prefix = prepared["a_string_prefix"]
+        hot_a_costs = prepared["hot_a_string_costs"]
+        hot_a_buckets = prepared["hot_a_string_buckets"]
+        hot_a_prefix = prepared["hot_a_string_prefix"]
+        ordinary_count = prepared["ordinary_count"]
+        a_string_count = prepared["a_string_count"]
         min_cost = prepared["min_cost"]
-        if not valid_costs or not valid_buckets:
-            return set()
+        min_a_string_cost = prepared["min_a_string_cost"]
 
         def _pick(costs, buckets, prefix_totals, max_cost):
             """Uniformly pick one eligible atom using precomputed prefix counts."""
@@ -1360,34 +1391,85 @@ class GPUEngine:
             bucket = buckets[bucket_index]
             return bucket[draw - previous_total]
 
+        # Match the old probability of seeing >=1 A atom in a chain, while
+        # moving that atom to the final operation rather than sampling it at
+        # an arbitrary position.
+        if a_string_count and ordinary_count:
+            a_chain_probability = 1.0 - (ordinary_count / (ordinary_count + a_string_count)) ** int(depth)
+        elif a_string_count:
+            a_chain_probability = 1.0
+        else:
+            a_chain_probability = 0.0
+
         def _draw_chain(use_hot):
-            remaining = 31
+            use_terminal_a = bool(a_costs) and random.random() < a_chain_probability
             parts = []
-            hot_position = random.randrange(depth) if use_hot and hot_buckets else -1
-            for index in range(depth):
-                # Leave at least the cheapest available operation for every
-                # remaining atom, so a long A-string cannot strand the chain.
-                reserve = (depth - index - 1) * min_cost
-                max_cost = remaining - reserve
-                if index == hot_position:
-                    token = _pick(hot_costs, hot_buckets, hot_prefix, max_cost)
-                    if token is None:
-                        token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
-                else:
-                    token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
-                if token is None:
+            remaining = 31
+
+            if use_terminal_a and not valid_costs:
+                terminal = _pick(a_costs, a_buckets, a_prefix, remaining)
+                if terminal is None:
                     return None
-                parts.append(token)
-                remaining -= cost_by_rule[token]
-            # Every atom was independently backend-validated before bucket
-            # creation, and the sum of their byte-oriented operation costs is
-            # <=31. Joining complete atoms with one separator therefore keeps
-            # the composed chain valid without reparsing every random sample.
-            return ' '.join(parts)
+                parts.append(terminal)
+            elif use_terminal_a:
+                max_prefix_depth = max(0, (31 - min_a_string_cost) // max(1, min_cost))
+                prefix_depth = min(max(1, int(depth) - 1), max_prefix_depth)
+                hot_position = random.randrange(prefix_depth) if use_hot and hot_buckets and prefix_depth else -1
+                for index in range(prefix_depth):
+                    reserve = (prefix_depth - index - 1) * min_cost + min_a_string_cost
+                    max_cost = remaining - reserve
+                    if index == hot_position:
+                        token = _pick(hot_costs, hot_buckets, hot_prefix, max_cost)
+                        if token is None:
+                            token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
+                    else:
+                        token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
+                    if token is None:
+                        return None
+                    parts.append(token)
+                    remaining -= cost_by_rule[token]
+
+                # Prefer hot A-string candidates during the hot quota, but
+                # fall back to the full Bloom-positive A-string family.
+                terminal = None
+                if use_hot and hot_a_costs:
+                    terminal = _pick(hot_a_costs, hot_a_buckets, hot_a_prefix, remaining)
+                if terminal is None:
+                    terminal = _pick(a_costs, a_buckets, a_prefix, remaining)
+                if terminal is None:
+                    return None
+                parts.append(terminal)
+            else:
+                if not valid_costs:
+                    # No ordinary atoms exist; a standalone A rule is valid
+                    # and is already present in the Stage-2 one-atom pool.
+                    terminal = _pick(a_costs, a_buckets, a_prefix, remaining)
+                    return terminal
+                hot_position = random.randrange(depth) if use_hot and hot_buckets else -1
+                for index in range(int(depth)):
+                    reserve = (int(depth) - index - 1) * min_cost
+                    max_cost = remaining - reserve
+                    if index == hot_position:
+                        token = _pick(hot_costs, hot_buckets, hot_prefix, max_cost)
+                        if token is None:
+                            token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
+                    else:
+                        token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
+                    if token is None:
+                        return None
+                    parts.append(token)
+                    remaining -= cost_by_rule[token]
+
+            # A-string is now structurally terminal, before any downstream
+            # minimization/selection. Keep the serialized source line bounded.
+            candidate = ' '.join(parts)
+            if len(candidate.encode('utf-8', errors='surrogateescape')) > MAX_CHAIN_STRING_LEN - 1:
+                return None
+            return candidate
 
         generated = set()
         max_attempts = max(count, count * MAX_ATTEMPTS_MULTIPLIER)
-        hot_budget = int(count * HOT_RULE_RATIO) if hot_buckets else 0
+        hot_budget = int(count * HOT_RULE_RATIO) if (hot_buckets or hot_a_buckets) else 0
         attempts_total = 0
         # First fill the hot quota, then top up using the complete pool.
         for target, use_hot in ((hot_budget, True), (count, False)):
@@ -1758,6 +1840,7 @@ class GPUEngine:
         line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
         generation_stats = []
         phase_started = time.perf_counter()
+        rejected_nonterminal_a_atoms = 0
 
         with ActivityHeartbeat("[STAGE 2] Validating atomic rule pool", interval=1.0, line_mode=line_mode) as activity:
             for position, rule in enumerate(rules):
@@ -1767,12 +1850,24 @@ class GPUEngine:
                     activity.set_desc(
                         f"[STAGE 2] Validating atomic rule pool | checked={position:,}/{len(rules):,}"
                     )
-                # Stage S contributes only A-string atoms that passed its Bloom
-                # sweep. They are eligible atomic operands for bounded Stage-2
-                # chains; the complete curated inventory is never expanded here.
+                # Stage S contributes only Bloom-positive A-string rules.
+                # Any imported multi-operation rule containing A is eligible
+                # only when A is already its final operation; never reorder it.
                 if HashcatRuleValidator.validate_rule_for_gpu(rule):
+                    if contains_a_string_operator(rule):
+                        operations = split_rule_chain(rule)
+                        a_positions = [idx for idx, operation in enumerate(operations)
+                                       if contains_a_string_operator(operation)]
+                        if a_positions != [len(operations) - 1]:
+                            rejected_nonterminal_a_atoms += 1
+                            continue
                     valid.append(rule)
 
+            if rejected_nonterminal_a_atoms:
+                log_info(
+                    f"[S2]    Excluded {rejected_nonterminal_a_atoms:,} imported atom(s) "
+                    "with non-terminal A-string operations"
+                )
             if not valid or _kb.poll():
                 return []
             found_s = set(single_found.keys()) if single_found else set()
@@ -1791,7 +1886,8 @@ class GPUEngine:
                 f"explicit chain seeds={len(seed_chains):,} (A-containing={a_seed_chains:,})"
             )
             log_info(
-                "[S2]    A-string policy: eligible as chain atoms; not forced into GA generation-zero seeds"
+                "[S2]    A-string policy: generated chains use A only as the terminal atom; "
+                "non-terminal A seed chains are not reordered or imported"
             )
 
             chains = set(valid)
@@ -1808,7 +1904,13 @@ class GPUEngine:
                         f"accepted={seed_added:,}"
                     )
                 parts = split_rule_chain(sc)
-                if (len(parts) >= 2 and all(part in valid_set for part in parts)
+                a_positions = [idx for idx, part in enumerate(parts) if contains_a_string_operator(part)]
+                # Preserve original operation order: accept A-containing seed
+                # chains only when the one A atom is already terminal. Never
+                # move it across x/O/other operations, which would change the
+                # rule's semantics.
+                terminal_a_ok = not a_positions or a_positions == [len(parts) - 1]
+                if (len(parts) >= 2 and terminal_a_ok and all(part in valid_set for part in parts)
                         and HashcatRuleValidator.validate_rule_for_gpu(sc)):
                     before = len(chains)
                     chains.add(sc)

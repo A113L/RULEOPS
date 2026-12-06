@@ -85,14 +85,23 @@ class GeneticRuleEvolver:
                  parsimony_alpha=0.05, sharing_sigma=0.5):
         self.gpu_engine = gpu_engine
         self.base_words = base_words
-        self.rule_pool = rule_pool
+        self.rule_pool = []
+        for rule in rule_pool:
+            if contains_a_string_operator(rule):
+                operations = split_rule_chain(rule)
+                a_positions = [idx for idx, operation in enumerate(operations)
+                               if contains_a_string_operator(operation)]
+                if a_positions != [len(operations) - 1]:
+                    continue
+            self.rule_pool.append(rule)
         # Keep Stage-S A atoms in the evolution/mutation universe, but use an
         # ordinary-only pool for generation-zero construction. This removes
         # their population seeding effect without making Bloom-positive
         # A-string operations unavailable to later mutation/crossover.
-        self.initial_rule_pool = [
+        self.ordinary_rule_pool = [
             rule for rule in self.rule_pool if not contains_a_string_operator(rule)
-        ] or self.rule_pool
+        ]
+        self.initial_rule_pool = self.ordinary_rule_pool or self.rule_pool
         self.max_depth = max(2, max_depth)
         self.pop_size = pop_size
         self.elite_frac = elite_frac
@@ -117,6 +126,7 @@ class GeneticRuleEvolver:
             if cost is not None:
                 self._operation_cost_cache[rule] = cost
         self._pool_cost_buckets_cache = {}
+        self._pool_terminal_split_cache = {}
         self.known_rules = known_rules or set()
         self._sig_cache = {}
         self._sig_cache_max = 50000
@@ -253,29 +263,49 @@ class GeneticRuleEvolver:
         return pop[:self.pop_size]
 
     def _pool_cost_buckets(self, pool):
-        """Return cached cost buckets for an atom pool, excluding invalid atoms."""
+        """Return cached weighted atom buckets, plus a cached terminal-A split.
+
+        The original four-item tuple is retained for compatibility with the
+        existing helper/tests.  The side cache lets the hot random-chain path
+        sample ordinary prefixes and A-string terminal atoms independently.
+        """
         cache_key = id(pool)
         cached = self._pool_cost_buckets_cache.get(cache_key)
         if cached is not None:
             return cached
         buckets = {}
+        ordinary_buckets = {}
+        a_string_buckets = {}
         for rule in pool:
             cost = self._operation_cost_cache.get(rule)
             if cost is None:
                 cost = hashcat_rule_operation_count(rule)
                 if cost is not None:
                     self._operation_cost_cache[rule] = cost
-            if cost is not None and 1 <= cost <= 31:
-                buckets.setdefault(cost, []).append(rule)
-        costs = sorted(buckets)
-        ordered_buckets = [buckets[cost] for cost in costs]
-        prefix_totals = []
-        running = 0
-        for bucket in ordered_buckets:
-            running += len(bucket)
-            prefix_totals.append(running)
-        result = (buckets, costs, ordered_buckets, prefix_totals)
+            if cost is None or not 1 <= cost <= 31:
+                continue
+            buckets.setdefault(cost, []).append(rule)
+            target = a_string_buckets if contains_a_string_operator(rule) else ordinary_buckets
+            target.setdefault(cost, []).append(rule)
+
+        def _pack(source):
+            costs = sorted(source)
+            ordered = [source[cost] for cost in costs]
+            prefix = []
+            running = 0
+            for bucket in ordered:
+                running += len(bucket)
+                prefix.append(running)
+            return source, costs, ordered, prefix
+
+        result = _pack(buckets)
         self._pool_cost_buckets_cache[cache_key] = result
+        self._pool_terminal_split_cache[cache_key] = (
+            _pack(ordinary_buckets),
+            _pack(a_string_buckets),
+            sum(len(items) for items in ordinary_buckets.values()),
+            sum(len(items) for items in a_string_buckets.values()),
+        )
         return result
 
     @staticmethod
@@ -311,28 +341,60 @@ class GeneticRuleEvolver:
         return bucket[draw - previous_total]
 
     def _random_chain(self, depth=0, pool=None):
+        """Generate ordinary chains or ordinary-prefix + terminal-A chains."""
         if depth <= 0:
             depth = random.randint(2, self.max_depth)
         depth = max(1, min(int(depth), self.max_depth, 31))
         source = self.rule_pool if pool is None else pool
-        buckets, costs, ordered_buckets, prefix_totals = self._pool_cost_buckets(source)
-        if not costs:
+        self._pool_cost_buckets(source)
+        ordinary_data, a_string_data, ordinary_count, a_string_count = self._pool_terminal_split_cache[id(source)]
+        ordinary_buckets, ordinary_costs, ordinary_ordered, ordinary_prefix = ordinary_data
+        a_buckets, a_costs, a_ordered, a_prefix = a_string_data
+        if not ordinary_costs and not a_costs:
             return []
-        min_cost = costs[0]
-        if depth * min_cost > 31:
-            depth = max(1, 31 // min_cost)
+
+        if a_string_count and ordinary_count:
+            use_terminal_a = random.random() < (
+                1.0 - (ordinary_count / (ordinary_count + a_string_count)) ** depth
+            )
+        else:
+            use_terminal_a = bool(a_string_count)
+
+        def pick(data, max_cost):
+            buckets, costs, ordered, prefix = data
+            return self._pick_budgeted_atom(buckets, costs, max_cost, ordered, prefix)
 
         tokens = []
         remaining = 31
-        for index in range(depth):
-            reserve = (depth - index - 1) * min_cost
-            token = self._pick_budgeted_atom(
-                buckets, costs, remaining - reserve, ordered_buckets, prefix_totals
-            )
-            if token is None:
-                break
-            tokens.append(token)
-            remaining -= self._operation_cost_cache[token]
+        if use_terminal_a:
+            if ordinary_costs:
+                min_ordinary = ordinary_costs[0]
+                min_a = a_costs[0]
+                max_prefix_depth = max(0, (31 - min_a) // max(1, min_ordinary))
+                prefix_depth = min(max(1, depth - 1), max_prefix_depth)
+                for index in range(prefix_depth):
+                    reserve = (prefix_depth - index - 1) * min_ordinary + min_a
+                    token = pick(ordinary_data, remaining - reserve)
+                    if token is None:
+                        return []
+                    tokens.append(token)
+                    remaining -= self._operation_cost_cache[token]
+            terminal = pick(a_string_data, remaining)
+            if terminal is None:
+                return []
+            tokens.append(terminal)
+        else:
+            min_cost = ordinary_costs[0] if ordinary_costs else a_costs[0]
+            source_data = ordinary_data if ordinary_costs else a_string_data
+            if depth * min_cost > 31:
+                depth = max(1, 31 // min_cost)
+            for index in range(depth):
+                reserve = (depth - index - 1) * min_cost
+                token = pick(source_data, remaining - reserve)
+                if token is None:
+                    break
+                tokens.append(token)
+                remaining -= self._operation_cost_cache[token]
         return tokens
 
     def _random_depth_biased(self):
@@ -393,12 +455,31 @@ class GeneticRuleEvolver:
         return self._random_chain(self._random_depth_biased())
 
     def _clamp(self, tokens):
-        """Clamp depth and Hashcat's aggregate 31-operation budget."""
+        """Clamp depth/operation count and preserve A-string as a terminal op.
+
+        If crossover or mutation places ordinary operations after A, discard
+        that suffix. Moving A to the end would change the operation order and
+        therefore the meaning of the candidate.
+        """
         tokens = list(tokens[:self.max_depth])
+        for index, token in enumerate(tokens):
+            if contains_a_string_operator(token):
+                tokens = tokens[:index + 1]
+                break
+
         while tokens and not HashcatRuleValidator.validate_rule_for_gpu(' '.join(tokens)):
             tokens.pop()
-        while len(tokens) < 2:
-            extra = self._random_chain(1)
+
+        if len(tokens) == 1 and contains_a_string_operator(tokens[0]) and self.ordinary_rule_pool:
+            # Keep A terminal while restoring a two-atom GA individual where
+            # possible: add an ordinary operation before the insertion.
+            prefix = random.choice(self.ordinary_rule_pool)
+            candidate = [prefix, tokens[0]]
+            if HashcatRuleValidator.validate_rule_for_gpu(' '.join(candidate)):
+                tokens = candidate
+
+        while tokens and len(tokens) < 2 and not contains_a_string_operator(tokens[-1]):
+            extra = self._random_chain(1, pool=self.ordinary_rule_pool or self.rule_pool)
             if not extra:
                 break
             candidate = tokens + extra[:1]
@@ -470,19 +551,44 @@ class GeneticRuleEvolver:
 
     def _mutate(self, tokens):
         tokens = list(tokens)
+        if not tokens:
+            return self._random_chain(self._random_depth_biased())
+
         op = random.choices(['replace','insert','delete'], weights=self._mut_weights)[0]
-        if op=='replace':
+        if op == 'replace':
             idx = random.randrange(len(tokens))
-            tokens[idx] = random.choice(self.rule_pool)
-        elif op=='insert' and len(tokens)<self.max_depth:
-            idx = random.randint(0,len(tokens))
-            tokens.insert(idx, random.choice(self.rule_pool))
-        elif op=='delete' and len(tokens)>2:
+            replacement = random.choice(self.rule_pool)
+            if contains_a_string_operator(replacement):
+                # An inserted A atom terminates the chain at this point; later
+                # operations are discarded by construction, not reordered.
+                tokens = tokens[:idx] + [replacement]
+            else:
+                tokens[idx] = replacement
+        elif op == 'insert' and len(tokens) < self.max_depth:
+            replacement = random.choice(self.rule_pool)
+            if contains_a_string_operator(replacement):
+                existing_a = next(
+                    (idx for idx, token in enumerate(tokens) if contains_a_string_operator(token)),
+                    None,
+                )
+                if existing_a is None:
+                    tokens.append(replacement)
+                else:
+                    tokens = tokens[:existing_a] + [replacement]
+            else:
+                insert_limit = len(tokens) - 1 if contains_a_string_operator(tokens[-1]) else len(tokens)
+                idx = random.randint(0, max(0, insert_limit))
+                tokens.insert(idx, replacement)
+        elif op == 'delete' and len(tokens) > 2:
             idx = random.randrange(len(tokens))
             tokens.pop(idx)
         else:
             idx = random.randrange(len(tokens))
-            tokens[idx] = random.choice(self.rule_pool)
+            replacement = random.choice(self.rule_pool)
+            if contains_a_string_operator(replacement):
+                tokens = tokens[:idx] + [replacement]
+            else:
+                tokens[idx] = replacement
         return self._clamp(tokens)
 
     def _eval_on_engine(self, eng, chains, hit_words):

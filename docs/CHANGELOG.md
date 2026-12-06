@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased — unified Hashcat rule limits
+## Unreleased — terminal A-string chains and unified Hashcat rule limits
+
+- Separate Bloom-positive A-string atoms from ordinary Stage-2 chain atoms.
+  Newly generated A-containing chains are composed as ordinary prefix + one
+  terminal A-string insertion; no generated `x`, `O` or other operation can
+  follow the insertion. The probability of producing A-containing chains is
+  kept close to the prior unrestricted sampler's probability of drawing at
+  least one A atom at the same depth.
+- Do not reorder imported seed chains or composite pool entries. Stage 2 and
+  GA accept an A-containing entry only when its A operation is already the
+  final operation; non-terminal A entries are skipped rather than silently
+  changing their meaning.
+- Apply the same terminal-A invariant to GA random-chain construction,
+  mutation and crossover. If an A atom is introduced in the middle of a
+  candidate, its suffix is discarded instead of moving A past later rules.
+- Add regression tests for Stage-2 output, GA mutation/crossover and the
+  explicit no-reordering rule.
 
 - Standardized ordinary `.rule` import/export across RULEOPS on the shared
   Hashcat parser: **31 operations per complete rule** and a default maximum of
@@ -16,10 +32,6 @@
   operations are rejected even when the source line is below 255 bytes.
 - Added frontend Rule Helper byte validation and updated validation, user,
   minimizer, Aether and project README documentation.
-
-## Unreleased
-
-_No unreleased changes._
 
 ## 2026-12-06 — RULEST profiling and performance documentation refresh
 

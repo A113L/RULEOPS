@@ -65,21 +65,31 @@ RULEOPS_OPENCL_VENDOR=nvidia python -m pytest -q -m opencl tests/test_opencl_rul
 `AN<delimiter>STR<delimiter>` is supported by the shared parser, CPU
 interpreters, Rule Helper preview and the RULEST, Rule Ranker, CELF and Aether
 OpenCL paths. The tokenizer consumes the complete delimited operand, so spaces
-inside the payload do not split the rule chain. Literal UTF-8 and `\xHH` byte
+inside the payload do not split the rule chain. This operator requires Hashcat
+8.1.0 or newer; earlier versions do not recognize A-string rules. Literal UTF-8 and `\xHH` byte
 escapes are handled as byte strings and each payload byte counts against
 Hashcat's 31-operation rule limit.
 
 RULEST generates A-string candidates only in its dedicated Stage-S family;
 Stage 0 / Token-Strip and Stage 1 do not generate or receive automatic A atoms.
-The independent `--stage-s-a-string-max-rules` cap defaults to the complete inventory of 5,775 curated UTF-8 payloads / 213,675 positional rules. The
+The independent `--stage-s-a-string-max-rules` cap defaults to the complete inventory of 5,775 curated UTF-8 payloads / 196,810 Hashcat-valid positional rules. The
 inventory covers popular password phrases, years, common dates, emoji and
 Unicode symbols; it never mines arbitrary TARGET fragments. `0` disables this
 Stage-S family. `--token-strip-max-rules` applies only to ordinary Stage-0
 rules and defaults to `0` (unlimited); positive values are optional early-stop
 caps. `--disable-stage-s-a-strings` disables only the A-string family; the
-Control Center exposes the enable switch and numeric cap. Stage S expands
-payloads across positions `0`–`Z` and append `z`, and streams rule batches to
-OpenCL. Multi-GPU execution shards payloads among devices and reuses BASE/Bloom
-buffers. A atoms remain independent candidates and are excluded from random
-Stage-2/GA chains. Explicit A rules remain
+Control Center exposes the enable switch and numeric cap. Stage S expands each payload across positions `0` through `36 − UTF-8 byte length`
+plus append `z`, and streams rule batches to OpenCL. Positions are byte-oriented
+and conform to Hashcat 8.1's maximum insertion-position boundary of 35. Multi-GPU execution shards payloads among devices and reuses BASE/Bloom
+buffers. Only Stage-S A atoms that produce Bloom hits are promoted into
+Stage-2 atomic/random-chain pools and Stage-3 GA mutation pools; the complete
+curated inventory is not copied into those stages. A atoms remain excluded
+from generation-zero GA seeds and initial-population construction, but are
+available to later mutation/crossover. Stage 2, GA and CELF enforce the
+aggregate 31-operation limit for each complete chain. Explicit A rules remain
 supported by parser, validator, CPU and OpenCL interpreters.
+
+The Concentrator's maximum input-line setting is a separate UTF-8 byte-length
+bound (255 bytes by default), not Hashcat's operation limit. Keeping these
+limits separate prevents long but valid `A` rule lines from being dropped
+before syntax validation.

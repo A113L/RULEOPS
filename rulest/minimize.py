@@ -7,6 +7,7 @@ Only records whose signatures collide are compacted to the front of the same
 NumPy buffer and refined with later probe batches.
 """
 import os
+import sys
 import time
 import shutil
 import hashlib
@@ -16,6 +17,8 @@ from collections import Counter
 
 import numpy as np
 from tqdm import tqdm
+
+from .progress import ActivityHeartbeat
 
 from utilities.hashcat_rule_validation import parse_hashcat_rule
 
@@ -43,16 +46,21 @@ _PRIORITY_PROBES = (
 
 MINIMIZE_PROBE_BATCH_SIZE = 8
 MINIMIZE_BATCH_SIZE = 25_000
-MINIMIZE_MAX_WORKERS = 8
+MINIMIZE_MAX_WORKERS = 12
 _MINIMIZE_UNSUPPORTED_PREFIX = "__UNSUPPORTED__::"
 _UNSUPPORTED_KIND = 1
 _SUPPORTED_KIND = 0
 
-# One row per rule: kind (1 byte), signature (16 bytes), source offset (4/8 bytes).
-# The source offset refers to the stable `rules` list, not a copied rule string.
+# One row per rule: kind, 128-bit signature, stable source offset, parsed
+# chain depth, and hit count. Depth/hits travel with the record during in-place
+# collision compaction, avoiding a second Python parse/dictionary pass over the
+# unresolved tail when final representatives are selected.
 def _record_dtype(rule_count):
     index_dtype = "<u4" if rule_count <= 0xFFFFFFFF else "<u8"
-    return np.dtype([("kind", "u1"), ("sig", "V16"), ("idx", index_dtype)])
+    return np.dtype([
+        ("kind", "u1"), ("sig", "V16"), ("idx", index_dtype),
+        ("depth", "<u2"), ("hits", "<u8"),
+    ])
 
 
 _minimize_worker_probe_words = []
@@ -84,7 +92,7 @@ def _unsupported_rule_signature(rule):
     ).digest()
 
 
-def _probe_chunk_signature_raw(rule, probe_words, start, stop):
+def _probe_chunk_signature_raw(rule, probe_words, start, stop, *, include_depth=False):
     """Return (16-byte digest, kind) without hex/string allocations."""
     digest = hashlib.blake2b(digest_size=16)
     # The minimizer historically analyzes long composite chains as a generic
@@ -94,16 +102,19 @@ def _probe_chunk_signature_raw(rule, probe_words, start, stop):
     parse_limit = max(31, len(rule.encode("utf-8", errors="surrogatepass")))
     parsed = parse_hashcat_rule(rule, max_operations=parse_limit)
     if not parsed.valid or parsed.cli_only:
-        return _unsupported_rule_signature(rule), _UNSUPPORTED_KIND
+        result = (_unsupported_rule_signature(rule), _UNSUPPORTED_KIND)
+        return result + (0,) if include_depth else result
     parts = [operator + args for operator, args in parsed.signatures]
     for word in probe_words[start:stop]:
         output = _apply_compiled_chain(parts, word)
         if output is None:
-            return _unsupported_rule_signature(rule), _UNSUPPORTED_KIND
+            result = (_unsupported_rule_signature(rule), _UNSUPPORTED_KIND)
+            return result + (len(parts),) if include_depth else result
         encoded = output.encode("utf-8", errors="replace")
         digest.update(len(encoded).to_bytes(4, "little"))
         digest.update(encoded)
-    return digest.digest(), _SUPPORTED_KIND
+    result = (digest.digest(), _SUPPORTED_KIND)
+    return result + (len(parts),) if include_depth else result
 
 
 def _probe_chunk_signature(rule, probe_words, start, stop):
@@ -168,11 +179,11 @@ def _chunk_ranges(n_probes):
 def _minimize_worker_initial(task):
     index, rule, start, stop = task
     if _kb.poll():
-        return index, b"\x00" * 16, _UNSUPPORTED_KIND + 1
-    signature, kind = _probe_chunk_signature_raw(
-        rule, _minimize_worker_probe_words, start, stop
+        return index, b"\x00" * 16, _UNSUPPORTED_KIND + 1, 0
+    signature, kind, depth = _probe_chunk_signature_raw(
+        rule, _minimize_worker_probe_words, start, stop, include_depth=True
     )
-    return index, signature, kind
+    return index, signature, kind, depth
 
 
 def _minimize_worker_refine(task):
@@ -244,12 +255,26 @@ def _progress_tick(pbar, pending, done, start_time, hits_total, force=False):
 _progress_tick.last_update = 0.0
 
 
+def _sort_signature_records(active):
+    """Sort records by signature group only, not by the unused source index.
+
+    The source-index tie-break was not part of the minimizer's semantics: the
+    final winner is selected by hit count, chain depth, then rule text. Sorting
+    on the two grouping keys with lexsort avoids comparing/copying the index as
+    a third key and is materially faster for million-row structured arrays.
+    """
+    if len(active) <= 1:
+        return
+    order = np.lexsort((active["sig"], active["kind"]))
+    active[:] = active[order]
+
+
 def _classify_and_compact(records, active_count, keep_mask):
     """Mark unique offsets and compact only collisions in-place."""
     if active_count <= 0:
         return 0
     active = records[:active_count]
-    active.sort(order=("kind", "sig", "idx"), kind="quicksort")
+    _sort_signature_records(active)
     if active_count == 1:
         keep_mask[int(active["idx"][0])] = True
         return 0
@@ -283,59 +308,80 @@ def _classify_and_compact(records, active_count, keep_mask):
 
 
 def _resolve_final_collisions(records, active_count, rules, rule_counter, keep_mask):
-    """Resolve final groups; return False if q interrupts the safe scan."""
+    """Vectorized final winner selection; return False if q interrupts a scan.
+
+    `_classify_and_compact` leaves the active prefix sorted by (kind, sig), so
+    this phase does not sort a second time. Supported groups are ranked in one
+    NumPy lexsort by group, descending hit count, ascending chain depth, and
+    ascending rule text. Unsupported rules are retained individually: source
+    rules originate from a Counter and therefore have unique exact strings;
+    their digest is only a collision index and must never merge distinct text.
+    """
     if active_count <= 0:
         return True
-    active = records[:active_count]
-    active.sort(order=("kind", "sig", "idx"), kind="quicksort")
     if _kb.poll():
         return False
-    pos = 0
-    groups_seen = 0
-    while pos < active_count:
-        if groups_seen % 1024 == 0 and _kb.poll():
-            return False
-        groups_seen += 1
-        kind = int(active["kind"][pos])
-        signature = active["sig"][pos]
-        end = pos + 1
-        while end < active_count and int(active["kind"][end]) == kind and active["sig"][end] == signature:
-            end += 1
 
-        if kind == _UNSUPPORTED_KIND:
-            # Different unsupported rules must never be merged. The digest is
-            # only an index; compare exact text to guard against hash collisions.
-            seen_rules = set()
-            for cursor in range(pos, end):
-                if (cursor - pos) % 4096 == 0 and _kb.poll():
-                    return False
-                index = int(active["idx"][cursor])
-                rule = rules[index]
-                if rule not in seen_rules:
-                    seen_rules.add(rule)
-                    keep_mask[index] = True
-        else:
-            best_index = int(active["idx"][pos])
-            best_rule = rules[best_index]
-            best_count = int(rule_counter[best_rule])
-            best_depth = len(split_rule_chain(best_rule))
-            for cursor in range(pos + 1, end):
-                if (cursor - pos) % 4096 == 0 and _kb.poll():
-                    return False
-                index = int(active["idx"][cursor])
-                rule = rules[index]
-                count = int(rule_counter[rule])
-                depth = len(split_rule_chain(rule))
-                if (count > best_count or
-                    (count == best_count and depth < best_depth) or
-                    (count == best_count and depth == best_depth and rule < best_rule)):
-                    best_index = index
-                    best_rule = rule
-                    best_count = count
-                    best_depth = depth
-            keep_mask[best_index] = True
-        pos = end
-    return True
+    active = records[:active_count]
+    kinds = active["kind"]
+    boundaries = np.empty(active_count, dtype=np.bool_)
+    boundaries[0] = True
+    if active_count > 1:
+        boundaries[1:] = (kinds[1:] != kinds[:-1]) | (active["sig"][1:] != active["sig"][:-1])
+    group_ids = np.cumsum(boundaries, dtype=np.int32) - 1
+
+    unsupported_slots = np.flatnonzero(kinds == _UNSUPPORTED_KIND)
+    if unsupported_slots.size:
+        keep_mask[active["idx"][unsupported_slots]] = True
+
+    supported_slots = np.flatnonzero(kinds == _SUPPORTED_KIND)
+    if not supported_slots.size:
+        return not _kb.poll()
+    if _kb.poll():
+        return False
+
+    indices = active["idx"][supported_slots].astype(np.intp, copy=False)
+    size = int(indices.size)
+    # The initial signature worker already parsed every rule. Reuse its depth
+    # and the hit count captured alongside progress instead of reparsing nearly
+    # half a million unresolved rules here.
+    counts = active["hits"][supported_slots].astype(np.int64, copy=False)
+    depths = active["depth"][supported_slots].astype(np.int16, copy=False)
+    # Compatibility for tests or downstream callers that construct a raw
+    # record array instead of going through _minimize_offsets(). Production
+    # records always carry positive Counter counts and parsed depths.
+    if size and not np.any(counts):
+        counts = np.fromiter(
+            (int(rule_counter[rules[int(source_index)]]) for source_index in indices),
+            dtype=np.int64, count=size,
+        )
+        depths = np.fromiter(
+            (len(split_rule_chain(rules[int(source_index)])) for source_index in indices),
+            dtype=np.int16, count=size,
+        )
+    if _kb.poll():
+        return False
+
+    # The input collection is a Counter: every exact rule string is unique.
+    # Build a compact lexical rank once, then let NumPy apply the complete
+    # deterministic tie-break without a Python loop over hundreds of thousands
+    # of signature groups.
+    lexical_order = sorted(
+        range(size), key=lambda position: rules[int(indices[position])]
+    )
+    lexical_rank = np.empty(size, dtype=np.int32)
+    lexical_rank[np.asarray(lexical_order, dtype=np.intp)] = np.arange(size, dtype=np.int32)
+
+    supported_groups = group_ids[supported_slots]
+    priority_order = np.lexsort((lexical_rank, depths, -counts, supported_groups))
+    sorted_groups = supported_groups[priority_order]
+    winners_mask = np.empty(size, dtype=np.bool_)
+    winners_mask[0] = True
+    if size > 1:
+        winners_mask[1:] = sorted_groups[1:] != sorted_groups[:-1]
+    winner_slots = supported_slots[priority_order[winners_mask]]
+    keep_mask[active["idx"][winner_slots]] = True
+    return not _kb.poll()
 
 
 def minimize_by_signature(rule_counter, probe_words):
@@ -360,16 +406,43 @@ def _minimize_offsets(rule_counter, probe_words, chunks=None):
     n_workers, use_mp = _worker_configuration(n_total)
     log_info(f"[MINIMIZE] Workers     : {bold(str(n_workers if use_mp else 1))}")
 
-    # One list of references gives each original rule a stable integer offset.
-    # Unlike list(rule_counter.items()), this does not allocate N Python tuples.
-    rules = list(rule_counter)
-    records = np.empty(n_total, dtype=_record_dtype(n_total))
-    records["idx"] = np.arange(n_total, dtype=records.dtype["idx"])
-    keep_mask = np.zeros(n_total, dtype=np.bool_)
+    total_started = time.perf_counter()
+    line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
+    phase_times = {
+        "setup": 0.0,
+        "pool_startup": 0.0,
+        "initial_signatures": 0.0,
+        "refinement_signatures": 0.0,
+        "sort_compact": 0.0,
+        "final_resolution": 0.0,
+        "survivor_build": 0.0,
+        "pool_cleanup": 0.0,
+    }
+    setup_started = time.perf_counter()
+    with ActivityHeartbeat(
+        f"[MINIMIZE] Preparing {n_total:,} indexed candidates", interval=1.0, line_mode=line_mode
+    ) as activity:
+        # One list of references gives each original rule a stable integer
+        # offset; avoid allocating N (rule,count) tuples from Counter.items().
+        rules = list(rule_counter)
+        records = np.empty(n_total, dtype=_record_dtype(n_total))
+        records["idx"] = np.arange(n_total, dtype=records.dtype["idx"])
+        records["hits"] = np.fromiter(
+            (int(rule_counter[rule]) for rule in rules), dtype=np.uint64, count=n_total
+        )
+        keep_mask = np.zeros(n_total, dtype=np.bool_)
+        activity.set_desc(f"[MINIMIZE] Candidate index ready | rules={n_total:,}", force=True)
+    phase_times["setup"] = time.perf_counter() - setup_started
     if _kb.poll():
         return _log_minimize_result(rule_counter, n_total, n_total)
 
-    pool = _make_pool(n_workers, use_mp, probe_words)
+    pool_started = time.perf_counter()
+    with ActivityHeartbeat(
+        f"[MINIMIZE] Starting {n_workers if use_mp else 1} signature worker(s)",
+        interval=1.0, line_mode=line_mode,
+    ):
+        pool = _make_pool(n_workers, use_mp, probe_words)
+    phase_times["pool_startup"] = time.perf_counter() - pool_started
     batch_size = max(1, int(MINIMIZE_BATCH_SIZE))
     early_exit = False
     started = time.time()
@@ -377,6 +450,7 @@ def _minimize_offsets(rule_counter, probe_words, chunks=None):
         start, stop = chunks[0]
         done = pending_ui = hits_total = 0
         _progress_tick.last_update = time.time()
+        signature_started = time.perf_counter()
         with tqdm(total=n_total, desc=green(f"  Minimize probes {start + 1}-{stop}"),
                   unit="rule", ncols=shutil.get_terminal_size((80, 24)).columns,
                   bar_format=STANDARD_PROGRESS_BAR_FORMAT) as pbar:
@@ -386,14 +460,16 @@ def _minimize_offsets(rule_counter, probe_words, chunks=None):
                     (index, rules[index], start, stop)
                     for index in range(offset, stop_at)
                 )
-                for index, signature, kind in _imap(pool, _minimize_worker_initial, tasks):
+                for index, signature, kind, depth in _imap(pool, _minimize_worker_initial, tasks):
                     if _kb.poll() or kind > _UNSUPPORTED_KIND:
                         early_exit = True
                         log_warn("[MIN] Early exit — returning the original rule set without partial deduplication")
                         break
                     records["sig"][index] = signature
                     records["kind"][index] = kind
-                    hits_total += int(rule_counter[rules[index]])
+                    records["depth"][index] = depth
+                    hit_count = int(records["hits"][index])
+                    hits_total += hit_count
                     done += 1
                     pending_ui += 1
                     pending_ui = _progress_tick(
@@ -402,11 +478,18 @@ def _minimize_offsets(rule_counter, probe_words, chunks=None):
                 if early_exit:
                     break
             _progress_tick(pbar, pending_ui, done, started, hits_total, force=True)
+        phase_times["initial_signatures"] = time.perf_counter() - signature_started
 
         if early_exit:
             return _log_minimize_result(rule_counter, n_total, n_total)
 
-        active_count = _classify_and_compact(records, n_total, keep_mask)
+        compact_started = time.perf_counter()
+        with ActivityHeartbeat(
+            f"[MINIMIZE] Sorting and compacting {n_total:,} signature records",
+            interval=1.0, line_mode=line_mode,
+        ):
+            active_count = _classify_and_compact(records, n_total, keep_mask)
+        phase_times["sort_compact"] += time.perf_counter() - compact_started
         if _kb.poll():
             log_warn("[MIN] Early exit after probe compaction — returning the original rule set")
             return _log_minimize_result(rule_counter, n_total, n_total)
@@ -418,6 +501,7 @@ def _minimize_offsets(rule_counter, probe_words, chunks=None):
             if active_count == 0:
                 break
             pass_started = time.time()
+            signature_started = time.perf_counter()
             done = pending_ui = hits_total = 0
             _progress_tick.last_update = pass_started
             log_info(
@@ -462,10 +546,17 @@ def _minimize_offsets(rule_counter, probe_words, chunks=None):
                     if early_exit:
                         break
                 _progress_tick(pbar, pending_ui, done, pass_started, hits_total, force=True)
+            phase_times["refinement_signatures"] += time.perf_counter() - signature_started
 
             if early_exit:
                 return _log_minimize_result(rule_counter, n_total, n_total)
-            active_count = _classify_and_compact(records, active_count, keep_mask)
+            compact_started = time.perf_counter()
+            with ActivityHeartbeat(
+                f"[MINIMIZE] Sorting and compacting {active_count:,} unresolved records",
+                interval=1.0, line_mode=line_mode,
+            ):
+                active_count = _classify_and_compact(records, active_count, keep_mask)
+            phase_times["sort_compact"] += time.perf_counter() - compact_started
             if _kb.poll():
                 log_warn("[MIN] Early exit after probe compaction — returning the original rule set")
                 return _log_minimize_result(rule_counter, n_total, n_total)
@@ -474,26 +565,61 @@ def _minimize_offsets(rule_counter, probe_words, chunks=None):
                 f"{n_total - active_count:,} finalized, {active_count:,} unresolved"
             )
 
-        if not _resolve_final_collisions(records, active_count, rules, rule_counter, keep_mask):
+        resolution_started = time.perf_counter()
+        if active_count > 0:
+            with ActivityHeartbeat(
+                f"[MINIMIZE] Resolving final {active_count:,} signature-collision candidates",
+                interval=1.0, line_mode=line_mode,
+            ):
+                resolved = _resolve_final_collisions(records, active_count, rules, rule_counter, keep_mask)
+        else:
+            resolved = True
+        phase_times["final_resolution"] = time.perf_counter() - resolution_started
+        if not resolved:
             log_warn("[MIN] Early exit during final collision resolution — returning the original rule set")
             return _log_minimize_result(rule_counter, n_total, n_total)
         if _kb.poll():
             log_warn("[MIN] Early exit after final collision resolution — returning the original rule set")
             return _log_minimize_result(rule_counter, n_total, n_total)
+
         kept_count = int(np.count_nonzero(keep_mask))
         if kept_count == n_total:
             return rule_counter
 
+        survivor_started = time.perf_counter()
         survivors = Counter()
-        for index, rule in enumerate(rules):
-            if index % 16384 == 0 and _kb.poll():
-                log_warn("[MIN] Early exit while building survivors — returning the original rule set")
-                return _log_minimize_result(rule_counter, n_total, n_total)
-            if keep_mask[index]:
-                survivors[rule] = rule_counter[rule]
+        with ActivityHeartbeat(
+            f"[MINIMIZE] Rebuilding {kept_count:,} surviving rule records",
+            interval=1.0, line_mode=line_mode,
+        ):
+            for index, rule in enumerate(rules):
+                if index % 16384 == 0 and _kb.poll():
+                    log_warn("[MIN] Early exit while building survivors — returning the original rule set")
+                    return _log_minimize_result(rule_counter, n_total, n_total)
+                if keep_mask[index]:
+                    survivors[rule] = rule_counter[rule]
+        phase_times["survivor_build"] = time.perf_counter() - survivor_started
         return _log_minimize_result(survivors, n_total, n_total)
     finally:
-        _pool_finish(pool, early_exit)
+        cleanup_started = time.perf_counter()
+        with ActivityHeartbeat(
+            "[MINIMIZE] Shutting down signature workers", interval=1.0, line_mode=line_mode
+        ):
+            _pool_finish(pool, early_exit)
+        phase_times["pool_cleanup"] = time.perf_counter() - cleanup_started
+        total_elapsed = time.perf_counter() - total_started
+        log_info(
+            "[MINIMIZE] Phase timings: "
+            f"setup={phase_times['setup']:.2f}s, "
+            f"pool-startup={phase_times['pool_startup']:.2f}s, "
+            f"initial-signatures={phase_times['initial_signatures']:.2f}s, "
+            f"refinement-signatures={phase_times['refinement_signatures']:.2f}s, "
+            f"sort/compact={phase_times['sort_compact']:.2f}s, "
+            f"final-resolution={phase_times['final_resolution']:.2f}s, "
+            f"survivor-build={phase_times['survivor_build']:.2f}s, "
+            f"pool-cleanup={phase_times['pool_cleanup']:.2f}s, "
+            f"total={total_elapsed:.2f}s"
+        )
 
 
 def _log_minimize_result(survivors, n_total, processed):

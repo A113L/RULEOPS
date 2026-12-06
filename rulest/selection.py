@@ -24,8 +24,10 @@ import numpy as np
 # real-tqdm bars (green desc, cyan postfix, same bar glyphs/format).
 from .progress import tqdm, ActivityHeartbeat  # CELF_PROGRESS_DIAGNOSTICS_PATCH_V2
 from .profiling import stage_profiler
+from utilities.hashcat_rule_validation import contains_a_string_operator
 
 from .common import (
+    HashcatRuleValidator,
     MAX_CHAIN_STRING_LEN,
     MAX_HASHCAT_CHAIN,
     bold,
@@ -1282,6 +1284,19 @@ def _restore_depth(gpu_engine, restore_depth):
         log_warn(f"[CELF] Could not restore GPU chain depth: {exc}")
 
 
+def _celf_candidate_is_eligible(rule: str) -> bool:
+    """Check both the internal chain bounds and Hashcat's 31-op file limit."""
+    tokens = split_rule_chain(rule)
+    if not tokens:
+        return False
+    encoded_size = sum(len(token) for token in tokens) + max(0, len(tokens) - 1)
+    return (
+        encoded_size <= MAX_CHAIN_STRING_LEN - 2
+        and len(tokens) <= MAX_HASHCAT_CHAIN
+        and HashcatRuleValidator.validate_rule_for_gpu(rule)
+    )
+
+
 def select_rules_by_marginal_coverage(
     gpu_engine, base_words, target_words, rules, max_depth, budget=None,
     cost_alpha=0.0, pair_batch_size=100_000, cost_profile=None,
@@ -1338,13 +1353,14 @@ def select_rules_by_marginal_coverage(
         if position % 4096 == 0 and _kb.poll():
             log_warn("[CELF] Early exit during candidate validation — skipping GPU selection")
             return [], empty_mask
-        tokens = split_rule_chain(rule)
-        if (sum(len(token) for token in tokens) + max(0, len(tokens) - 1)
-                <= MAX_CHAIN_STRING_LEN - 2 and len(tokens) <= MAX_HASHCAT_CHAIN):
+        if _celf_candidate_is_eligible(rule):
             rules.append(rule)
     if not rules:
         log_warn("[CELF] No candidate rules fit the GPU chain limits")
         return [], empty_mask
+    a_rule_candidates = sum(1 for rule in rules if contains_a_string_operator(rule))
+    if a_rule_candidates:
+        log_info(f"[CELF] A-string candidates passing Hashcat format validation: {a_rule_candidates:,}")
 
     # CELF maintains one resident target table/bitmap, so select one engine
     # once and use it consistently for depth changes, scoring, and cleanup.
@@ -1511,10 +1527,20 @@ def select_rules_by_marginal_coverage(
                 gpu_dispatch_counts_fn=getattr(scorer, "gpu_dispatch_counts", None),
                 cost_weights=cost_weights,
             )
+        selected_a_candidates = sum(
+            1 for rule, _gain in selected if contains_a_string_operator(rule)
+        )
         log_info(
             f"[CELF] Selected {bold(str(len(selected)))} rules; exact recovery "
             f"{bold(cyan(f'{int(covered.sum()):,}/{target_count:,}'))}"
         )
+        if a_rule_candidates:
+            log_info(
+                f"[CELF] A-string selection: {selected_a_candidates:,} selected from "
+                f"{a_rule_candidates:,} Hashcat-valid Bloom-positive candidates. "
+                "Candidates with zero exact marginal coverage or redundant coverage "
+                "are intentionally omitted by greedy selection."
+            )
         return selected, covered
     finally:
         if scorer is not None:

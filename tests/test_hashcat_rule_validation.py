@@ -128,8 +128,8 @@ def test_hashcat_expanded_operation_limit_is_31() -> None:
 
 def test_insert_string_rejects_positions_beyond_z_but_z_append_is_valid() -> None:
     assert parse_hashcat_rule("AZ/x/").valid
-    # Z is the final base-36 insertion position (35); lowercase z means append.
-    assert parse_hashcat_rule("AZ/xy/").valid
+    # Z is position 35 and only a one-byte payload can fit there; lowercase z means append.
+    assert not parse_hashcat_rule("AZ/xy/").valid
     assert parse_hashcat_rule("Az/xy/").valid
     assert not parse_hashcat_rule("Aa/xy/").valid
 

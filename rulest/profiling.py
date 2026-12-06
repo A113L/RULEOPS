@@ -58,6 +58,8 @@ class _StageTimer:
 
     def __enter__(self):
         self._t0 = time.perf_counter()
+        if self.profiler.enabled:
+            log_info(f"[STAGE] {self.name}: started")
         return self
 
     def set_count(self, count, unit=None):
@@ -74,6 +76,9 @@ class _StageTimer:
         if self._t0 is None:
             return False
         elapsed = time.perf_counter() - self._t0
+        if self.profiler.enabled:
+            state = "completed" if exc_type is None else "interrupted"
+            log_info(f"[STAGE] {self.name}: {state} in {elapsed:.2f}s")
         rec = self.profiler._record(self.name)
         rec.seconds += elapsed
         rec.calls += 1

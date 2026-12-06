@@ -86,6 +86,36 @@ int bloom(__global const uchar *bf, const unsigned char *w, int len) {{
     return 1;
 }}
 
+// Bloom-test BASE with one byte payload inserted at POSITION, without first
+// materializing the transformed word in private memory. The byte order and
+// FNV seeds intentionally mirror bloom() exactly.
+inline int bloom_a_string(__global const uchar *bf,
+                          __global const uchar *base, int base_off, int base_len,
+                          __global const uchar *payload, int payload_off, int payload_len,
+                          int position) {{
+    int output_len = base_len + payload_len;
+    for (int s = 0; s < BLOOM_NUM_SHARDS; s++) {{
+        uint seed1 = 0xDEADBEEFu + (uint)s;
+        uint seed2 = 0xCAFEBABEu + (uint)s;
+        uint h1 = seed1 ^ 2166136261U;
+        uint h2 = seed2 ^ 2166136261U;
+        for (int i = 0; i < output_len; i++) {{
+            uchar value;
+            if (i < position) value = base[base_off + i];
+            else if (i < position + payload_len) value = payload[payload_off + i - position];
+            else value = base[base_off + i - payload_len];
+            h1 ^= value; h1 *= 16777619U;
+            h2 ^= value; h2 *= 16777619U;
+        }}
+        for (int i = 0; i < BLOOM_HASH_FUNCTIONS; i++) {{
+            uint idx = bloom_shard_idx(h1, h2, i, BLOOM_SHARD_BITS);
+            uint byte_off = s * BLOOM_SHARD_BYTES + (idx >> 3);
+            if (!(bf[byte_off] & (1 << (idx & 7)))) return 0;
+        }}
+    }}
+    return 1;
+}}
+
 // Decodes hashcat's position/count encoding: '0'-'9' -> 0-9, 'A'-'Z' -> 10-35, else -1.
 inline int dpos(unsigned char c) {{
     if (c >= '0' && c <= '9') return c - '0';
@@ -120,10 +150,14 @@ inline uchar shift_case_mask(uchar c) {{
 }}
 inline uchar shift_case(uchar c) {{ return c ^ shift_case_mask(c); }}
 
-int apply(const unsigned char *rs, int rl,
+int apply(__global const unsigned char *rs, int rl,
           const unsigned char *in, int il,
           unsigned char *out, int *ol) {{
-    *ol = il; for (int i = 0; i < il; i++) out[i] = in[i]; out[il] = '\0';
+    *ol = il;
+    // Hot search kernels mutate the same private word buffer in place; avoid
+    // repeating a full copy for every atom in a chain when the pointers alias.
+    if (out != in) for (int i = 0; i < il; i++) out[i] = in[i];
+    out[il] = '\0';
     if (!rl || !il) return 1;
     unsigned char cmd = rs[0]; int changed = 0;
     if (rl == 1) {{
@@ -147,13 +181,13 @@ int apply(const unsigned char *rs, int rl,
             const uchar hex_lower[16] = {{'0','1','2','3','4','5','6','7','8','9','a','b','c','d','e','f'}};
             const uchar hex_upper[16] = {{'0','1','2','3','4','5','6','7','8','9','A','B','C','D','E','F'}};
             if (*ol * 2 >= MAX_OUTPUT_LEN) return 0;
-            uchar tmp[MAX_OUTPUT_LEN]; int new_len = *ol * 2;
-            for (int i = 0; i < *ol; i++) {{
+            int old_len = *ol;
+            int new_len = old_len * 2;
+            for (int i = old_len - 1; i >= 0; i--) {{
                 uchar v = out[i];
-                tmp[i * 2] = (cmd == 'h') ? hex_lower[v >> 4] : hex_upper[v >> 4];
-                tmp[i * 2 + 1] = (cmd == 'h') ? hex_lower[v & 15] : hex_upper[v & 15];
+                out[i * 2] = (cmd == 'h') ? hex_lower[v >> 4] : hex_upper[v >> 4];
+                out[i * 2 + 1] = (cmd == 'h') ? hex_lower[v & 15] : hex_upper[v & 15];
             }}
-            for (int i = 0; i < new_len; i++) out[i] = tmp[i];
             *ol = new_len; changed = 1; break;
         }}
         case 'S': for (int i = 0; i < *ol; i++) out[i] = shift_case(out[i]); changed = 1; break;
@@ -188,12 +222,13 @@ int apply(const unsigned char *rs, int rl,
         }} changed = 1; break;
         case ':': break;
         case 'q': if (*ol*2 <= MAX_OUTPUT_LEN) {{
-            unsigned char tmp[MAX_OUTPUT_LEN];
-            for (int i = 0; i < *ol; i++) tmp[i] = out[i];
-            int idx = 0;
-            for (int i = 0; i < *ol; i++) {{
-                out[idx++] = tmp[i]; out[idx++] = tmp[i];
-            }} *ol *= 2;
+            int old_len = *ol;
+            for (int i = old_len - 1; i >= 0; i--) {{
+                uchar value = out[i];
+                out[i * 2] = value;
+                out[i * 2 + 1] = value;
+            }}
+            *ol = old_len * 2;
         }} changed = 1; break;
         case 'E': {{
             int cap = 1;
@@ -409,7 +444,6 @@ int apply(const unsigned char *rs, int rl,
         int insert_pos = (rs[1] == 'z') ? *ol : dpos(rs[1]);
         if (insert_pos >= 0) {{
             if (insert_pos > *ol) insert_pos = *ol;
-            uchar payload[MAX_RULE_LEN];
             int payload_len = 0, closed = 0, i = 3;
             while (i < rl) {{
                 if (rs[i] == '\\' && i + 3 < rl && rs[i+1] == 'x' &&
@@ -417,17 +451,28 @@ int apply(const unsigned char *rs, int rl,
                     int value = (hex_value(rs[i+2]) << 4) | hex_value(rs[i+3]);
                     i += 4;
                     if (rs[2] < 0x80 && value == rs[2]) {{ closed = 1; break; }}
-                    if (payload_len >= MAX_RULE_LEN) return 0;
-                    payload[payload_len++] = (uchar)value;
+                    payload_len++;
                     continue;
                 }}
                 if (rs[i] == rs[2]) {{ i++; closed = 1; break; }}
-                if (payload_len >= MAX_RULE_LEN) return 0;
-                payload[payload_len++] = rs[i++];
+                payload_len++;
+                i++;
             }}
             if (closed && i == rl && payload_len > 0 && *ol + payload_len < MAX_OUTPUT_LEN) {{
-                for (int i = *ol - 1; i >= insert_pos; i--) out[i + payload_len] = out[i];
-                for (int i = 0; i < payload_len; i++) out[insert_pos + i] = payload[i];
+                for (int j = *ol - 1; j >= insert_pos; j--) out[j + payload_len] = out[j];
+                int src = 3, dst = insert_pos;
+                while (src < rl) {{
+                    if (rs[src] == '\\' && src + 3 < rl && rs[src+1] == 'x' &&
+                        hex_value(rs[src+2]) >= 0 && hex_value(rs[src+3]) >= 0) {{
+                        int value = (hex_value(rs[src+2]) << 4) | hex_value(rs[src+3]);
+                        src += 4;
+                        if (rs[2] < 0x80 && value == rs[2]) break;
+                        out[dst++] = (uchar)value;
+                        continue;
+                    }}
+                    if (rs[src] == rs[2]) break;
+                    out[dst++] = rs[src++];
+                }}
                 *ol += payload_len;
                 changed = 1;
             }}
@@ -440,22 +485,53 @@ int apply(const unsigned char *rs, int rl,
 __kernel void find_single_rules_gpu(
     __global const unsigned char *bw, __global const int *bo, __global const int *bl,
     __global const unsigned char *rs, __global const int *ro, __global const int *rl,
-    __global const uchar *bf, const int nw, const int nr,
+    __global const uchar *bf, const int word_start, const int nw, const int nr,
     __global volatile uint *hit_counts)
 {{
-    int gid = get_global_id(0);
-    if (gid >= nw * nr) return;
-    int wi = gid / nr, ri = gid % nr;
-    unsigned char iw[MAX_WORD_LEN], ow[MAX_OUTPUT_LEN], rr[MAX_RULE_LEN];
-    int wl = bl[wi]; for (int i = 0; i < wl; i++) iw[i] = bw[bo[wi] + i]; iw[wl] = '\0';
-    int rlen = rl[ri]; for (int i = 0; i < rlen; i++) rr[i] = rs[ro[ri] + i]; rr[rlen] = '\0';
-    int ol; apply(rr, rlen, iw, wl, ow, &ol);
-    int same = (ol == wl); for (int i = 0; i < wl && same; i++) if (ow[i] != iw[i]) same = 0;
-    if (!same && ol > 0 && bloom(bf, ow, ol)) {{
-        // Count per-rule matches rather than writing one rule string per hit.
-        // This avoids MAX_CHAINS_TO_FIND truncation and keeps the Stage-1
-        // output buffer proportional to nr, even for millions of candidates.
-        atomic_inc(hit_counts + ri);
+    // Adjacent lanes read adjacent BASE words, even for small rule batches.
+    int wi = word_start + (int)get_global_id(0);
+    int ri = (int)get_global_id(1);
+    if (ri >= nr || wi >= word_start + nw) return;
+    unsigned char ow[MAX_OUTPUT_LEN];
+    int wl = bl[wi];
+    for (int i = 0; i < wl; i++) ow[i] = bw[bo[wi] + i];
+    ow[wl] = '\0';
+    int rlen = rl[ri];
+    int ol; apply(rs + ro[ri], rlen, ow, wl, ow, &ol);
+    int same = (ol == wl);
+    for (int i = 0; i < wl && same; i++) if (ow[i] != bw[bo[wi] + i]) same = 0;
+    if (!same && ol > 0 && bloom(bf, ow, ol)) atomic_inc(hit_counts + ri);
+}}
+
+// Dedicated Stage-S A-string path. The host pre-decodes each unique payload
+// once per batch; each work-item hashes the virtual BASE-prefix + payload +
+// BASE-suffix byte sequence directly without parsing or materializing output.
+__kernel void find_a_string_rules_gpu(
+    __global const unsigned char *bw, __global const int *bo, __global const int *bl,
+    __global const unsigned char *payload_bytes,
+    __global const int *payload_offsets, __global const int *payload_lengths,
+    __global const int *rule_payload_indices, __global const int *rule_positions,
+    __global const uchar *bf, const int word_start, const int nw, const int nr,
+    __global volatile uint *hit_counts)
+{{
+    // Adjacent lanes evaluate adjacent BASE words for one A atom. This keeps
+    // word and payload reads coalesced without allocating a private output.
+    int wi = word_start + (int)get_global_id(0);
+    int ri = (int)get_global_id(1);
+    if (ri >= nr || wi >= word_start + nw) return;
+
+    int wl = bl[wi];
+    int payload_index = rule_payload_indices[ri];
+    int payload_len = payload_lengths[payload_index];
+    if (wl > 0 && payload_len > 0 && wl + payload_len < MAX_OUTPUT_LEN) {{
+        int insert_pos = rule_positions[ri];
+        if (insert_pos < 0 || insert_pos > wl) insert_pos = wl;
+        int base_offset = bo[wi];
+        int payload_offset = payload_offsets[payload_index];
+        if (bloom_a_string(
+            bf, bw, base_offset, wl, payload_bytes, payload_offset,
+            payload_len, insert_pos
+        )) atomic_inc(hit_counts + ri);
     }}
 }}
 
@@ -466,22 +542,22 @@ __kernel void find_rule_chains_gpu(
     __global const uchar *bf, const int nw, const int nc, const int mcd,
     __global char *found, __global volatile int *cnt, __global int *foundw)
 {{
-    int gid = get_global_id(0);
-    if (gid >= nw * nc) return;
-    int wi = gid / nc, ci = gid % nc;
-    unsigned char cur[MAX_OUTPUT_LEN], tmp[MAX_OUTPUT_LEN], rr[MAX_RULE_LEN];
+    int wi = (int)get_global_id(0);
+    int ci = (int)get_global_id(1);
+    if (ci >= nc || wi >= nw) return;
+    unsigned char cur[MAX_OUTPUT_LEN];
     char cb[MAX_CHAIN_STRING_LEN]; int cp = 0;
     int wl = bl[wi]; for (int i = 0; i < wl; i++) cur[i] = bw[bo[wi] + i]; cur[wl] = '\0';
     int cl_ = wl, dep = cdep[ci]; if (dep < 1 || dep > mcd) return;
     __global const unsigned char *wp = bw + bo[wi];
     for (int d = 0; d < dep; d++) {{
         int ri = cseq[ci * mcd + d]; if (ri < 0) break;
-        int rlen = rl[ri]; for (int i = 0; i < rlen; i++) rr[i] = rs[ro[ri] + i]; rr[rlen] = '\0';
-        for (int i = 0; i < rlen && cp < MAX_CHAIN_STRING_LEN-2; i++) cb[cp++] = rr[i];
+        int rlen = rl[ri];
+        for (int i = 0; i < rlen && cp < MAX_CHAIN_STRING_LEN-2; i++) cb[cp++] = rs[ro[ri] + i];
         if (d < dep-1 && cp < MAX_CHAIN_STRING_LEN-1) cb[cp++] = ' ';
-        int nl; apply(rr, rlen, cur, cl_, tmp, &nl);
+        int nl; apply(rs + ro[ri], rlen, cur, cl_, cur, &nl);
         if (nl == 0) return;
-        for (int i = 0; i < nl; i++) cur[i] = tmp[i]; cur[nl] = '\0'; cl_ = nl;
+        cur[nl] = '\0'; cl_ = nl;
     }}
     cb[cp] = '\0';
     int same = (cl_ == wl); for (int i = 0; i < wl && same; i++) if (cur[i] != wp[i]) same = 0;
@@ -496,11 +572,12 @@ __kernel void find_rule_chains_gpu(
     }}
 }}
 
-// Count-only variant for Stage 3 exact verification. It applies the same
-// chain semantics and Bloom membership test as find_rule_chains_gpu, but
-// atomically increments one counter per chain instead of emitting a string
-// and word-index record for every hit. This avoids large device->host result
-// transfers and Python-side decoding when only exact per-chain totals matter.
+// Count-only variant for Stage S, Stage 2 and Stage 3 exact verification.
+// It applies the same chain semantics and Bloom membership test as
+// find_rule_chains_gpu, but updates one compact counter per chain instead of
+// emitting a record for every hit. Avoiding local barriers is intentional:
+// Bloom-positive rates are sparse, so a per-hit atomic is cheaper than a
+// work-group reduction that synchronizes every candidate tile.
 __kernel void count_rule_chains_gpu(
     __global const unsigned char *bw, __global const int *bo, __global const int *bl,
     __global const unsigned char *rs, __global const int *ro, __global const int *rl,
@@ -508,32 +585,156 @@ __kernel void count_rule_chains_gpu(
     __global const uchar *bf, const int word_start, const int nw,
     const int nc, const int mcd, __global volatile int *counts)
 {{
-    int gid = get_global_id(0);
-    if (gid >= nw * nc) return;
-    int wi = word_start + gid / nc, ci = gid % nc;
-    unsigned char cur[MAX_OUTPUT_LEN], tmp[MAX_OUTPUT_LEN], rr[MAX_RULE_LEN];
+    // One workgroup evaluates one chain over a contiguous BASE-word tile.
+    // Bloom-positive matches are sparse, so skip barriers/local reduction and
+    // increment the chain counter only for actual Bloom-positive candidates.
+    int wi = word_start + (int)get_global_id(0);
+    int ci = (int)get_global_id(1);
+
+    if (ci < nc && wi < word_start + nw) {{
+        unsigned char cur[MAX_OUTPUT_LEN];
+        int wl = bl[wi];
+        for (int i = 0; i < wl; i++) cur[i] = bw[bo[wi] + i];
+        cur[wl] = '\0';
+        int cl_ = wl, dep = cdep[ci], valid = (dep >= 1 && dep <= mcd);
+        __global const unsigned char *wp = bw + bo[wi];
+        for (int d = 0; d < dep && valid; d++) {{
+            int ri = cseq[ci * mcd + d];
+            if (ri < 0) break;
+            int rlen = rl[ri];
+            int nl;
+            apply(rs + ro[ri], rlen, cur, cl_, cur, &nl);
+            if (nl == 0) {{ valid = 0; break; }}
+            cur[nl] = '\0';
+            cl_ = nl;
+        }}
+        if (valid) {{
+            int same = (cl_ == wl);
+            for (int i = 0; i < wl && same; i++) if (cur[i] != wp[i]) same = 0;
+            if (!same && bloom(bf, cur, cl_)) atomic_inc(counts + ci);
+        }}
+    }}
+}}
+
+// Stage-3 GA bitmap evaluator. It keeps exact per-word hit identity on the GPU
+// but writes one bit per (chain, BASE word), instead of emitting a textual
+// record and word index for every Bloom-positive hit. This removes the
+// MAX_CHAINS_TO_FIND result cap and the per-hit host decoding/grouping path.
+__kernel void bitmap_rule_chains_gpu(
+    __global const unsigned char *bw, __global const int *bo, __global const int *bl,
+    __global const unsigned char *rs, __global const int *ro, __global const int *rl,
+    __global const int *cseq, __global const int *cdep,
+    __global const uchar *bf, const int word_start, const int nw,
+    const int nc, const int mcd, const int bitmap_words,
+    __global volatile uint *hit_bits)
+{{
+    int wi = word_start + (int)get_global_id(0);
+    int ci = (int)get_global_id(1);
+    if (ci >= nc || wi >= word_start + nw) return;
+
     int wl = bl[wi];
-    for (int i = 0; i < wl; i++) cur[i] = bw[bo[wi] + i];
+    if (wl <= 0 || wl >= MAX_OUTPUT_LEN) return;
+
+    uchar cur[MAX_OUTPUT_LEN];
+    __global const uchar *word = bw + bo[wi];
+    for (int i = 0; i < wl; i++) cur[i] = word[i];
     cur[wl] = '\0';
-    int cl_ = wl, dep = cdep[ci];
+
+    int cl = wl;
+    int dep = cdep[ci];
     if (dep < 1 || dep > mcd) return;
-    __global const unsigned char *wp = bw + bo[wi];
     for (int d = 0; d < dep; d++) {{
         int ri = cseq[ci * mcd + d];
-        if (ri < 0) break;
+        if (ri < 0) return;
         int rlen = rl[ri];
-        for (int i = 0; i < rlen; i++) rr[i] = rs[ro[ri] + i];
-        rr[rlen] = '\0';
-        int nl;
-        apply(rr, rlen, cur, cl_, tmp, &nl);
-        if (nl == 0) return;
-        for (int i = 0; i < nl; i++) cur[i] = tmp[i];
-        cur[nl] = '\0';
-        cl_ = nl;
+        if (rlen <= 0 || rlen >= MAX_RULE_LEN) return;
+        int nl = 0;
+        apply(rs + ro[ri], rlen, cur, cl, cur, &nl);
+        if (nl <= 0 || nl >= MAX_OUTPUT_LEN) return;
+        cl = nl;
+        cur[cl] = '\0';
     }}
-    int same = (cl_ == wl);
-    for (int i = 0; i < wl && same; i++) if (cur[i] != wp[i]) same = 0;
-    if (!same && bloom(bf, cur, cl_)) atomic_inc(counts + ci);
+
+    int same = (cl == wl);
+    for (int i = 0; i < wl && same; i++) if (cur[i] != word[i]) same = 0;
+    if (same || !bloom(bf, cur, cl)) return;
+
+    uint row_offset = (uint)ci * (uint)bitmap_words;
+    uint bit_word = (uint)wi >> 5;
+    uint bit_mask = 1U << ((uint)wi & 31U);
+    atomic_or((volatile __global int *)(hit_bits + row_offset + bit_word), (int)bit_mask);
+}}
+
+// GA bitmap evaluator with work-group packing. Every lane evaluates one BASE
+// word for the same chain, stores a 0/1 result in a tiny local array, and one
+// lane packs each group of 32 flags into a unique uint bitmap word. Unlike the
+// atomic variant above, each output uint has exactly one writer, so this path
+// needs no global atomic operation and writes every bitmap word (including
+// zero words) directly. That also removes the separate bitmap memset pass.
+__kernel void bitmap_rule_chains_grouped_gpu(
+    __global const unsigned char *bw, __global const int *bo, __global const int *bl,
+    __global const unsigned char *rs, __global const int *ro, __global const int *rl,
+    __global const int *cseq, __global const int *cdep,
+    __global const uchar *bf, const int word_start, const int nw,
+    const int nc, const int mcd, const int bitmap_words,
+    __local uchar *lane_hits,
+    __global uint *hit_bits)
+{{
+    const uint lid = (uint)get_local_id(0);
+    const uint local_size = (uint)get_local_size(0);
+    const uint packs_per_group = local_size >> 5;
+    const uint group_word_start = (uint)word_start + (uint)get_group_id(0) * local_size;
+    const int wi = (int)(group_word_start + lid);
+    const int ci = (int)get_global_id(1);
+    uchar hit = 0;
+
+    // Do not return before the barrier: padded BASE lanes must participate in
+    // the local pack, and invalid candidates simply contribute a zero bit.
+    if (ci < nc && wi < word_start + nw) {{
+        const int wl = bl[wi];
+        if (wl > 0 && wl < MAX_OUTPUT_LEN) {{
+            uchar cur[MAX_OUTPUT_LEN];
+            __global const uchar *word = bw + bo[wi];
+            for (int i = 0; i < wl; i++) cur[i] = word[i];
+            cur[wl] = '\0';
+
+            int cl = wl;
+            const int dep = cdep[ci];
+            int valid = (dep >= 1 && dep <= mcd);
+            for (int d = 0; d < dep && valid; d++) {{
+                const int ri = cseq[ci * mcd + d];
+                if (ri < 0) {{ valid = 0; break; }}
+                const int rlen = rl[ri];
+                if (rlen <= 0 || rlen >= MAX_RULE_LEN) {{ valid = 0; break; }}
+                int nl = 0;
+                apply(rs + ro[ri], rlen, cur, cl, cur, &nl);
+                if (nl <= 0 || nl >= MAX_OUTPUT_LEN) {{ valid = 0; break; }}
+                cl = nl;
+                cur[cl] = '\0';
+            }}
+
+            if (valid) {{
+                int same = (cl == wl);
+                for (int i = 0; i < wl && same; i++) if (cur[i] != word[i]) same = 0;
+                if (!same && bloom(bf, cur, cl)) hit = 1;
+            }}
+        }}
+    }}
+
+    lane_hits[lid] = hit;
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    // The host chooses a local size divisible by 32. The first local_size/32
+    // lanes each pack one disjoint group of 32 input flags into one uint.
+    if (lid < packs_per_group) {{
+        const uint first = lid << 5;
+        uint mask = 0;
+        for (uint bit = 0; bit < 32; bit++)
+            mask |= ((uint)(lane_hits[first + bit] != 0)) << bit;
+        const uint bitmap_index = (group_word_start >> 5) + lid;
+        if (ci < nc && bitmap_index < (uint)bitmap_words)
+            hit_bits[(uint)ci * (uint)bitmap_words + bitmap_index] = mask;
+    }}
 }}
 
 __kernel void build_bloom_filter_gpu(
@@ -581,14 +782,14 @@ __kernel void verify_pairs_gpu(
     int gid = get_global_id(0);
     if (gid >= npairs) return;
     int wi = pair_word_idx[gid], ci = pair_chain_idx[gid];
-    unsigned char cur[MAX_OUTPUT_LEN], tmp[MAX_OUTPUT_LEN], rr[MAX_RULE_LEN];
+    unsigned char cur[MAX_OUTPUT_LEN];
     int wl = bl[wi]; for (int i = 0; i < wl; i++) cur[i] = bw[bo[wi] + i]; cur[wl] = '\0';
     int cl_ = wl, dep = cdep[ci];
     for (int d = 0; d < dep; d++) {{
         int ri = cseq[ci * mcd + d]; if (ri < 0) break;
-        int rlen = rl[ri]; for (int i = 0; i < rlen; i++) rr[i] = rs[ro[ri] + i]; rr[rlen] = '\0';
-        int nl; apply(rr, rlen, cur, cl_, tmp, &nl);
-        for (int i = 0; i < nl; i++) cur[i] = tmp[i]; cur[nl] = '\0'; cl_ = nl;
+        int rlen = rl[ri];
+        int nl; apply(rs + ro[ri], rlen, cur, cl_, cur, &nl);
+        cur[nl] = '\0'; cl_ = nl;
     }}
     if (cl_ > MAX_OUTPUT_LEN) cl_ = MAX_OUTPUT_LEN;
     out_len[gid] = cl_;
@@ -685,16 +886,17 @@ __kernel void celf_score_chains_gpu(
     const uint table_mask, const int bitmap_words,
     const int score_mode, const int seen_generation)
 {{
-    int gid = (int)get_global_id(0);
-    int total = nw * nc;
+    size_t gid = get_global_id(0);
+    size_t total = (size_t)nw * (size_t)nc;
     if (gid >= total || nw <= 0) return;
-    int ci = gid / nw;
+    int word_local = (int)(gid % (size_t)nw);
+    int ci = (int)(gid / (size_t)nw);
     int candidate_id = candidate_indices[ci];
-    int wi = gid % nw + word_start;
+    int wi = word_local + word_start;
     int wl = bl[wi];
     if (wl <= 0 || wl > MAX_OUTPUT_LEN) return;
 
-    uchar cur[MAX_OUTPUT_LEN], tmp[MAX_OUTPUT_LEN], rr[MAX_RULE_LEN];
+    uchar cur[MAX_OUTPUT_LEN];
     for (int i = 0; i < wl; i++) cur[i] = bw[bo[wi] + i];
     cur[wl] = '\0';
     int cl = wl;
@@ -705,12 +907,9 @@ __kernel void celf_score_chains_gpu(
         if (ri < 0) return;
         int rlen = rl[ri];
         if (rlen <= 0 || rlen >= MAX_RULE_LEN) return;
-        for (int i = 0; i < rlen; i++) rr[i] = rs[ro[ri] + i];
-        rr[rlen] = '\0';
         int nl = 0;
-        apply(rr, rlen, cur, cl, tmp, &nl);
+        apply(rs + ro[ri], rlen, cur, cl, cur, &nl);
         if (nl <= 0 || nl > MAX_OUTPUT_LEN) return;
-        for (int i = 0; i < nl; i++) cur[i] = tmp[i];
         cl = nl;
         cur[cl] = '\0';
     }}

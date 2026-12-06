@@ -31,6 +31,7 @@ RULE_CASES = {
     "e-": "hELLO-wORLD", "sax": "banana", "i2X": "abcd", "o1X": "abcd",
     "v1-": "abc", "v2-": "abcd", "v3-": "abcdef", "v2!": "abcde",
     "B1!": "AZ", "31-": "a-b-c", 'A2"xy"': "abcd",
+    r'A2"\xf0\x9f\x94\xa5"': "abcd",
     "N0sX": "mississippi", "N1eo": "seeds", "N3aX": "banana", "NAaX": "a" * 11,
 }
 
@@ -64,16 +65,12 @@ __kernel void ruleops_apply_one(
     const int gid = get_global_id(0);
     if (gid >= test_count) return;
     uchar result[MAX_OUTPUT_LEN];
-    uchar private_rule[MAX_RULE_LEN];
-    uchar private_word[MAX_WORD_LEN];
     int result_len = 0;
     const int rl = rule_lengths[gid];
     const int wl = word_lengths[gid];
-    for (int i = 0; i < rl; i++)
-        private_rule[i] = rules[gid * RULEOPS_TEST_RULE_STRIDE + i];
     for (int i = 0; i < wl; i++)
-        private_word[i] = words[gid * RULEOPS_TEST_WORD_STRIDE + i];
-    apply(private_rule, rl, private_word, wl, result, &result_len);
+        result[i] = words[gid * RULEOPS_TEST_WORD_STRIDE + i];
+    apply(rules + gid * RULEOPS_TEST_RULE_STRIDE, rl, result, wl, result, &result_len);
     if (result_len < 0) result_len = 0;
     if (result_len > MAX_OUTPUT_LEN) result_len = MAX_OUTPUT_LEN;
     output_lengths[gid] = result_len;

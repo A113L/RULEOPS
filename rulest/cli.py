@@ -33,6 +33,7 @@ from .celf_seed_rules import load_celf_seed_rules, format_celf_seed_status_messa
 from .io_utils import load_wordlist
 from .profiling import stage_profiler
 from utilities.hashcat_rule_format import format_hashcat_rule
+from utilities.hashcat_rule_validation import contains_a_string_operator
 
 
 
@@ -90,7 +91,7 @@ def main():
                            '(atomic seeds are always kept). 0 = no cap. Default 100000.')
     stage_s = ap.add_argument_group('STAGE S — Built-in seed families')
     stage_s.add_argument('--stage-s-a-string-max-rules', type=int, default=DEFAULT_STAGE_S_A_STRING_MAX_RULES, metavar='N',
-                         help=f'Maximum Stage-S A-string insertion rules from the fixed curated inventory (default {DEFAULT_STAGE_S_A_STRING_MAX_RULES}; max {MAX_STAGE_S_A_STRING_RULES}; 0 disables). Includes popular phrases, years, dates, emoji and sampled Unicode blocks; no TARGET substring scan.')
+                         help=f'Maximum Stage-S Hashcat 8.1.0+ A-string insertion rules from the fixed curated inventory (default {DEFAULT_STAGE_S_A_STRING_MAX_RULES}; max {MAX_STAGE_S_A_STRING_RULES}; 0 disables). Positions are UTF-8-byte-length aware; includes popular phrases, years, dates, emoji and sampled Unicode blocks; no TARGET substring scan.')
     stage_s.add_argument('--disable-stage-s-a-strings', action='store_true',
                          help='Disable only the Stage-S A-string insertion family; keep other built-in seed families enabled.')
     pt = ap.add_argument_group('STAGE 0 — Token-Strip')
@@ -428,7 +429,11 @@ def main():
         gc.collect()
     if _kb.quit_requested: log_warn("[QUIT]  Early exit — saving partial results")
     raw_candidate_count = len(raw_counts)
-    log_info(f"\n[GPU]  Raw bloom-filter candidates: {bold(cyan(str(raw_candidate_count)))}"); print()
+    raw_a_candidates = sum(1 for rule in raw_counts if contains_a_string_operator(rule))
+    log_info(f"\n[GPU]  Raw bloom-filter candidates: {bold(cyan(str(raw_candidate_count)))}")
+    if raw_a_candidates:
+        log_info(f"[A-STRING] Raw A-containing candidates before minimization: {raw_a_candidates:,}")
+    print()
 
     if _kb.quit_requested:
         log_warn("[MIN] Skipped — early exit requested; preserving discovered candidates without functional minimization")
@@ -443,6 +448,12 @@ def main():
             final_counts = minimize_by_signature(raw_counts, BUILTIN_PROBES)
             _mint.set_count(raw_candidate_count)
     if ':' not in final_counts: final_counts[':'] = 0
+    final_a_candidates = sum(1 for rule in final_counts if contains_a_string_operator(rule))
+    if raw_a_candidates or final_a_candidates:
+        log_info(
+            f"[A-STRING] Candidates after functional minimization: {final_a_candidates:,} "
+            f"(from {raw_a_candidates:,} raw A-containing candidates)"
+        )
 
     # The raw Counter can contain millions of Python dict entries.  It is no
     # longer needed once minimization has returned; keeping it alive through
@@ -506,6 +517,9 @@ def main():
             f.write(f"# Target         : {os.path.basename(args.target_wordlist)}\n")
             f.write(f"# Depth          : 1-{args.max_depth}\n")
             f.write(f"# Format         : {args.output_format}\n")
+            if raw_a_candidates or final_a_candidates:
+                f.write('# A-string support: Hashcat 8.1.0+ required (AN"STR" rule function)\n')
+                f.write('# A-string positions are UTF-8-byte based; each inserted byte must end at position <= 35, or use append z.\n')
             bloom_mb = args.bloom_mb if args.bloom_mb>0 else "auto"
             f.write(f"# Bloom          : {bloom_mb} MB  (sharding: {'disabled' if args.bloom_no_shard else 'auto'})\n")
             f.write(f"# STAGE 0        : core + insert mode  GPU-verified candidates\n")
@@ -513,6 +527,8 @@ def main():
                 f.write(f"# STAGE 3 GA     : pop={args.genetic_pop}  gen={args.genetic_generations}  elite={args.genetic_elite:.0%}\n")
             f.write("#\n")
             f.write(f"# GPU raw candidates      : {raw_candidate_count:,}\n")
+            f.write(f"# A-containing raw rules  : {raw_a_candidates:,}\n")
+            f.write(f"# A-containing after min. : {final_a_candidates:,}\n")
             if args.no_minimize:
                 f.write("# Minimization            : skipped (--no-minimize)\n")
                 f.write("#   Functional pruning    : disabled; extracted candidates retained\n")
@@ -601,7 +617,12 @@ def main():
         gc.collect()
         n_covered = int(covered_mask.sum())
         recovery_pct = n_covered / max(1, n_target)
+        selected_a_candidates = sum(
+            1 for rule, _gain in selected if contains_a_string_operator(rule)
+        )
         extra_header = [
+            f"A-string CELF winners : {selected_a_candidates:,} selected from {final_a_candidates:,} post-minimization A-containing candidates",
+            "A-string selection   : greedy CELF keeps only rules adding exact uncovered TARGET coverage; Bloom-positive zero-gain/redundant rules are not exported",
             f"SELECT mode     : greedy (budget="
             f"{'unbounded/saturation' if budget is None else budget})",
             f"Target recovery : {n_covered:,}/{n_target:,} "

@@ -26,6 +26,8 @@ For each input rule, the Minimizer applies the rule to every word in the active 
 
 The implementation evaluates an initial diverse batch of probes first, then refines only groups that still collide. The complete active probe set is used to resolve remaining collisions; this staged execution changes the amount of work, not the signature comparison.
 
+In the integrated RULEST pipeline, minimization uses an offset-indexed NumPy record array and progressively compacts unresolved signature collisions in place. The pipeline can use up to 12 worker processes, clamped to the available CPU capacity. It retains each candidate's parsed depth and hit count in the record so final collision resolution does not need to parse or look up every remaining rule again. This worker policy is separate from the standalone CLI's explicit `--workers` setting.
+
 **Important limitation:** matching signatures prove matching behavior only on the finite active probe set. They do not prove that two rules are equivalent for every possible input word. Add representative probe words or a probe wordlist when the intended input domain requires extra coverage.
 
 ## 3. Example: an input-specific `L` / `B` collision
@@ -180,7 +182,7 @@ If a rule contains an unsupported opcode, it receives a rule-specific unsupporte
 
 The output file starts with comments recording the generation time, source filename, probe count, input rule count, number kept, and number removed. The retained rules follow, one per line, in their original relative order.
 
-The terminal summary reports the input count, retained count, removed count and removal percentage. The tool also prints a Hashcat verification hint. You can independently inspect candidate counts with a command such as:
+The terminal summary reports the input count, retained count, removed count and removal percentage. In the integrated pipeline, `--profile` also reports timings for candidate indexing, worker startup, initial signatures, refinement signatures, signature sorting/compaction, final collision resolution, survivor rebuilding and worker cleanup. Activity heartbeats are shown during setup and other phases that do not have a determinate progress total; these distinguish active work from a stalled process. The tool also prints a Hashcat verification hint. You can independently inspect candidate counts with a command such as:
 
 ```bash
 hashcat --stdout -r minimized.rule password.txt | sort -u | wc -l

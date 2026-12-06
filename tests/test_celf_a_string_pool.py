@@ -1,0 +1,231 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from collections import Counter
+
+import pytest
+
+from rulest.chain_pool import (
+    build_chain_sequence_indices,
+    collect_atomic_rule_tokens,
+    merge_bloom_positive_a_string_hits,
+    rank_ga_hot_rules_without_a_strings,
+)
+from rulest.genetic import GeneticRuleEvolver
+from rulest.gpu_engine import GPUEngine
+
+
+def test_stage2_ga_and_celf_chain_pool_include_a_strings_by_default():
+    a_rule = r'A2/\x78\x79/'
+    chain = f'{a_rule} l'
+
+    shared_pool = collect_atomic_rule_tokens([chain])
+    ordinary_only = collect_atomic_rule_tokens([chain], include_a_strings=False)
+
+    assert shared_pool == [a_rule, 'l']
+    assert ordinary_only == ['l']
+
+
+def test_chain_sequence_builder_indexes_a_string_atoms_as_real_operations():
+    a_rule = r'A2/\x78\x79/'
+    chains = [a_rule, f'{a_rule} u']
+    rule_index = {token: index for index, token in enumerate(
+        collect_atomic_rule_tokens(chains, include_a_strings=True)
+    )}
+
+    indices, depths, truncated = build_chain_sequence_indices(
+        chains, rule_index, 4, strict=True,
+    )
+
+    assert depths == [1, 2]
+    assert truncated == 0
+    assert indices[0] == rule_index[a_rule]
+    assert indices[4] == rule_index[a_rule]
+    assert indices[5] == rule_index['u']
+    assert indices[1:4] == [-1, -1, -1]
+    assert indices[6:8] == [-1, -1]
+
+
+def test_strict_sequence_builder_rejects_missing_atomic_tokens():
+    with pytest.raises(ValueError, match='missing from the atomic rule pool'):
+        build_chain_sequence_indices(
+            ['A2"xy"'], {}, 4,
+        )
+
+
+def test_celf_candidate_setup_includes_a_strings_and_uses_strict_indices():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / 'rulest' / 'gpu_engine.py').read_text(encoding='utf-8')
+
+    celf_setup = source[
+        source.index('    def celf_prepare_candidate_pool('):
+        source.index('    def ', source.index('    def celf_prepare_candidate_pool(') + 8)
+    ]
+    assert 'prepare_rule_pool(chains, include_a_strings=True)' in celf_setup
+    assert '_compute_chain_seqs(chains, strict=True)' in celf_setup
+
+    exact_verify = source[
+        source.index('    def verify_pairs_exact('):
+        source.index('    def ', source.index('    def verify_pairs_exact(') + 8)
+    ]
+    assert '_compute_chain_seqs(selected_chains, strict=True)' in exact_verify
+
+
+def test_only_positive_a_string_hits_are_promoted_into_later_stage_pools():
+    a_hit = 'A2"xy"'
+    a_miss = 'A3"zz"'
+    ordinary = 'u'
+    single = Counter({ordinary: 7})
+
+    promoted = merge_bloom_positive_a_string_hits(
+        [ordinary], single, {a_hit: 3, a_miss: 0, 'l': 9},
+    )
+
+    assert promoted == [ordinary, a_hit]
+    assert single == Counter({ordinary: 7, a_hit: 3})
+
+
+def test_stage2_chain_generator_accepts_and_prioritizes_a_string_atoms(monkeypatch):
+    a_rule = 'A2"xy"'
+    chain = f'{a_rule} u'
+    eng = GPUEngine.__new__(GPUEngine)
+    eng.params = {'CHAIN_GEN_LIMIT_2': 1}
+    seen = {}
+
+    def fake_gen(depth, budget, valid, hot, existing, _unused, **kwargs):
+        seen['valid'] = list(valid)
+        seen['hot'] = list(hot)
+        seen['prepared'] = kwargs.get('prepared')
+        return {chain}
+
+    eng._gen_random_chains = fake_gen
+    monkeypatch.setattr('rulest.gpu_engine._kb.poll', lambda: False)
+
+    generated = eng.generate_informed_chains(
+        [a_rule, 'u'], Counter({a_rule: 4}), 2, seed_chains=[chain],
+    )
+
+    assert a_rule in seen['valid']
+    assert a_rule in seen['hot']
+    assert chain in generated
+    assert seen['prepared'] is not None
+    assert a_rule in seen['prepared']['cost_by_rule']
+
+
+class _FakeGAEngine:
+    def __init__(self):
+        self.prepared = []
+
+    def prepare_rule_pool(self, chains):
+        self.prepared.append(list(chains))
+        return True
+
+    def evaluate_chains_for_ga(self, chains, **kwargs):
+        if kwargs.get('return_counts'):
+            return {chain: 2 for chain in chains}
+        return {chain: {1} for chain in chains}
+
+
+def test_ga_prepares_a_string_tokens_for_each_population_slice():
+    a_rule = 'A2"xy"'
+    chain = f'{a_rule} u'
+    evolver = GeneticRuleEvolver.__new__(GeneticRuleEvolver)
+    evolver._gpu_profile = None
+    engine = _FakeGAEngine()
+    hit_words = {chain: set()}
+
+    evolver._eval_on_engine(engine, [chain], hit_words)
+    counts = evolver._eval_counts_on_engine(engine, [chain])
+
+    assert engine.prepared == [[chain], [chain]]
+    assert hit_words[chain] == {1}
+    assert counts == {chain: 2}
+
+
+def test_ga_hot_seed_list_excludes_a_strings_but_keeps_them_in_the_full_pool():
+    a_high = 'A2"one"'
+    a_low = 'A3"two"'
+    ordinary = Counter({'u': 8, 'l': 5, 'c': 3})
+    single_hits = Counter({a_high: 100, a_low: 90, **ordinary})
+
+    hot = rank_ga_hot_rules_without_a_strings(single_hits)
+
+    assert hot == ['u', 'l', 'c']
+    evolver = GeneticRuleEvolver(
+        gpu_engine=None, base_words=[], rule_pool=[a_high, a_low, 'u', 'l'],
+        max_depth=3, seed_hits=Counter({f'{a_high} u': 50, 'u l': 10}),
+    )
+    assert a_high in evolver.rule_pool
+    assert a_low in evolver.rule_pool
+    assert evolver.seed_chains_sorted == ['u l']
+
+
+def test_ga_initial_population_excludes_a_strings_even_when_they_are_in_the_evolution_pool():
+    a_high = 'A2"one"'
+    a_low = 'A3"two"'
+    evolver = GeneticRuleEvolver(
+        gpu_engine=None, base_words=[], rule_pool=[a_high, a_low, 'u', 'l', 'c'], max_depth=3,
+        pop_size=30, seed_hits=Counter({f'{a_high} u': 50, 'u l': 10}),
+    )
+    population = evolver.initial_population([a_high, a_low, 'u', 'l', 'c'])
+
+    assert len(population) == 30
+    assert a_high in evolver.rule_pool and a_low in evolver.rule_pool
+    assert a_high not in evolver.initial_rule_pool and a_low not in evolver.initial_rule_pool
+    assert all(not any(token.startswith('A') for token in individual) for individual in population)
+
+
+def test_ga_mutation_can_still_select_a_string_atoms_after_initial_seeding(monkeypatch):
+    a_rule = 'A2"one"'
+    evolver = GeneticRuleEvolver(
+        gpu_engine=None, base_words=[], rule_pool=[a_rule, 'u', 'l'], max_depth=3,
+    )
+    monkeypatch.setattr('rulest.genetic.random.choices', lambda *_a, **_k: ['replace'])
+    monkeypatch.setattr('rulest.genetic.random.randrange', lambda _n: 0)
+    monkeypatch.setattr(
+        'rulest.genetic.random.choice',
+        lambda source: a_rule if source is evolver.rule_pool else source[0],
+    )
+
+    assert evolver._mutate(['u', 'l'])[0] == a_rule
+
+
+
+def test_stage2_random_chain_generation_respects_total_hashcat_operation_budget(monkeypatch):
+    from utilities.hashcat_rule_validation import hashcat_rule_operation_count
+
+    long_a = 'A0"abcdefghijklmnopqrstuvwx"'  # 24 byte-operations
+    eng = GPUEngine.__new__(GPUEngine)
+    monkeypatch.setattr('rulest.gpu_engine._kb.poll', lambda: False)
+    generated = eng._gen_random_chains(
+        3, 64, [long_a, 'u', 'l'], [long_a], set(), set(),
+    )
+    assert generated
+    assert all(hashcat_rule_operation_count(chain) is not None for chain in generated)
+    assert all(hashcat_rule_operation_count(chain) <= 31 for chain in generated)
+    assert any('A' in chain for chain in generated)
+
+
+def test_ga_random_mutation_pool_keeps_a_strings_but_never_exceeds_31_operations():
+    from utilities.hashcat_rule_validation import hashcat_rule_operation_count, validate_rule_for_gpu
+
+    a_rule = 'A0"longpayload"'
+    evolver = GeneticRuleEvolver(
+        _FakeGAEngine(), ['base'], [a_rule, 'u', 'l'], 4,
+        pop_size=12,
+    )
+    samples = [evolver._random_chain(3) for _ in range(80)]
+    assert any(any(token.startswith('A') for token in chain) for chain in samples)
+    assert all(1 <= len(chain) <= 4 for chain in samples)
+    assert all(hashcat_rule_operation_count(' '.join(chain)) <= 31 for chain in samples)
+    assert all(validate_rule_for_gpu(' '.join(chain)) for chain in samples)
+
+
+
+def test_celf_preflight_rejects_over_31_byte_ops_but_keeps_utf8_a_strings():
+    from rulest.selection import _celf_candidate_is_eligible
+
+    assert _celf_candidate_is_eligible('A0"😀" u')
+    oversized = 'A0"' + ('x' * 31) + '" u'
+    assert not _celf_candidate_is_eligible(oversized)

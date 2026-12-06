@@ -50,6 +50,19 @@ class TestGPUEnginePrepareRulePool:
         assert "X" not in eng.rule_index
         assert "l" not in eng.rule_index
 
+    def test_prepare_rule_pool_indexes_a_string_atoms_as_single_tokens(self):
+        eng = GPUEngine({'MAX_CHAIN_DEPTH': 4})
+        a_rule = 'A2"hello world"'
+        chain = f'{a_rule} u'
+
+        eng.prepare_rule_pool([chain])
+        seqs, depths = eng._compute_chain_seqs([chain])
+
+        assert set(eng.rule_index) == {a_rule, 'u'}
+        assert depths == [2]
+        assert seqs[0] == eng.rule_index[a_rule]
+        assert seqs[1] == eng.rule_index['u']
+
     def test_rule_index_values_are_dense_indices(self):
         eng = GPUEngine({})
         eng.prepare_rule_pool(["b a"])

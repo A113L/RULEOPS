@@ -3429,7 +3429,7 @@ def build_concentrator_command(mode: str, options: dict, run_dir: Path):
     if output_base_name.lower() in {"control", "control.txt", "engine.log", "auth.json"}:
         raise ValueError("This output base name is reserved.")
     output_base = run_dir / output_base_name
-    max_length = _int_option(options, "max_length", 31, 1, 255)
+    max_length = _int_option(options, "max_length", 255, 1, 255)
     output_format = options.get("output_format", "line")
     if output_format not in {"line", "expanded"}:
         raise ValueError("Choose a valid Concentrator output format.")
@@ -6201,7 +6201,7 @@ def main():
     server = RulestHTTPServer((args.host, args.port), Handler)
     actual_port = server.server_address[1]
     print()
-    print("  RULEOPS v2.7.0  /  HASHCAT RULE TOOLCHAIN")
+    print("  RULEOPS v2.8.0  /  HASHCAT RULE TOOLCHAIN")
     print(f"  Listening on: {args.host}:{actual_port}")
     print(f"  Connection limit: {MAX_CONCURRENT_CONNECTIONS} concurrent clients")
     print(f"  Upload limits: {MAX_UPLOAD_BYTES / 1024**3:.1f} GiB/file, {MAX_TOTAL_UPLOAD_BYTES / 1024**3:.1f} GiB total")

@@ -238,8 +238,8 @@ def test_offset_minimizer_returns_original_when_late_probes_split_collision(monk
 def test_offset_record_uses_compact_fixed_width_layout():
     import rulest.minimize as minimize_module
 
-    assert minimize_module._record_dtype(100).itemsize == 21
-    assert minimize_module._record_dtype(0x1_0000_0000).itemsize == 25
+    assert minimize_module._record_dtype(100).itemsize == 31
+    assert minimize_module._record_dtype(0x1_0000_0000).itemsize == 35
 
 
 def test_unsupported_rules_remain_distinct_in_offset_minimizer():

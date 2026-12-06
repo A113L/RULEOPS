@@ -299,9 +299,20 @@ class TestReportShape:
             time.sleep(0.03)
         profiler.report()
         lines = [l for l in capsys.readouterr().out.splitlines() if l.strip()]
-        slow_idx = next(i for i, l in enumerate(lines) if "slow stage" in l)
-        fast_idx = next(i for i, l in enumerate(lines) if "fast stage" in l)
+        # Stage start/completion markers are emitted before the report table;
+        # compare only the ordered summary rows, not their earlier markers.
+        report_start = next(i for i, line in enumerate(lines) if "[PROFILE]" in line)
+        report_lines = lines[report_start + 1:]
+        slow_idx = next(i for i, line in enumerate(report_lines) if "slow stage" in line)
+        fast_idx = next(i for i, line in enumerate(report_lines) if "fast stage" in line)
         assert slow_idx < fast_idx
+
+    def test_stage_markers_show_start_and_completion(self, profiler, capsys):
+        with profiler.track("Stage marker example"):
+            time.sleep(0.001)
+        out = capsys.readouterr().out
+        assert "[STAGE] Stage marker example: started" in out
+        assert "[STAGE] Stage marker example: completed in" in out
 
     def test_reset_clears_records_and_restarts_clock(self, profiler):
         with profiler.track("STAGE 1"):

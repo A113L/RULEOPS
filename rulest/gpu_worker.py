@@ -407,6 +407,11 @@ class ProcessEngineProxy:
         return self._call('_run_chains_against_words', base_words, chains, desc, _silent,
                            _position=_position, _label=_label) or Counter()
 
+    def _run_chains_count_only(self, base_words, chains, desc="  CHAINS  ", _silent=False,
+                               _position=None, _label=None):
+        return self._call('_run_chains_count_only', base_words, chains, desc, _silent,
+                          _position=_position, _label=_label) or Counter()
+
     def set_base_words(self, words):
         # Stage 3 (genetic) calls this once per engine up front, then reuses the
         # cached flattened copy in the worker process across every generation via

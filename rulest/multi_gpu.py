@@ -12,7 +12,7 @@ from typing import List
 from .common import log_info, log_warn, log_error, bold, green
 from .gpu_engine import GPUEngine
 from .gpu_worker import ProcessEngineProxy
-from .a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES
+from .a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES, count_a_string_rules
 
 class MultiGPUEngine:
     """Wraps N GPUEngine instances and splits work across them.
@@ -444,16 +444,18 @@ class MultiGPUEngine:
         """Prepare only the atomic rule pool required by this chain batch.
 
         Stage 1 may contain millions of ordinary Token-Strip atoms. Uploading
-        that full candidate list here
-        would bypass Stage-1 batching and can exceed a device allocation
-        limit. Chain kernels need only the atoms referenced by the bounded
-        chain pool that will run on this engine.
+        that full candidate list here would bypass Stage-1 batching and can
+        exceed a device allocation limit. Chain kernels need only the atoms
+        referenced by the bounded chain pool that will run on this engine.
+        Passing ``None`` prepares only Bloom/kernel state; GA uses this mode
+        and synchronizes a small rule pool per population slice.
         """
         if eng.bloom_buf is None:
             eng.upload_bloom_filter(bloom_filter)
         if not eng.program:
             eng.compile_kernel()
-        eng.prepare_rule_pool(chain_pool)
+        if chain_pool is not None:
+            eng.prepare_rule_pool(chain_pool)
 
     def process_a_string_family(self, base_words, payloads, bloom_filter, *,
                                 max_rules=DEFAULT_STAGE_S_A_STRING_MAX_RULES, batch_size=8_192):
@@ -481,7 +483,7 @@ class MultiGPUEngine:
         merged = self._parallel_run(
             lambda eng, part: eng.process_a_string_family(
                 base_words, part, bloom_filter,
-                max_rules=len(part) * 37, batch_size=batch_size, _silent=True,
+                max_rules=count_a_string_rules(part), batch_size=batch_size, _silent=True,
             ),
             payload_slices, kind='a-payloads',
         )
@@ -518,21 +520,19 @@ class MultiGPUEngine:
             log_error("[SEED]    All GPUs became unresponsive — aborting seed pass")
             return Counter()
         if len(self.engines) == 1:
-            result = self.engines[0]._run_chains_against_words(base_words, multi, "  SEED PASS ")
+            result = self.engines[0]._run_chains_count_only(base_words, multi, "  SEED PASS ")
             log_info(f"[SEED]    {bold(green(str(len(result))))} unique seed chains passed bloom filter")
             return result
         # Stage S (seed pass) uses a fixed 75/25 NVIDIA/Intel split rather than
         # the adaptive throughput-based split, per user request. Stage 2 below
-        # is untouched and keeps using weighted_split(kind='chains').
+        # also keeps using weighted_split(kind='chains').
         chain_slices = self.vendor_ratio_split(multi, {'NVIDIA': 0.75, 'INTEL': 0.25})
         sizes_str = "/".join(f"{len(s):,}" for s in chain_slices)
         log_info(f"[GPU]  SEED split across {len(self.engines)} GPUs ({sizes_str} chains; "
                  f"one progress bar per device)")
-        shared_combos = [0]; shared_lock = threading.Lock()
         merged = self._parallel_run(
-            lambda eng, sl: eng._run_chains_against_words(
+            lambda eng, sl: eng._run_chains_count_only(
                 base_words, sl, "  SEED PASS ", False,
-                shared_combos, shared_lock,
                 _position=self.engines.index(eng), _label=self._engine_label(self.engines.index(eng), eng)),
             chain_slices, kind='chains')
         log_info(f"[SEED]    {bold(green(str(len(merged))))} unique seed chains passed bloom filter")
@@ -549,8 +549,9 @@ class MultiGPUEngine:
             primary.upload_bloom_filter(bloom_filter)
         if not primary.program:
             primary.compile_kernel()
-        # Chain generation filters A-string atoms before building the Stage-2
-        # pool. It does not need (and must not upload) the full Stage-1 list.
+        # Chain generation includes only Bloom-positive Stage-S A atoms that
+        # were promoted by the extractor. Build each device's atom index from
+        # its actual chain slice; do not upload the full Stage-1 rule list.
         chains = primary.generate_informed_chains(rules, single_counter, max_depth, seed_chains, prebuilt_sbd)
         if not chains: return Counter()
         if len(self.engines) > 1:
@@ -565,7 +566,7 @@ class MultiGPUEngine:
         if len(self.engines) == 1:
             only = self.engines[0]
             self._ensure_engine_ready(only, bloom_filter, chains)
-            result = only._run_chains_against_words(base_words, chains, "  STAGE 2 ")
+            result = only._run_chains_count_only(base_words, chains, "  STAGE 2 ")
             log_info(f"[S2]    {bold(green(str(len(result))))} unique chain rules passed bloom filter")
             return result
         chain_slices = self.weighted_split(chains, kind='chains')
@@ -575,11 +576,9 @@ class MultiGPUEngine:
         sizes_str = "/".join(f"{len(s):,}" for s in chain_slices)
         log_info(f"[GPU]  STAGE 2 split across {len(self.engines)} GPUs ({sizes_str} chains; "
                  f"one progress bar per device)")
-        shared_combos = [0]; shared_lock = threading.Lock()
         merged = self._parallel_run(
-            lambda eng, sl: eng._run_chains_against_words(
+            lambda eng, sl: eng._run_chains_count_only(
                 base_words, sl, "  STAGE 2 ", False,
-                shared_combos, shared_lock,
                 _position=self.engines.index(eng), _label=self._engine_label(self.engines.index(eng), eng)),
             chain_slices, kind='chains')
         log_info(f"[S2]    {bold(green(str(len(merged))))} unique chain rules passed bloom filter")

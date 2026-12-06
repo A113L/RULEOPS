@@ -129,7 +129,7 @@ def test_optional_stage_switches_are_explicit_in_the_gui():
     assert 'id="stage_s_a_string_enabled"' in html
     assert 'id="stage_s_a_string_max_rules"' in html
     assert 'stage_s_a_string_enabled: true' in js
-    assert 'stage_s_a_string_max_rules: 213675' in js
+    assert 'stage_s_a_string_max_rules: 196810' in js
     assert "--disable-stage-s-a-strings" in (app.ROOT / "rulest" / "cli.py").read_text(encoding="utf-8")
 
 

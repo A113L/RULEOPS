@@ -71,7 +71,7 @@ const defaults = {
   max_depth: 2, target_hours: 0.5, max_chains: 0, rng_seed: '', bloom_mb: 0, device: '', output_name: 'rulest_output.txt',
   bloom_no_shard: false, allow_reject_rules: false, no_builtin_seeds: false,
   minimize_rules: true,
-  topn_seeds: false, topn_complementary: true, topn_adaptive: true, topn_n: 400000, topn_max_seeds: 150000, topn_inject_cap: 100000, stage_s_a_string_enabled: true, stage_s_a_string_max_rules: 213675,
+  topn_seeds: false, topn_complementary: true, topn_adaptive: true, topn_n: 400000, topn_max_seeds: 150000, topn_inject_cap: 100000, stage_s_a_string_enabled: true, stage_s_a_string_max_rules: 196810,
   token_strip: false, token_strip_min_stem: 4, token_strip_max_prefix: 4,
   token_strip_max_suffix: 4, token_strip_min_leet_amb: 3, token_strip_workers: 0, token_strip_chunk_size: 0, token_strip_max_rules: 0,
   token_strip_bloom_mb: 0,
@@ -2150,7 +2150,7 @@ async function startRun() {
     ['token_strip_workers', 0, Infinity, 'Worker processes cannot be negative.'],
     ['token_strip_chunk_size', 0, Infinity, 'Chunk size cannot be negative.'],
     ['token_strip_bloom_mb', -1, Infinity, 'Base Bloom size must be −1 (auto), 0 (exact set), or a positive MB value.'],
-    ['stage_s_a_string_max_rules', 0, 213675, 'Stage S curated A-string limit must be between 0 and 213,675.'],
+    ['stage_s_a_string_max_rules', 0, 196810, 'Stage S curated A-string limit must be between 0 and 196,810.'],
   ];
   if (Number(config.max_depth) < 1 || Number(config.max_depth) > 31) { toast('Maximum depth must be between 1 and 31.', true); return; }
   if (config.genetic && Number(config.max_depth) < 2) { toast('Genetic Algorithm requires Maximum depth ≥ 2. Increase Maximum depth or switch Genetic off.', true); return; }

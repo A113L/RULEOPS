@@ -1,29 +1,104 @@
 # Changelog
 
-## [Unreleased]
+## Unreleased
+
+_No unreleased changes._
+
+## v2.8.0 — 2026-12-06
+
+### Hashcat 8.1 A-string position validation
+- Enforce Hashcat's byte-oriented A-string boundary: for a payload of `L` UTF-8 bytes, non-append positions are limited to `0..(36-L)`; append `z` remains available.
+- Replace the previous invalid fixed 37-position expansion with **196,810 Hashcat-valid rules** across the existing 5,775 payloads. The former 213,675 count included 16,865 position/payload combinations Hashcat rejects.
+- Apply variable per-payload rule budgeting consistently in Stage S, GPU batching, multi-GPU dispatch, parser/builder validation, CLI/UI limits and documentation.
+- Add regression coverage for upper legal positions, too-long operands at high positions, UTF-8 byte lengths and streamed batch accounting.
+
+### A-string rule-file interoperability and chain validation
+
+- Serialize safe A-string operands as literal UTF-8 instead of expanding every payload byte into `\xHH`. This keeps Unicode/emoji readable and avoids needless line-length inflation for downstream rule-file readers; backslashes, controls, and invalid UTF-8 retain the escaped-byte fallback. Payload operation counts remain UTF-8-byte based, not Unicode-code-point based.
+- Increase Concentrator's default maximum input rule-line length from 31 to 255 UTF-8 bytes in the CLI, interactive settings, Control Center and validation helper. This is only a source-line/buffer bound; the independent Hashcat limit of 31 rule operations is still enforced by the canonical parser.
+- Enforce the aggregate 31-operation limit when Stage 2 builds random A-containing chains, when it accepts external seed chains, and during CELF candidate preflight. Byte-expensive A operands can remain eligible as single atoms or in shorter chains instead of creating over-budget exports.
+- Make GA random-chain construction, mutation, and crossover respect the same total byte-operation budget while retaining Bloom-positive A atoms in the evolution pool and keeping them out of generation-zero seeds.
+- Add run diagnostics showing representative Bloom-positive A atoms, A-containing Stage-2 hits, A-containing candidates before/after minimization, and the number of A candidates that pass CELF's Hashcat-format preflight.
+- Add regression tests for literal UTF-8 serialization, escaped fallback, byte-counted limits, 255-byte Concentrator input, Stage-2 generation, GA mutations and CELF filtering.
+
+### Stage-3 GA bitmap write-path optimization
+
+- Add a work-group-local GA bitmap kernel: each lane records one BASE-word hit, then one lane packs each group of 32 flags into a unique `uint`. This removes the per-hit global `atomic_or()` contention and makes every output bitmap word fully defined by the kernel.
+- Skip the separate output-buffer fill when the grouped kernel is active. Keep the original atomic-plus-fill kernel as a selectable A/B fallback with `RULEST_GA_BITMAP_KERNEL=atomic`.
+- Use a conservative 128-lane grouped work-group by default; tune with `RULEST_GA_BITMAP_WORK_GROUP_SIZE` (multiples of 32). Align resident word tiles to the selected work-group span so packed bitmap output ranges cannot overlap.
+- Use NumPy 2.x `bitwise_count` for bitmap fitness popcounts when available, retaining the lookup-table implementation for older NumPy versions.
+- Add OpenCL source-compilation and dispatch/fallback regression tests. No hardware throughput claim is made without a benchmark on the target GPU.
+
+### Stage-3 GA bitmap and population-throughput optimization
+
+- Replace the GA's per-hit text/index output with exact per-chain packed bitmaps written directly by OpenCL. Zero the result buffer on-device with a fill command, eliminating the full-size host zero-array upload before each scan; allocate missing host bitmap rows lazily instead of zeroing every candidate row up front.
+- Increase the default GA bitmap output batch budget to 256 MiB to reduce repeated chain-batch launches and synchronizations. Bound it dynamically by the device's maximum allocation and 10% of currently free VRAM; `RULEST_GA_BITMAP_OUTPUT_MB` remains available for manual tuning. Increase the default resident word-dispatch tile to 131,072 words, configurable with `RULEST_GA_WORD_DISPATCH_BATCH`.
+- Remove A-string atoms from every generation-zero construction path, including random fill and hot-seed composition. Keep Bloom-positive A atoms in the full evolution pool so later GA mutation/crossover can still discover them without letting the Stage-S family displace ordinary initial candidates.
+- Preserve exact per-word hit identity for marginal coverage fitness, all Bloom and rule semantics, bounded fallback uploads and count-only final verification. Add tests for resident bitmap dispatch, fallback bit offsets, duplicate population removal and A-string-free generation-zero population construction.
+
+### RULEST Stage-S / Stage-2 OpenCL throughput pass
+
+- Map adjacent OpenCL work-items across adjacent BASE words (the dominant contiguous-memory dimension) and map rules/chains to the second NDRange dimension. This avoids under-filled work-groups when a rule or chain batch is smaller than the configured local size.
+- Keep Stage-S A-string and count-only chain counters on per-hit atomics. Bloom-positive rates are sparse in the expected workload, so avoid local-memory reductions and their repeated work-group barriers; still eliminate per-hit text/word-index output records and their transfers.
+- Remove per-work-item private copies of packed rule atoms. The shared OpenCL `apply()` routine now reads an atom directly from the packed global rule buffer, reducing private scratch usage in Stage 1, chain search, exact recovery and CELF.
+- Hash Stage-S A-string insertions directly from the BASE prefix, raw UTF-8 payload and BASE suffix. The specialized path no longer materializes a 512-byte private output array solely to perform the Bloom check; its byte order and Bloom seeds remain identical to the regular path.
+- Keep existing rule semantics, Bloom tests, hit counts, bounded uploads and VRAM-resident BASE handling. Add OpenCL source compilation and regression checks for the new mapping, barrier-free count-only path and direct-global rule application. Physical GPU throughput must still be benchmarked on the target device.
+
+### Bloom-positive A-string flow through Stage 2, GA and CELF
+
+- Promote only Stage-S A-string atoms with one or more BASE→TARGET Bloom hits into the Stage-2 atomic pool and random-chain generator, and into the Stage-3 GA evolution/mutation pool. Their hit counts are merged into the single-rule counter so successful A atoms can become hot Stage-2 building blocks. A-string atoms are not reserved as GA hot seeds or inserted into generation-zero individuals; they remain available to later mutation/crossover. The full curated inventory is never copied into Stage 2 / GA.
+- Include A-string atoms in GPU atomic-rule pools by default and require strict chain-index resolution before execution. This prevents a missing A token from silently becoming index `-1` and producing a truncated/space-padded chain result.
+- Prepare the exact rule-token pool for each GA population slice (including multi-GPU worker slices) and each exact-count verification batch. Defer GA rule-pool uploads until a population slice is known to avoid uploading the entire Stage-S inventory to every GPU.
+- Keep A-string generation isolated from Stage 0 / Token-Strip and Stage 1. Stage S remains the sole automatic generator; only its Bloom-positive results flow into Stage 2, GA and CELF.
+- Update the RULEST guide, README and Hashcat validation reference; add regression tests for promotion, Stage-2 chain generation, GA worker pool synchronization and strict A-token indexing.
+
+### RULEST GPU chain-count and BASE-residency optimization
+
+- Route Stage-S numeric seed chains and Stage 2 through the existing OpenCL count-only chain kernel. Keep one device-side counter per chain rather than writing and decoding a text/word-index record for every hit; preserve canonical chain keys and duplicate-input Counter semantics.
+- Reuse the count-only kernel across the full BASE when the flattened BASE arrays can safely remain resident in VRAM. If the device budget or per-allocation limit is insufficient, continue with bounded word-slice uploads and aggregate the per-slice counters.
+- Extend the single-rule kernel with a word offset so Stage 1 and Stage-S A-string batches can address slices of a resident BASE allocation without retransferring the BASE arrays for each launch. Retain the previous bounded upload path as fallback.
+- Report whether BASE is resident (`base=VRAM`) or streamed (`base=stream`) in progress output. Add regression tests for count-only aggregation, canonical duplicates, resident/fallback dispatch and offset-based single-rule batches.
+- Documented the execution paths and benchmark caveats in `docs/engineering/PERFORMANCE_DIAGNOSTICS.md`. Hardware speedup is not claimed without an RTX/OpenCL benchmark.
 
 ### Expanded Stage-S A-string Unicode inventory
 
-- Expanded the fixed A-string inventory from the initial 709 payloads / 26,233 rules to **5,775 UTF-8 payloads / 213,675 positional rules**. The full inventory is enabled by default.
+- Expanded the fixed A-string inventory from the initial 709 payloads / 26,233 rules to **5,775 UTF-8 payloads / 213,675 theoretical positional combinations**. This was the pre-Hashcat-position-validation count; the current valid inventory is 196,810 rules (see the Unreleased correction above).
 - Added curated multilingual phrases, additional common strings, composed emoji sequences, all assigned symbol-category characters from the selected emoji blocks, 1,200 sampled Unicode symbols/punctuation marks and 1,200 letters sampled across major writing systems. Freeze the Unicode 15.1 code-point selections in a data module so the UI/CLI rule cap is identical across Python builds.
-- Interleave text, emoji, symbol and script groups so the default inventory covers every category instead of exhausting the budget on one group. Every selected payload still expands to all 37 Hashcat A positions (`0`–`Z` plus append `z`).
+- Interleave text, emoji, symbol and script groups so the default inventory covers every category instead of exhausting the budget on one group. The original implementation expanded every payload to all 37 syntactic positions; Hashcat-valid position filtering is documented in the Unreleased correction above.
 - Keep runtime bounded by streaming batches; do not mine TARGET or materialize the complete expanded rule family. Update the CLI, Control Center defaults/range, guide and regression tests.
-- Added an English reference at `docs/guides/A_STRING_GENERATION.md` containing the complete curated payload lists, source collection counts, frozen Unicode code-point mappings, rotation schedule, filtering rules and all 37 insertion positions. Linked it from the documentation index and the RULEST user guide.
+- Added an English reference at `docs/guides/A_STRING_GENERATION.md` containing the complete curated payload lists, source collection counts, frozen Unicode code-point mappings, rotation schedule and filtering rules. Linked it from the documentation index and the RULEST user guide.
 
 ### Hashcat 8.1 A-string support and Stage-S-only candidate generation
 
 - Keep `AN<delimiter>STR<delimiter>` as a supported Hashcat 8.1 rule atom in the shared parser, tokenizer and validator. Parsing preserves embedded whitespace, custom delimiters, literal UTF-8 payloads and `\xHH` byte escapes; payload positions and lengths remain byte-oriented and subject to Hashcat's 31-operation rule limit.
 - Preserve execution for explicitly supplied A-string rules in the CPU interpreters used by RULEST, Rule Helper preview, Rulestripper replay, Rule Minimizer and Concentrator, and in the OpenCL interpreters used by RULEST, Rule Ranker/CELF and Aether. Rulestripper can replay supplied A-string atoms but deliberately does not reverse-extract every possible inserted substring.
 - Generate automatic A-string candidates only in RULEST's dedicated **Stage S · A-String Insertion** family. Stage 0 / Token-Strip does not generate A-string candidates, and the generated Stage-S family is not injected into the Stage-1 atomic sweep. Explicit A-string rules supplied by the user remain valid inputs and can be evaluated through the normal supported single-rule paths.
-- Generate A-string payloads only from a fixed, priority-ordered inventory of popular password phrases, keyboard patterns, years, common date strings, emoji and popular Unicode symbols. The inventory contains 709 UTF-8 payloads and expands to 26,233 positional rules (`0`–`Z` plus append position `z`); arbitrary TARGET words, substrings and multi-word windows are never scanned or mined.
-- Set the Stage-S A-string rule budget to the size of the fixed inventory (default/maximum **26,233**, with `0` disabling this family). Keep `--token-strip-max-rules` independent for ordinary Stage-0 rules, but remove its former **2,500,000** default ceiling: `0` (default) now means unlimited, while a positive value remains an optional early-stop cap. Update the Control Center with the bounded A-string inventory and the unlimited-by-default Token-Strip control.
+- Generate A-string payloads only from a fixed, priority-ordered inventory of popular password phrases, keyboard patterns, years, common date strings, emoji and popular Unicode symbols. The current inventory contains 5,775 UTF-8 payloads and expands to **196,810 Hashcat-valid positional rules**; arbitrary TARGET words, substrings and multi-word windows are never scanned or mined.
+- Set the Stage-S A-string rule budget to the size of the fixed inventory (default/maximum **196,810**, with `0` disabling this family). Keep `--token-strip-max-rules` independent for ordinary Stage-0 rules, but remove its former **2,500,000** default ceiling: `0` (default) now means unlimited, while a positive value remains an optional early-stop cap. Update the Control Center with the bounded A-string inventory and the unlimited-by-default Token-Strip control.
 - Stream the Stage-S family to OpenCL in bounded batches. Multi-GPU runs shard compact payloads across devices, and BASE/Bloom buffers are reused between batches instead of materializing or uploading the complete expanded rule family at once.
-- Score generated A-string candidates in their dedicated Stage-S GPU pass and merge their hit counts into the run results. Keep these generated atoms out of random Stage-2/GA chain composition. This generation path is separate from Rule Ranker/CELF execution of explicitly supplied A-string candidates.
+- Score generated A-string candidates in their dedicated Stage-S GPU pass and merge their hit counts into the run results. Promote only Bloom-positive A-string atoms into Stage-2/GA rule pools; they can be used by Stage-2 chains and later GA mutation/crossover, but are not forced into generation-zero GA seeds. This generation path remains separate from Rule Ranker/CELF execution of explicitly supplied A-string candidates.
 - Added regression coverage for parsing and execution, Stage-S-only generation, static curated candidate selection, UTF-8 emoji/symbol payloads, Token-Strip isolation and unlimited mode, explicit user-supplied A rules, batch streaming, multi-GPU dispatch and OpenCL interpreter parity.
 
 ### Documentation
 
 - Added a dedicated Rule Minimizer guide with probe-signature semantics, byte-level `L` / `BNX` collision example, CLI/UI usage, Unicode mode and interpreter limitations. Added direct Rule Minimizer and Rulestripper documentation links to the HTML documentation index.
+
+### GPU/CPU throughput and pipeline diagnostics
+- Consolidate the Stage-S / Stage-2 GPU throughput path around BASE residency, count-only chain evaluation, adjacent BASE-word work-item mapping and direct packed-rule atom reads; retain bounded streaming fallbacks when VRAM limits prevent residency.
+- Prepare Stage-2 atom byte-cost buckets and cumulative weighted-pick tables once per run instead of reparsing the atomic pool and recomputing eligible bucket totals for every sampled atom. Enforce the aggregate Hashcat 31-operation budget throughout chain generation and expose activity during seed import, per-depth generation and GPU-index setup.
+- Make Stage-2 seed provenance mutually exclusive (Top-N, custom, Stage-0, other) and report unique totals separately. Rename A-string hit diagnostics so Bloom-positive A atoms are not confused with multi-rule seed chains; report their eligibility for Stage 2 / later GA mutation-crossover and the zero generation-zero A-seed policy explicitly.
+- Optimize GA random-chain sampling with cached cumulative cost buckets and replace dense population-vocabulary matrix multiplication in fitness sharing with exact sparse inverted postings. Preserve the same token-set Jaccard calculation and fitness semantics.
+- Keep the grouped-local-pack GA bitmap kernel as default, with atomic A/B fallback, exact per-word hit identity and bounded VRAM output allocation.
+- Extend minimizer records to retain parsed chain depth and hit counts through signature compaction, avoiding a second per-candidate parse during final collision resolution. Raise the worker ceiling to 12 (still clamped to available CPU capacity) and report setup, pool startup, signature, sort/compact, final-resolution, survivor-build and cleanup times.
+- Add activity heartbeats around long Stage-2 seed/pool preparation, GPU-index preparation, minimizer compaction and worker startup/cleanup; print stage start/completion markers under profiling. Add GA phase-wall profiling and explicit per-stage A-string / seed-source diagnostics.
+- Update performance diagnostics with the user-supplied RTX 3060 Ti profile, baseline ratios, wall-clock breakdown and measurement caveats. Bump application, CLI and web UI version/cache labels to 2.8.0.
+
+### Profile snapshot (user-supplied run; not a controlled benchmark)
+- Stage 1: 3.405 G combinations/s (prior baseline 0.900 G/s; 3.78×).
+- Stage S numeric seed pass: 1.4 G combinations/s (prior baseline 0.500 G/s; 2.80×). The separate A-string pass scanned 15.718 B BASE×rule combinations in approximately four seconds and produced 23,450 Bloom-positive atoms.
+- Stage 2: 1.3 G combinations/s (prior baseline 0.250 G/s; 5.20×); wall time 5:20, including about 100.7 s of measured GPU kernel time and substantial host-side chain preparation.
+- Stage 3 GA: 33.3 M combinations/s (prior baseline 20 M/s; 1.67×), 5:37 wall time for 400 generations. The three-stage geometric mean is 2.89×; Stage S + Stage 2 alone average 3.82×, not a universal fourfold pipeline speedup.
+- Minimization baseline: 8:21 for 1,482,984 candidates; 1,173,409 retained and 309,575 removed (20.9%). The initial eight-probe pass took approximately 4:06 and six refinement passes approximately 1:19. Version 2.8.0 adds per-phase timings and activity heartbeats; its post-change timings require a fresh profile run.
 
 ## v2.7.0 — 2026-12-02
 

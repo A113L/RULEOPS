@@ -12,6 +12,7 @@ import random
 import threading
 import queue
 import concurrent.futures
+import bisect
 from collections import Counter
 
 import numpy as np
@@ -26,6 +27,9 @@ from .minimize import compute_rule_signature_hash
 from .multi_gpu import MultiGPUEngine
 from .gpu_worker import ProcessEngineProxy
 from .profiling import GpuPhaseProfile
+from utilities.hashcat_rule_validation import (
+    contains_a_string_operator, hashcat_rule_operation_count,
+)
 
 # Lookup table for fast population counts on compact Stage 3 hit bitmaps.
 # Portable 8-bit population-count lookup. Avoid int.bit_count(), which is not
@@ -42,8 +46,16 @@ def _is_hit_bitmap(value):
 
 
 def _hit_count(value):
-    """Count hit words for either the compact bitmap format or legacy sets."""
+    """Count hit words for compact bitmaps or legacy sets.
+
+    NumPy 2.x provides a vectorized integer population-count ufunc. Prefer it
+    when present because it avoids the 256-entry lookup gather and temporary
+    expanded byte array; retain the portable lookup for older NumPy releases.
+    """
     if _is_hit_bitmap(value):
+        bitwise_count = getattr(np, "bitwise_count", None)
+        if callable(bitwise_count):
+            return int(bitwise_count(value).sum(dtype=np.uint64))
         return int(_POPCOUNT8[value].sum(dtype=np.uint64))
     return len(value)
 
@@ -74,6 +86,13 @@ class GeneticRuleEvolver:
         self.gpu_engine = gpu_engine
         self.base_words = base_words
         self.rule_pool = rule_pool
+        # Keep Stage-S A atoms in the evolution/mutation universe, but use an
+        # ordinary-only pool for generation-zero construction. This removes
+        # their population seeding effect without making Bloom-positive
+        # A-string operations unavailable to later mutation/crossover.
+        self.initial_rule_pool = [
+            rule for rule in self.rule_pool if not contains_a_string_operator(rule)
+        ] or self.rule_pool
         self.max_depth = max(2, max_depth)
         self.pop_size = pop_size
         self.elite_frac = elite_frac
@@ -83,7 +102,21 @@ class GeneticRuleEvolver:
         if total<=0: total=1.0
         self._mut_weights = [mut_replace_p/total, mut_insert_p/total, mut_delete_p/total]
         self.seed_hits = seed_hits or Counter()
-        self.seed_chains_sorted = [r for r,_ in sorted(self.seed_hits.items(), key=lambda kv:-kv[1])] if self.seed_hits else []
+        # Do not inject Stage-S A-string hits as precomputed GA seeds. They
+        # remain available in rule_pool for mutation/crossover exploration.
+        self.seed_chains_sorted = [
+            r for r, _ in sorted(self.seed_hits.items(), key=lambda kv: -kv[1])
+            if not contains_a_string_operator(r) and HashcatRuleValidator.validate_rule_for_gpu(r)
+        ] if self.seed_hits else []
+        # Cache the byte-oriented Hashcat operation cost for each atomic token.
+        # A-string UTF-8 bytes count individually, so mutation/crossover can
+        # retain them without creating over-31-operation rule files.
+        self._operation_cost_cache = {}
+        for rule in set(self.rule_pool) | set(self.initial_rule_pool):
+            cost = hashcat_rule_operation_count(rule)
+            if cost is not None:
+                self._operation_cost_cache[rule] = cost
+        self._pool_cost_buckets_cache = {}
         self.known_rules = known_rules or set()
         self._sig_cache = {}
         self._sig_cache_max = 50000
@@ -168,7 +201,11 @@ class GeneticRuleEvolver:
         return tokens
 
     def initial_population(self, hot_rules):
-        hot = hot_rules[:50]
+        # A-string atoms are kept out of generation-zero construction. They
+        # remain in self.rule_pool and can enter later through mutation,
+        # crossover and the asynchronous exploration queue.
+        hot = [rule for rule in hot_rules if not contains_a_string_operator(rule)][:50]
+        initial_pool = self.initial_rule_pool
         pop_set = set()
         n_hot = int(self.pop_size*0.3)
         n_seeded = int(self.pop_size*0.3)
@@ -178,7 +215,7 @@ class GeneticRuleEvolver:
             if len(hot)>=2:
                 a,b = random.sample(hot,2)
             elif len(hot)==1:
-                a,b = hot[0], random.choice(self.rule_pool)
+                a,b = hot[0], random.choice(initial_pool)
             else: break
             pop_set.add((a,b))
         tries=0
@@ -186,10 +223,10 @@ class GeneticRuleEvolver:
             tries+=1
             depth = random.randint(3,self.max_depth) if self.max_depth>=3 and random.random()<0.7 else random.randint(2,self.max_depth)
             if hot:
-                tok = [random.choice(hot)] + [random.choice(self.rule_pool) for _ in range(depth-1)]
+                tok = [random.choice(hot)] + [random.choice(initial_pool) for _ in range(depth-1)]
                 random.shuffle(tok)
             else:
-                tok = self._random_chain(depth)
+                tok = self._random_chain(depth, pool=initial_pool)
             pop_set.add(tuple(tok))
         n_fill = self.pop_size - len(pop_set)
         fill_set = set()
@@ -201,23 +238,102 @@ class GeneticRuleEvolver:
                 selected = random.sample(pool[:max(n_fill*3,100)], min(n_fill, len(pool)))
                 for sc in selected:
                     tok = split_rule_chain(sc)
-                    if 2<=len(tok)<=self.max_depth:
+                    if 2<=len(tok)<=self.max_depth and HashcatRuleValidator.validate_rule_for_gpu(sc):
                         fill_set.add(tuple(tok))
         fill_tries=0
         while len(fill_set)<n_fill and fill_tries<n_fill*20:
             fill_tries+=1
             d = random.randint(3,self.max_depth) if self.max_depth>=3 and random.random()<0.6 else random.randint(2,self.max_depth)
-            fill_set.add(tuple(self._random_chain(d)))
+            fill_set.add(tuple(self._random_chain(d, pool=initial_pool)))
         pop_set.update(fill_set)
         pop = [list(ind) for ind in pop_set]
         while len(pop)<self.pop_size:
             d = random.randint(3,self.max_depth) if self.max_depth>=3 and random.random()<0.5 else random.randint(2,self.max_depth)
-            pop.append(self._random_chain(d))
+            pop.append(self._random_chain(d, pool=initial_pool))
         return pop[:self.pop_size]
 
-    def _random_chain(self, depth=0):
-        if depth<=0: depth = random.randint(2, self.max_depth)
-        return [random.choice(self.rule_pool) for _ in range(depth)]
+    def _pool_cost_buckets(self, pool):
+        """Return cached cost buckets for an atom pool, excluding invalid atoms."""
+        cache_key = id(pool)
+        cached = self._pool_cost_buckets_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        buckets = {}
+        for rule in pool:
+            cost = self._operation_cost_cache.get(rule)
+            if cost is None:
+                cost = hashcat_rule_operation_count(rule)
+                if cost is not None:
+                    self._operation_cost_cache[rule] = cost
+            if cost is not None and 1 <= cost <= 31:
+                buckets.setdefault(cost, []).append(rule)
+        costs = sorted(buckets)
+        ordered_buckets = [buckets[cost] for cost in costs]
+        prefix_totals = []
+        running = 0
+        for bucket in ordered_buckets:
+            running += len(bucket)
+            prefix_totals.append(running)
+        result = (buckets, costs, ordered_buckets, prefix_totals)
+        self._pool_cost_buckets_cache[cache_key] = result
+        return result
+
+    @staticmethod
+    def _pick_budgeted_atom(buckets, costs, max_cost, ordered_buckets=None, prefix_totals=None):
+        """Uniformly pick an eligible atom in O(log number-of-cost-classes).
+
+        The prefix counts are precomputed once for each immutable pool. The
+        former implementation re-summed all eligible buckets and walked them
+        for every atom in every random chain, making GA breeding increasingly
+        CPU-bound as the evolution pool grew (notably with Bloom-positive
+        A-string atoms).
+        """
+        if not costs:
+            return None
+        if ordered_buckets is None or prefix_totals is None:
+            # Backward-compatible path for direct callers/tests.
+            ordered_buckets = [buckets[cost] for cost in costs]
+            running = 0
+            prefix_totals = []
+            for bucket in ordered_buckets:
+                running += len(bucket)
+                prefix_totals.append(running)
+        bucket_limit = bisect.bisect_right(costs, max_cost) - 1
+        if bucket_limit < 0:
+            return None
+        eligible_total = prefix_totals[bucket_limit]
+        if eligible_total <= 0:
+            return None
+        draw = random.randrange(eligible_total)
+        bucket_index = bisect.bisect_right(prefix_totals, draw, 0, bucket_limit + 1)
+        previous_total = prefix_totals[bucket_index - 1] if bucket_index else 0
+        bucket = ordered_buckets[bucket_index]
+        return bucket[draw - previous_total]
+
+    def _random_chain(self, depth=0, pool=None):
+        if depth <= 0:
+            depth = random.randint(2, self.max_depth)
+        depth = max(1, min(int(depth), self.max_depth, 31))
+        source = self.rule_pool if pool is None else pool
+        buckets, costs, ordered_buckets, prefix_totals = self._pool_cost_buckets(source)
+        if not costs:
+            return []
+        min_cost = costs[0]
+        if depth * min_cost > 31:
+            depth = max(1, 31 // min_cost)
+
+        tokens = []
+        remaining = 31
+        for index in range(depth):
+            reserve = (depth - index - 1) * min_cost
+            token = self._pick_budgeted_atom(
+                buckets, costs, remaining - reserve, ordered_buckets, prefix_totals
+            )
+            if token is None:
+                break
+            tokens.append(token)
+            remaining -= self._operation_cost_cache[token]
+        return tokens
 
     def _random_depth_biased(self):
         return random.randint(3,self.max_depth) if self.max_depth>=3 and random.random()<0.5 else random.randint(2,self.max_depth)
@@ -277,8 +393,20 @@ class GeneticRuleEvolver:
         return self._random_chain(self._random_depth_biased())
 
     def _clamp(self, tokens):
-        if len(tokens)<2: tokens += self._random_chain(2-len(tokens))
-        return tokens[:self.max_depth]
+        """Clamp depth and Hashcat's aggregate 31-byte operation budget."""
+        tokens = list(tokens[:self.max_depth])
+        while tokens and not HashcatRuleValidator.validate_rule_for_gpu(' '.join(tokens)):
+            tokens.pop()
+        while len(tokens) < 2:
+            extra = self._random_chain(1)
+            if not extra:
+                break
+            candidate = tokens + extra[:1]
+            if HashcatRuleValidator.validate_rule_for_gpu(' '.join(candidate)):
+                tokens = candidate
+            else:
+                break
+        return tokens
 
     def _tournament_select(self, fitness):
         k = min(self.tournament_k, len(fitness))
@@ -286,69 +414,50 @@ class GeneticRuleEvolver:
         return list(max(contenders, key=lambda x:x[1])[0])
 
     def _sharing_denoms(self, pop):
-        """Fitness sharing (Goldberg & Richardson) over token-set Jaccard distance.
-        Individuals whose rule_pool tokens overlap heavily with many peers get
-        their fitness divided by a larger 'niche count', so a population that
-        has piled onto one structural neighborhood stops getting rewarded for
-        near-duplicates of each other — complements the marginal-coverage
-        novelty bonus, which only catches *functional* duplicates (same
-        BUILTIN_PROBES signature), not structurally similar-but-distinct chains
-        that haven't converged to the same signature yet.
+        """Exact token-set Jaccard sharing using an inverted sparse index.
 
-        Vectorized over numpy instead of an O(n^2) pure-Python double loop:
-        each individual's token set is encoded as a boolean row in an
-        (n_pop x n_vocab) matrix, where n_vocab is the number of *distinct*
-        tokens actually used in this generation's population (bounded by
-        pop_size*max_depth, typically far smaller than the full rule_pool —
-        so this stays cheap even when rule_pool itself is huge). Pairwise
-        intersection counts for all pairs at once are then just a single
-        matrix multiply (BLAS-backed, O(n^2*V) but done in C, not Python),
-        and Jaccard distance/union follow from simple broadcasting. Same
-        math as before — |A∩B| via matmul instead of set &, |A∪B| via
-        |A|+|B|-|A∩B| instead of set | — just batched instead of looped
-        pair-by-pair, which is what actually blew up at pop_size~1200
-        (720k pairs/gen of pure-Python set ops)."""
+        The previous dense ``population × vocabulary`` matrix multiply did
+        work proportional to ``N²V`` even though every individual contains at
+        most ``max_depth`` distinct atoms. Build token -> individual postings
+        instead, then accumulate pair intersections only for individuals that
+        actually share a token. The resulting Jaccard distances and sharing
+        denominators are mathematically identical to the dense reference.
+        """
         n = len(pop)
         sigma = self.sharing_sigma
         if sigma <= 0 or n <= 1:
             return [1.0] * n
 
-        # Build a per-generation vocabulary (token -> column index) covering
-        # only tokens that actually appear in this population, not the full
-        # rule_pool. Keeps the matrix small regardless of rule_pool size.
-        vocab = {}
-        row_tokens = []
-        for ind in pop:
-            uniq = set(ind)
-            row_tokens.append(uniq)
-            for t in uniq:
-                if t not in vocab:
-                    vocab[t] = len(vocab)
-        v = len(vocab)
-        if v == 0:
+        postings = {}
+        sizes = np.zeros(n, dtype=np.int16)
+        for row, individual in enumerate(pop):
+            unique = set(individual)
+            sizes[row] = len(unique)
+            for token in unique:
+                postings.setdefault(token, []).append(row)
+
+        if not postings:
             return [1.0] * n
 
-        M = np.zeros((n, v), dtype=np.bool_)
-        for i, uniq in enumerate(row_tokens):
-            if uniq:
-                M[i, [vocab[t] for t in uniq]] = True
+        # A rule chain cannot exceed 31 Hashcat byte-operations; its number of
+        # distinct atoms is therefore <=31, so uint8 intersection counts are
+        # exact and compact. Duplicate atoms inside a chain are deduplicated
+        # above to preserve the original set-based metric.
+        intersections = np.zeros((n, n), dtype=np.uint8)
+        for members in postings.values():
+            if len(members) <= 1:
+                continue
+            indices = np.asarray(members, dtype=np.intp)
+            intersections[np.ix_(indices, indices)] += np.uint8(1)
 
-        # float32, not int32/bool: numpy's matmul only gets the BLAS
-        # (sgemm/dgemm) fast path for float dtypes. An int matmul silently
-        # falls back to a slow generic C loop with no SIMD/threading, which
-        # made this ~10x SLOWER than float32 despite doing the same op.
-        Mf = M.astype(np.float32)
-        sizes = Mf.sum(axis=1)                 # |set_i| for each individual
-        inter = Mf @ Mf.T                      # |set_i ∩ set_j| for every pair, one BLAS gemm call
-        union = sizes[:, None] + sizes[None, :] - inter
-        # avoid div-by-zero for the (degenerate) empty-vs-empty case
-        dist = 1.0 - np.divide(inter, union, out=np.zeros_like(union, dtype=np.float32),
-                                where=union > 0)
-        np.fill_diagonal(dist, np.inf)         # exclude self-pairs, same as j>i loop did
-
-        sh = np.where(dist < sigma, 1.0 - dist / sigma, 0.0)
-        denom = 1.0 + sh.sum(axis=1)
-        return denom.tolist()
+        inter = intersections.astype(np.float32, copy=False)
+        union = sizes[:, None].astype(np.float32) + sizes[None, :].astype(np.float32)
+        union -= inter
+        jaccard = np.divide(inter, union, out=np.zeros_like(inter), where=union > 0)
+        sharing = np.maximum(0.0, jaccard - (1.0 - sigma))
+        sharing /= sigma
+        np.fill_diagonal(sharing, 0.0)
+        return (1.0 + sharing.sum(axis=1)).tolist()
 
     def _crossover(self, p1, p2):
         if len(p1)<2 or len(p2)<2 or random.random()>self.crossover_p:
@@ -374,7 +483,7 @@ class GeneticRuleEvolver:
         else:
             idx = random.randrange(len(tokens))
             tokens[idx] = random.choice(self.rule_pool)
-        return tokens
+        return self._clamp(tokens)
 
     def _eval_on_engine(self, eng, chains, hit_words):
         """Run one engine's chain slice against the active word view already
@@ -397,6 +506,15 @@ class GeneticRuleEvolver:
         # anyway (the proxy would need to serialize the accumulated numbers
         # back, which it doesn't do). Single-GPU runs are the common case
         # this detail is meant for.
+        # A-string rules can enter Stage 3 from Stage-S Bloom-positive hits.
+        # Rebuild the exact atom pool for this population slice before the
+        # worker encodes chain indices; otherwise an A token (or any token
+        # from a later generation) can silently become index -1.
+        prepare = getattr(eng, "prepare_rule_pool", None)
+        if callable(prepare):
+            prepared = prepare(chains)
+            if prepared is False:
+                raise RuntimeError("GPU worker failed to prepare the GA atomic-rule pool")
         if getattr(self, "_gpu_profile", None) is not None and not isinstance(eng, ProcessEngineProxy):
             result = eng.evaluate_chains_for_ga(chains, _profile=self._gpu_profile)
         else:
@@ -420,6 +538,11 @@ class GeneticRuleEvolver:
 
     def _eval_counts_on_engine(self, eng, chains):
         """Exact-verification path that returns counts, never per-word maps."""
+        prepare = getattr(eng, "prepare_rule_pool", None)
+        if callable(prepare):
+            prepared = prepare(chains)
+            if prepared is False:
+                raise RuntimeError("GPU worker failed to prepare the GA verification rule pool")
         if getattr(self, "_gpu_profile", None) is not None and not isinstance(eng, ProcessEngineProxy):
             return eng.evaluate_chains_for_ga(
                 chains, _profile=self._gpu_profile, return_counts=True
@@ -472,7 +595,7 @@ class GeneticRuleEvolver:
         __init__ for the invalidation rule). Only genuinely new/unseen chains,
         or ones whose cache entry belongs to a stale active_words set, hit the
         GPU this generation."""
-        cs = [' '.join(tok) for tok in population]
+        cs = list(dict.fromkeys(' '.join(tok) for tok in population))
         valid = [c for c in cs if HashcatRuleValidator.validate_rule_for_gpu(c)]
         hit_words = {c: set() for c in cs}
         if not valid: return hit_words
@@ -578,6 +701,14 @@ class GeneticRuleEvolver:
         if not self.rule_pool: log_warn("[S3] empty rule pool"); return Counter()
         if time_budget<=0: log_warn("[S3] no time budget"); return Counter()
         start = time.time()
+        phase_wall = {
+            "population-evaluation": 0.0,
+            "decode-and-registry": 0.0,
+            "marginal-and-fitness": 0.0,
+            "fitness-sharing": 0.0,
+            "breeding": 0.0,
+        }
+        profile_run = bool(self._gpu_profile is not None or os.environ.get("RULEST_PROFILE") == "1")
         all_new = Counter()
         all_new_hits_total = 0
         n_elite = max(1, int(self.pop_size*self.elite_frac))
@@ -692,10 +823,13 @@ class GeneticRuleEvolver:
                         f"of {len(self.active_words):,}/{base_word_count:,} words; "
                         f"budget left={budget_left:.0f}s"
                     )
+                    phase_started = time.perf_counter()
                     hit_words = self.evaluate_population(pop)
+                    phase_wall["population-evaluation"] += time.perf_counter() - phase_started
                     if _kb.quit_requested:
                         log_warn("[S3] Early exit — discarding the in-progress generation")
                         break
+                    phase_started = time.perf_counter()
                     raw = {c: _hit_count(hits) for c, hits in hit_words.items()}
                     raw_scaled = raw if scale==1.0 else {c: int(round(h*scale)) for c,h in raw.items()}
                     self._update_sig_registry(raw_scaled)
@@ -705,6 +839,7 @@ class GeneticRuleEvolver:
                             if hits > previous_hits:
                                 all_new[cs] = hits
                                 all_new_hits_total += int(hits - previous_hits)
+                    phase_wall["decode-and-registry"] += time.perf_counter() - phase_started
 
                     # --- Marginal coverage gain (submodular greedy) ---
                     # Process individuals in descending order of raw hit count and credit each
@@ -716,33 +851,46 @@ class GeneticRuleEvolver:
                     # (Uses raw, unscaled hit_words — bitmaps or legacy sets are only
                     # compared within this same generation/sample, so scaling matters only
                     # for cross-generation bookkeeping above.)
-                    order = sorted(pop, key=lambda ind: -_hit_count(hit_words.get(' '.join(ind), ())))
+                    phase_started = time.perf_counter()
+                    order = sorted(pop, key=lambda ind: -raw.get(' '.join(ind), 0))
                     bitmap_mode = any(_is_hit_bitmap(v) for v in hit_words.values())
                     if bitmap_mode:
                         exemplar = next(v for v in hit_words.values() if _is_hit_bitmap(v))
                         covered = np.zeros_like(exemplar)
+                        # One reusable scratch bitmap is enough: invert
+                        # `covered` into it, AND with the current hit row, count
+                        # the new bits, then OR the full hit row into `covered`.
+                        gain_scratch = np.empty_like(covered)
                     else:
                         covered = set()
+                        gain_scratch = None
                     marginal = {}
                     for ind in order:
                         cs_i = ' '.join(ind)
                         hits = hit_words.get(cs_i, set())
                         if bitmap_mode:
                             if _is_hit_bitmap(hits):
-                                marginal[cs_i] = _hit_count(np.bitwise_and(hits, np.bitwise_not(covered)))
+                                np.bitwise_not(covered, out=gain_scratch)
+                                np.bitwise_and(hits, gain_scratch, out=gain_scratch)
+                                marginal[cs_i] = _hit_count(gain_scratch)
                                 np.bitwise_or(covered, hits, out=covered)
                             elif hits:
-                                # Legacy/test engines may still return sets.
-                                # Convert only non-empty fallbacks into the
-                                # same compact representation.
+                                # Compatibility for legacy/test engines: build
+                                # the temporary bitmap in reusable scratch memory.
                                 idx = np.fromiter((int(i) for i in hits), dtype=np.uint32)
-                                temp = np.zeros_like(covered)
+                                gain_scratch.fill(0)
                                 np.bitwise_or.at(
-                                    temp, idx >> 3,
+                                    gain_scratch, idx >> 3,
                                     np.left_shift(np.uint8(1), (idx & 7).astype(np.uint8)),
                                 )
-                                marginal[cs_i] = _hit_count(np.bitwise_and(temp, np.bitwise_not(covered)))
-                                np.bitwise_or(covered, temp, out=covered)
+                                # Preserve the raw legacy set bitmap while
+                                # reusing one scratch row for marginal bits.
+                                raw_set_bitmap = gain_scratch.copy()
+                                np.bitwise_not(covered, out=gain_scratch)
+                                np.bitwise_and(raw_set_bitmap, gain_scratch, out=gain_scratch)
+                                marginal[cs_i] = _hit_count(gain_scratch)
+                                gain_scratch[:] = raw_set_bitmap
+                                np.bitwise_or(covered, gain_scratch, out=covered)
                             else:
                                 marginal[cs_i] = 0
                         else:
@@ -778,6 +926,7 @@ class GeneticRuleEvolver:
                         zip((tuple(ind) for ind in pop), base_fits),
                         key=lambda x: -x[1])
                     best = fitness[0][1] if fitness else 0
+                    phase_wall["marginal-and-fitness"] += time.perf_counter() - phase_started
 
                     # Fitness sharing: elites (used below for next_pop and reporting)
                     # are still picked from the raw `fitness` above, so the single
@@ -785,12 +934,14 @@ class GeneticRuleEvolver:
                     # "too similar" to something else. Sharing only reshapes the
                     # odds during tournament selection of *parents*, spreading
                     # reproductive opportunity away from crowded structural niches.
+                    phase_started = time.perf_counter()
                     share_denoms = self._sharing_denoms(pop)
                     shared_fitness = sorted(
                         [(tuple(ind), fitness_val / share_denoms[i])
                          for i, (ind, fitness_val) in enumerate(
                              zip(pop, base_fits))],
                         key=lambda x: -x[1])
+                    phase_wall["fitness-sharing"] += time.perf_counter() - phase_started
                     total_combos += len(pop) * len(self.active_words)
                     elapsed = time.time()-t0
                     spd = _fmt_speed(total_combos / elapsed if elapsed>0 else 0)
@@ -804,6 +955,7 @@ class GeneticRuleEvolver:
                         progress_state["rules"] = len(all_new)
                         progress_state["hits"] = all_new_hits_total
                         progress_state["spd"] = spd
+                    phase_started = time.perf_counter()
                     if stagnation>=5:
                         stagnation=0
                         n_ref = max(1, int(self.pop_size*0.3))
@@ -819,6 +971,7 @@ class GeneticRuleEvolver:
                         pop = keep+refresh
                         pbar.update(1)
                         _render_ga_postfix(refresh=False)
+                        phase_wall["breeding"] += time.perf_counter() - phase_started
                         continue
                     elites = [list(ind) for ind,_ in fitness[:n_elite]]
                     next_pop = elites[:]
@@ -847,6 +1000,7 @@ class GeneticRuleEvolver:
                         if ind not in next_set:
                             next_pop.append(list(ind)); next_set.add(ind)
                     pop = next_pop[:self.pop_size]
+                    phase_wall["breeding"] += time.perf_counter() - phase_started
                     pbar.update(1)
                     _render_ga_postfix(refresh=False)
         finally:
@@ -935,5 +1089,11 @@ class GeneticRuleEvolver:
             all_new_hits_total = verify_hits_total
 
         elapsed = time.time()-start
+        if profile_run:
+            log_info(
+                "[S3 PROFILE] phase wall totals: "
+                + ", ".join(f"{name}={seconds:.2f}s" for name, seconds in phase_wall.items())
+                + f"; measured-evolution-wall={elapsed:.2f}s"
+            )
         log_info(f"[S3]    Evolution complete — {bold(green(str(len(all_new))))} unique chains passed bloom filter  ({bold(cyan(f'{all_new_hits_total:,}'))} aggregate hits; {bold(cyan(str(len(self._sig_to_best))))} distinct functional signatures)  ({elapsed:.1f}s, {last_gen+1} generation(s))")
         return all_new

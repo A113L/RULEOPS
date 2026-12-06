@@ -568,7 +568,7 @@ def setup_opencl() -> bool:
         return False
 
 
-def gpu_validate_rules(rules_list: List[str], max_rule_length: int = 64) -> List[bool]:
+def gpu_validate_rules(rules_list: List[str], max_rule_length: int = 255) -> List[bool]:
     """Validate rule-file syntax with the canonical parser, independent of hardware.
 
     This API name is retained for compatibility with the Concentrator pipeline.
@@ -3044,7 +3044,7 @@ def interactive_mode() -> Optional[Dict]:
     )
     while True:
         try:
-            n = int(input(f"{Colors.YELLOW}Max rule length to process [31]: {Colors.END}") or '31')
+            n = int(input(f"{Colors.YELLOW}Max rule line length in UTF-8 bytes [255]: {Colors.END}") or '255')
             if n > 0:
                 settings['max_length'] = n; break
             print_error("Positive number required.")
@@ -3074,7 +3074,7 @@ def interactive_mode() -> Optional[Dict]:
 
     defaults: Dict[str, Any] = {
         'temp_dir': None, 'no_gpu': False, 'in_memory': False,
-        'max_length': 31, 'output_base_name': 'concentrator_output', 'output_format': 'line',
+        'max_length': 255, 'output_base_name': 'concentrator_output', 'output_format': 'line',
     }
     if settings['mode'] == 'extraction':
         defaults.update({'top_rules': 10000, 'statistical_sort': False})
@@ -3141,7 +3141,7 @@ def print_usage() -> None:
          [("-f FORMAT",  "Output format: line or expanded (default: line)"),
           ("-ob NAME",   "Base name for output file")]),
         ("GLOBAL",
-         [("-m INT",    "Max rule length (default: 31)"),
+         [("-m INT",    "Maximum rule line length in UTF-8 bytes (default: 255; Hashcat still allows max 31 operations)"),
           ("--temp-dir DIR", "Temp directory"),
           ("--in-memory",   "Process entirely in RAM"),
           ("--no-gpu",      "Disable GPU acceleration")]),
@@ -3255,7 +3255,7 @@ if __name__ == '__main__':
         parser.add_argument('-gt', '--generate_target', type=int, default=10000)
         parser.add_argument('-ml', '--markov_length',   nargs='+', type=int, default=None)
         parser.add_argument('-d',  '--use_disk',        action='store_true')
-        parser.add_argument('-m',  '--max_length',      type=int, default=31)
+        parser.add_argument('-m',  '--max_length',      type=int, default=255, help='Maximum source-line length in UTF-8 bytes (default: 255); Hashcat still limits each rule to 31 operations.')
         parser.add_argument('--temp-dir',  default=None)
         parser.add_argument('--in-memory', action='store_true')
         parser.add_argument('--no-gpu',    action='store_true')

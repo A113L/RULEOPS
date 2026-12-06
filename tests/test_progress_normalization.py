@@ -96,6 +96,9 @@ def test_stage1_progress_reports_total_rule_hit_events(monkeypatch):
     )
     engine = gpu_module.GPUEngine.__new__(gpu_module.GPUEngine)
     engine.params = {"WORDS_PER_BATCH": 2}
+    engine.program = object()
+    engine.context = None
+    engine._base_words_precomputed = None
     engine.upload_bloom_filter = lambda _bloom: None
     engine.compile_kernel = lambda: True
     engine._rules_version = 0
@@ -105,7 +108,7 @@ def test_stage1_progress_reports_total_rule_hit_events(monkeypatch):
     engine._consecutive_errors = 0
     engine._MAX_CONSECUTIVE_ERRORS = 3
     engine.prepare_words_data = lambda batch: batch
-    engine._run_single_kernel = lambda _batch, _profile=None: ["r1", "r1", "r2"]
+    engine._run_single_kernel = lambda _batch, _profile=None, **_kwargs: ["r1", "r1", "r2"]
 
     result = engine.process_all_words_single_rule(["a", "b", "c"], ["r1"], object())
 

@@ -134,6 +134,10 @@ def parse_hashcat_string_insert(atom: str) -> tuple[Optional[int], bytes]:
         raise ValueError("Hashcat A string operand has no closing delimiter or contains trailing data.")
     if not output:
         raise ValueError("Hashcat A requires a non-empty string operand.")
+    if position is not None and position + len(output) - 1 > 35:
+        raise ValueError(
+            "Hashcat A position plus UTF-8 payload byte length extends beyond position 35."
+        )
     return position, bytes(output)
 
 
@@ -165,11 +169,14 @@ def _hashcat_position_code(position: Optional[int]) -> str:
 
 
 def build_hashcat_string_insert_rule(position: Optional[int], payload: bytes) -> str:
-    """Build a canonical Hashcat 8.1 A-string atom from raw payload bytes.
+    r"""Build a Hashcat 8.1 A-string atom from raw payload bytes.
 
-    Every payload byte is escaped as ``\\xHH``. A delimiter absent from the
-    payload is selected, because Hashcat decodes ``\\xHH`` before checking
-    for the delimiter (an escaped delimiter still terminates the operand).
+    Prefer a literal UTF-8 operand so downstream rule-file readers that do not
+    implement Hashcat's ``\xHH`` escape extension can still consume generated
+    rules. The A operator is byte-oriented: a Unicode character is serialized
+    as its UTF-8 bytes and those bytes count individually toward Hashcat's
+    31-operation limit. For control bytes, invalid UTF-8, or backslashes (which
+    could introduce an escape), retain the unambiguous ``\xHH`` encoding.
     ``position=None`` emits the special append form ``Az...``.
     """
     payload = bytes(payload)
@@ -178,10 +185,26 @@ def build_hashcat_string_insert_rule(position: Optional[int], payload: bytes) ->
     if len(payload) > 31:
         raise ValueError("Hashcat A payload is limited to 31 bytes by the rule operation limit.")
     position_code = _hashcat_position_code(position)
+    if position is not None and int(position) + len(payload) - 1 > 35:
+        raise ValueError(
+            "Hashcat A position plus payload byte length must not exceed position 35."
+        )
     delimiter = next((char for char in _A_STRING_DELIMITERS if ord(char) not in payload), None)
     if delimiter is None:
         raise ValueError("Could not find a safe delimiter for this Hashcat A payload.")
-    encoded = "".join(f"\\x{value:02x}" for value in payload)
+
+    try:
+        literal = payload.decode("utf-8", "strict")
+        safe_literal = (
+            "\\" not in literal
+            and all(ch not in "\r\n\x00" and (ord(ch) >= 0x20 and ord(ch) != 0x7F) for ch in literal)
+        )
+    except UnicodeDecodeError:
+        literal = ""
+        safe_literal = False
+
+    if safe_literal:
+        encoded = literal
+    else:
+        encoded = "".join(f"\\x{value:02x}" for value in payload)
     return f"A{position_code}{delimiter}{encoded}{delimiter}"
-
-

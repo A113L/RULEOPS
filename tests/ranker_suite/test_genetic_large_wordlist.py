@@ -250,3 +250,235 @@ def test_ga_exact_count_mode_prefers_resident_base_sweep():
     result = engine.evaluate_chains_for_ga(['a b', 'c d'], return_counts=True)
     assert result == {'a b': 3, 'c d': 4}
     assert calls == [('a b', 'c d')]
+
+
+def test_ga_bitmap_evaluator_uses_gpu_bitmaps_and_deduplicates_population():
+    fake = SimpleNamespace(
+        params={"CHAINS_PER_BATCH": 8, "WORD_SUB_BATCH": 32, "MAX_CHAIN_DEPTH": 2},
+        _base_words_precomputed=(np.zeros(1, dtype=np.uint8), np.arange(8, dtype=np.int32), np.ones(8, dtype=np.int32)),
+        kernel_chain_bitmap=object(),
+        _ga_verify_base_buffers=("words", "offsets", "lengths"),
+    )
+    fake._ensure_ga_verify_base_buffers = lambda: True
+    fake.get_max_allocation = lambda: 1024 * 1024 * 1024
+    fake._compute_chain_seqs = lambda chains: ([], [2] * len(chains))
+    calls = []
+
+    def bitmap_kernel(words, chains, precomputed, _profile=None, _base_buffers=None):
+        calls.append((tuple(chains), _base_buffers))
+        rows = []
+        for chain in chains:
+            if chain == "a b":
+                rows.append([0b00001001])  # local word indexes 0 and 3
+            else:
+                rows.append([0b10000100])  # local word indexes 2 and 7
+        return np.asarray(rows, dtype=np.uint8)
+
+    fake._run_chain_bitmap_kernel = bitmap_kernel
+
+    def bitmap_sweep(chains, _precomputed=None, _profile=None):
+        calls.append((tuple(chains), ("resident-sweep",)))
+        rows = []
+        for chain in chains:
+            if chain == "a b":
+                rows.append([0b00001001])
+            else:
+                rows.append([0b10000100])
+        return np.asarray(rows, dtype=np.uint8)
+
+    fake._run_chain_bitmap_sweep = bitmap_sweep
+    result = GPUEngine.evaluate_chains_for_ga(fake, ["a b", "a b", "c d"])
+
+    assert calls == [(("a b", "c d"), ("resident-sweep",))]
+    assert _hit_count(result["a b"]) == 2
+    assert _hit_count(result["c d"]) == 2
+    assert result["a b"].tolist() == [0b00001001]
+    assert result["c d"].tolist() == [0b10000100]
+
+
+def test_ga_bitmap_fallback_merges_word_slices_at_exact_bit_offsets():
+    fake = SimpleNamespace(
+        params={"CHAINS_PER_BATCH": 4, "WORD_SUB_BATCH": 32, "MAX_CHAIN_DEPTH": 2},
+        _base_words_precomputed=(np.zeros(1, dtype=np.uint8), np.arange(40, dtype=np.int32), np.ones(40, dtype=np.int32)),
+        kernel_chain_bitmap=object(),
+        _ga_verify_base_buffers=None,
+    )
+    fake._ensure_ga_verify_base_buffers = lambda: False
+    fake.get_max_allocation = lambda: 1024 * 1024 * 1024
+    fake._compute_chain_seqs = lambda chains: ([], [2] * len(chains))
+    fake.get_word_batch_data = lambda start, end: {"start": start, "num_words": end - start}
+    calls = []
+
+    def bitmap_kernel(batch, chains, precomputed, _profile=None, _base_buffers=None):
+        calls.append((batch["start"], batch["num_words"]))
+        if batch["start"] == 0:
+            return np.asarray([[1, 2, 4, 8]], dtype=np.uint8)
+        return np.asarray([[1]], dtype=np.uint8)
+
+    fake._run_chain_bitmap_kernel = bitmap_kernel
+    result = GPUEngine.evaluate_chains_for_ga(fake, ["a b"])
+
+    assert calls == [(0, 32), (32, 8)]
+    assert result["a b"].tolist() == [1, 2, 4, 8, 1]
+    assert _hit_count(result["a b"]) == 5
+
+
+def test_fitness_sharing_denominators_match_pairwise_jaccard_reference():
+    evolver = GeneticRuleEvolver(
+        gpu_engine=None, base_words=[], rule_pool=['u', 'l', 'c'], max_depth=3,
+        sharing_sigma=0.5,
+    )
+    population = [
+        ['u', 'l'],
+        ['u', 'c'],
+        ['l', 'c'],
+        ['u', 'l', 'c'],
+    ]
+
+    actual = evolver._sharing_denoms(population)
+    expected = []
+    token_sets = [set(individual) for individual in population]
+    for i, current in enumerate(token_sets):
+        total = 1.0
+        for j, other in enumerate(token_sets):
+            if i == j:
+                continue
+            union = len(current | other)
+            jaccard = len(current & other) / union if union else 0.0
+            distance = 1.0 - jaccard
+            if distance < evolver.sharing_sigma:
+                total += 1.0 - distance / evolver.sharing_sigma
+        expected.append(total)
+
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
+
+
+def test_ga_bitmap_dispatch_prefers_grouped_writer_and_allows_atomic_ab(monkeypatch):
+    engine = GPUEngine.__new__(GPUEngine)
+    engine.kernel_chain_bitmap = object()
+    engine.kernel_chain_bitmap_grouped = object()
+    engine.local_work_size = 512
+    engine.max_work_group_size = 1024
+
+    monkeypatch.delenv("RULEST_GA_BITMAP_KERNEL", raising=False)
+    monkeypatch.delenv("RULEST_GA_BITMAP_WORK_GROUP_SIZE", raising=False)
+    kernel, local_size, grouped = engine._ga_bitmap_dispatch_config()
+    assert kernel is engine.kernel_chain_bitmap_grouped
+    assert local_size == 128
+    assert grouped is True
+
+    monkeypatch.setenv("RULEST_GA_BITMAP_KERNEL", "atomic")
+    kernel, local_size, grouped = engine._ga_bitmap_dispatch_config()
+    assert kernel is engine.kernel_chain_bitmap
+    assert local_size == 512
+    assert grouped is False
+
+
+def test_ga_bitmap_grouped_kernel_packs_unique_32_word_outputs_without_atomics():
+    from rulest.kernel_source import GPU_KERNEL_TEMPLATE
+
+    start = GPU_KERNEL_TEMPLATE.index("__kernel void bitmap_rule_chains_grouped_gpu(")
+    end = GPU_KERNEL_TEMPLATE.index("__kernel void build_bloom_filter_gpu(", start)
+    grouped = GPU_KERNEL_TEMPLATE[start:end]
+
+    assert "barrier(CLK_LOCAL_MEM_FENCE)" in grouped
+    assert "lane_hits[lid] = hit" in grouped
+    assert "for (uint bit = 0; bit < 32; bit++)" in grouped
+    assert "hit_bits[(uint)ci * (uint)bitmap_words + bitmap_index] = mask" in grouped
+    assert "atomic_or" not in grouped
+
+
+def test_hit_count_prefers_numpy_bitwise_count_when_available(monkeypatch):
+    from rulest import genetic
+
+    packed = np.asarray([0b00001111, 0b10101010, 0b11110000], dtype=np.uint8)
+    if hasattr(np, "bitwise_count"):
+        assert genetic._hit_count(packed) == int(np.bitwise_count(packed).sum())
+    else:
+        assert genetic._hit_count(packed) == 4 + 4 + 4
+
+
+def test_hit_count_uses_lookup_fallback_without_numpy_bitwise_count(monkeypatch):
+    from rulest import genetic
+
+    packed = np.asarray([0b00001111, 0b10101010, 0b11110000], dtype=np.uint8)
+    monkeypatch.delattr(np, "bitwise_count", raising=False)
+    assert genetic._hit_count(packed) == 12
+
+
+def test_grouped_bitmap_word_tiles_are_aligned_to_work_group_span():
+    local_size = 128
+    for requested in (32, 33, 127, 128, 129, 160, 131072):
+        tile_alignment = local_size
+        word_batch = max(32, requested)
+        word_batch = ((word_batch + tile_alignment - 1) // tile_alignment) * tile_alignment
+        assert word_batch % local_size == 0
+        assert word_batch % 32 == 0
+
+
+def test_grouped_bitmap_tile_mapping_matches_reference_for_partial_tiles():
+    rng = np.random.default_rng(42)
+    for n_words, requested_batch in ((1, 33), (127, 160), (513, 255), (1003, 257)):
+        local_size = 128
+        word_batch = max(32, requested_batch)
+        word_batch = ((word_batch + local_size - 1) // local_size) * local_size
+        hits = rng.integers(0, 2, size=n_words, dtype=np.uint8)
+        bitmap_words = (n_words + 31) // 32
+        packed = np.zeros(bitmap_words, dtype=np.uint32)
+        writes = np.zeros(bitmap_words, dtype=np.uint8)
+
+        for word_start in range(0, n_words, word_batch):
+            n_tile = min(word_batch, n_words - word_start)
+            groups = (n_tile + local_size - 1) // local_size
+            for group_id in range(groups):
+                group_start = word_start + group_id * local_size
+                for pack_lane in range(local_size // 32):
+                    mask = 0
+                    for bit in range(32):
+                        wi = group_start + pack_lane * 32 + bit
+                        if wi < word_start + n_tile and hits[wi]:
+                            mask |= 1 << bit
+                    bitmap_index = (group_start >> 5) + pack_lane
+                    if bitmap_index < bitmap_words:
+                        packed[bitmap_index] = mask
+                        writes[bitmap_index] += 1
+
+        expected = np.zeros(bitmap_words, dtype=np.uint32)
+        for wi, hit in enumerate(hits):
+            if hit:
+                expected[wi >> 5] |= np.uint32(1 << (wi & 31))
+        assert np.array_equal(packed, expected)
+        assert np.all(writes == 1)
+
+
+def test_ga_budgeted_atom_picker_uses_precomputed_prefix_counts(monkeypatch):
+    from rulest.genetic import GeneticRuleEvolver
+
+    buckets = {1: ["a", "b"], 2: ["c"], 3: ["d", "e"]}
+    costs = [1, 2, 3]
+    ordered = [buckets[cost] for cost in costs]
+    prefix = [2, 3, 5]
+    draws = iter([0, 1, 2])
+    monkeypatch.setattr("rulest.genetic.random.randrange", lambda limit: next(draws))
+
+    assert [
+        GeneticRuleEvolver._pick_budgeted_atom(buckets, costs, 2, ordered, prefix)
+        for _ in range(3)
+    ] == ["a", "b", "c"]
+
+
+def test_ga_random_chain_uses_cached_weighted_buckets_and_stays_within_31_ops():
+    from rulest.genetic import GeneticRuleEvolver
+    from utilities.hashcat_rule_validation import hashcat_rule_operation_count
+
+    pool = ["$1", "^a", 'A0"xy"', 'A0"unicode-λ"']
+    evolver = GeneticRuleEvolver(
+        gpu_engine=None, base_words=[], rule_pool=pool, max_depth=8,
+        sharing_sigma=0.5,
+    )
+    cached = evolver._pool_cost_buckets(pool)
+    assert len(cached) == 4
+    for _ in range(100):
+        chain = evolver._random_chain(8)
+        assert 1 <= len(chain) <= 8
+        assert sum(hashcat_rule_operation_count(atom) for atom in chain) <= 31

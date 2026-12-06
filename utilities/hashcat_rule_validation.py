@@ -321,6 +321,16 @@ def parse_hashcat_rule(rule: str, *, max_operations: int = HASHCAT_MAX_RULE_OPER
                 return RuleParse(False, "Operator 'A' has an unterminated string operand.", op_count, tuple(signatures))
             if byte_count == 0:
                 return RuleParse(False, "Operator 'A' requires a non-empty string operand.", op_count, tuple(signatures))
+            if number != "z" and (_base36_value(number) + byte_count - 1) > 35:
+                return RuleParse(
+                    False,
+                    "Operator 'A' string extends beyond Hashcat's maximum insertion position 35.",
+                    op_count + byte_count,
+                    tuple(signatures),
+                    False,
+                    has_non_ascii_or_escape,
+                    has_unsupported_non_ascii_or_escape,
+                )
             args = rule[args_start:pos]
             op_count += byte_count
             signatures.append((op, args))
@@ -375,8 +385,9 @@ def tokenize_hashcat_rule(rule: str) -> tuple[str, ...] | None:
 def contains_a_string_operator(rule: str) -> bool:
     """Return True when a rule contains a valid or malformed Hashcat A atom.
 
-    This is used to keep A-string atoms out of Stage-2 chain combinatorics.
-    A strings remain supported for atomic execution in Stage 1 and CELF.
+    This helper identifies A-string atoms for callers that need to classify
+    or deliberately exclude them. RULEST Stage 2, GA and CELF all support
+    Bloom-positive A-string atoms as real GPU chain operations.
     """
     if "A" not in rule:
         return False
@@ -425,6 +436,26 @@ def validate_rule_for_gpu(
         return False
     return all(op in supported_operators for op, _args in parsed.signatures)
 
+
+
+def hashcat_rule_operation_count(rule: str) -> int | None:
+    """Return the byte-oriented Hashcat function count for a syntactic rule.
+
+    This parses with a limit large enough to inspect over-budget chains, then
+    leaves the standard 31-operation acceptance decision to
+    ``validate_rule_for_gpu``. A-string payloads are counted by UTF-8 bytes,
+    matching Hashcat's rule engine rather than Unicode code points.
+    """
+    if not isinstance(rule, str):
+        return None
+    encoded_length = len(rule.encode("utf-8", errors="surrogatepass"))
+    parsed = parse_hashcat_rule(
+        rule,
+        max_operations=max(HASHCAT_MAX_RULE_OPERATIONS, encoded_length),
+    )
+    if not parsed.valid or parsed.cli_only:
+        return None
+    return int(parsed.operation_count)
 
 def validate_rules_for_gpu(
     rules: list[str],

@@ -641,7 +641,7 @@ def test_gpu_exact_batch_mismatch_restarts_on_safe_singleton_path(monkeypatch):
     class FakeScorer:
         def __init__(self, gpu_engine, base_words, target_words, pair_batch_size, candidate_rules):
             self.gpu_engine = gpu_engine
-            self.bounds = {"A": 10, "B": 9}
+            self.bounds = {"l": 10, "u": 9}
             self.exact_batch_calls = 0
 
         def upper_bound_batch(self, rules):
@@ -654,10 +654,10 @@ def test_gpu_exact_batch_mismatch_restarts_on_safe_singleton_path(monkeypatch):
             self.exact_batch_calls += 1
             # Simulate the reported hardware discrepancy on B: speculative exact
             # batch says 2, while its recording scan confirms only 1 target.
-            return [2 if r == "B" else 1 for r in rules]
+            return [2 if r == "u" else 1 for r in rules]
 
         def score_one_with_targets(self, rule, covered_mask=None, progress_callback=None):
-            return 1, ({"A": {0}, "B": {1}}[rule])
+            return 1, ({"l": {0}, "u": {1}}[rule])
 
         def mark_selected(self, target_ids):
             return None
@@ -668,11 +668,11 @@ def test_gpu_exact_batch_mismatch_restarts_on_safe_singleton_path(monkeypatch):
     engine = FakeEngine()
     monkeypatch.setattr(selection_module, "_GpuExactScorer", FakeScorer)
     selected, covered = selection_module.select_rules_by_marginal_coverage(
-        engine, ["base"], ["target0", "target1"], ["A", "B"],
+        engine, ["base"], ["target0", "target1"], ["l", "u"],
         max_depth=8, budget=1,
     )
 
-    assert selected == [("A", 1)]
+    assert selected == [("l", 1)]
     assert int(covered.sum()) == 1
     assert engine.reset_count == 1
     # A failed epoch-mode exact pass must not be reused by the fallback.

@@ -1,23 +1,25 @@
 """Deterministic, curated Hashcat 8.1 A-string candidate family.
 
 The automatic family intentionally uses a fixed, bounded inventory of high-prior
-strings and Unicode payloads. It does not scan TARGET words or mine arbitrary substrings: doing so
-can turn A-string generation into a large CPU/memory job before GPU evaluation
-has even started. Every selected UTF-8 payload expands across Hashcat's 36
-positional arguments and append position, in bounded GPU batches.
+strings and Unicode payloads. It does not scan TARGET words or mine arbitrary substrings.
+Each UTF-8 payload expands only across Hashcat 8.1 positions that keep its final
+byte at or before position 35, plus the append position, in bounded GPU batches.
 """
 from __future__ import annotations
 
 from typing import Iterable, Optional
 
-from utilities.hashcat_rule_ops import build_hashcat_string_insert_rule
+from utilities.hashcat_rule_ops import (
+    build_hashcat_string_insert_rule,
+    parse_hashcat_string_insert,
+)
 from .a_string_unicode_data import (
     EMOJI_CODEPOINTS, SCRIPT_CODEPOINTS, SYMBOL_CODEPOINTS,
 )
 
 A_STRING_POSITION_CODES = tuple("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") + ("z",)
 A_STRING_POSITION_VALUES = tuple(range(36)) + (None,)
-A_STRING_RULES_PER_PAYLOAD = len(A_STRING_POSITION_CODES)
+A_STRING_MAX_RULES_PER_PAYLOAD = len(A_STRING_POSITION_CODES)
 A_STRING_MAX_PAYLOAD_BYTES = 31
 DEFAULT_A_STRING_RULE_FRACTION = 1.0
 
@@ -237,10 +239,51 @@ def _build_curated_payloads() -> tuple[bytes, ...]:
 
 
 CURATED_A_STRING_PAYLOADS = _build_curated_payloads()
-MAX_STAGE_S_A_STRING_RULES = len(CURATED_A_STRING_PAYLOADS) * A_STRING_RULES_PER_PAYLOAD
-# Use the complete curated inventory by default. Expanded rules are streamed
-# in bounded batches; callers can still select a smaller multiple of 37.
+
+
+def a_string_rule_count(payload: bytes) -> int:
+    """Count valid positional A atoms for one UTF-8 byte payload.
+
+    Hashcat 8.1 accepts positions 0..(36 - byte_length) plus ``z`` for
+    append. This keeps the final inserted byte at or before position 35.
+    """
+    length = len(bytes(payload))
+    if not 1 <= length <= A_STRING_MAX_PAYLOAD_BYTES:
+        return 0
+    return 38 - length
+
+
+def count_a_string_rules(payloads: Iterable[bytes]) -> int:
+    """Count all Hashcat-valid A atoms for a payload inventory."""
+    return sum(a_string_rule_count(payload) for payload in payloads)
+
+
+MAX_STAGE_S_A_STRING_RULES = count_a_string_rules(CURATED_A_STRING_PAYLOADS)
+# Use the complete Hashcat-valid curated inventory by default. Positional rule
+# counts vary with UTF-8 byte length; payloads are always kept as whole groups.
 DEFAULT_STAGE_S_A_STRING_MAX_RULES = MAX_STAGE_S_A_STRING_RULES
+
+
+def limit_a_string_payloads(
+    payloads: Iterable[bytes], max_rules: int,
+) -> list[bytes]:
+    """Return the longest priority prefix that fits a valid-rule budget.
+
+    A payload is atomic for budgeting: all Hashcat-valid insertion positions
+    for that payload (including append) are retained, or none are retained.
+    """
+    remaining = max(0, int(max_rules))
+    selected: list[bytes] = []
+    for value in payloads:
+        payload = bytes(value)
+        cost = a_string_rule_count(payload)
+        if cost <= 0:
+            continue
+        if cost > remaining:
+            break
+        selected.append(payload)
+        remaining -= cost
+    return selected
 
 
 def select_top_a_string_payloads(
@@ -259,17 +302,16 @@ def select_top_a_string_payloads(
     """
     del target_words, encoding
     max_rules = max(0, int(max_rules))
-    if max_rules < A_STRING_RULES_PER_PAYLOAD:
-        return []
     fraction = min(1.0, max(0.0, float(rule_fraction)))
     a_budget = int(max_rules * fraction)
-    a_budget -= a_budget % A_STRING_RULES_PER_PAYLOAD
-    payload_budget = min(len(CURATED_A_STRING_PAYLOADS), a_budget // A_STRING_RULES_PER_PAYLOAD)
+    if a_budget <= 0:
+        return []
+    payload_budget = len(CURATED_A_STRING_PAYLOADS)
     if max_payloads is not None:
         payload_budget = min(payload_budget, max(0, int(max_payloads)))
-    if payload_budget <= 0:
-        return []
-    return list(CURATED_A_STRING_PAYLOADS[:payload_budget])
+    return limit_a_string_payloads(
+        CURATED_A_STRING_PAYLOADS[:payload_budget], a_budget,
+    )
 
 
 def iter_a_string_rule_batches(
@@ -282,29 +324,71 @@ def iter_a_string_rule_batches(
     the expanded family. This keeps VRAM, IPC and OpenCL buffers bounded.
     """
     rule_limit = max(0, int(max_rules))
-    rule_limit -= rule_limit % A_STRING_RULES_PER_PAYLOAD
-    batch_size = max(A_STRING_RULES_PER_PAYLOAD, int(batch_size))
+    batch_size = max(1, int(batch_size))
     batch: list[str] = []
     emitted = 0
     for payload in payloads:
-        if emitted >= rule_limit:
+        payload = bytes(payload)
+        payload_rule_count = a_string_rule_count(payload)
+        if payload_rule_count <= 0:
+            continue
+        # Never emit a partial position set for a payload when the caller's
+        # rule cap cannot fit the complete, Hashcat-valid set.
+        if emitted + payload_rule_count > rule_limit:
             break
-        for position in range(36):
-            if emitted >= rule_limit:
-                break
+        max_position = 36 - len(payload)
+        for position in range(max_position + 1):
             batch.append(build_hashcat_string_insert_rule(position, payload))
             emitted += 1
             if len(batch) >= batch_size:
                 yield batch
                 batch = []
-        if emitted < rule_limit:
-            batch.append(build_hashcat_string_insert_rule(None, payload))
-            emitted += 1
-            if len(batch) >= batch_size:
-                yield batch
-                batch = []
+        batch.append(build_hashcat_string_insert_rule(None, payload))
+        emitted += 1
+        if len(batch) >= batch_size:
+            yield batch
+            batch = []
     if batch:
         yield batch
+
+
+def pack_a_string_rule_batch(rules: Iterable[str]):
+    """Pack generated A atoms into compact, pre-decoded GPU metadata.
+
+    Payloads are deduplicated within the batch. Each payload contributes only
+    the legal Hashcat positions (byte-length dependent) plus append. The hot
+    A-string kernel then reads raw
+    bytes and an insertion position directly instead of parsing escaped
+    ``\\xHH`` rule text for every BASE×rule work-item.
+
+    Returns ``(payload_bytes, payload_offsets, payload_lengths,
+    rule_payload_indices, rule_positions)``. ``-1`` is the append position.
+    """
+    payload_to_index: dict[bytes, int] = {}
+    payload_values: list[bytes] = []
+    rule_payload_indices: list[int] = []
+    rule_positions: list[int] = []
+    for atom in rules:
+        position, payload = parse_hashcat_string_insert(atom)
+        payload_index = payload_to_index.get(payload)
+        if payload_index is None:
+            payload_index = len(payload_values)
+            payload_to_index[payload] = payload_index
+            payload_values.append(payload)
+        rule_payload_indices.append(payload_index)
+        rule_positions.append(-1 if position is None else int(position))
+
+    payload_offsets: list[int] = []
+    payload_lengths: list[int] = []
+    packed = bytearray()
+    for payload in payload_values:
+        payload_offsets.append(len(packed))
+        payload_lengths.append(len(payload))
+        packed.extend(payload)
+    return (
+        bytes(packed), payload_offsets, payload_lengths,
+        rule_payload_indices, rule_positions,
+    )
 
 
 def generate_top_a_string_rules(

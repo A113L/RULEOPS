@@ -2,7 +2,7 @@
 
 This document lists the complete curated payload inventory used by the RULEST Stage-S A-string family. The payload values and Unicode code-point mappings are reproduced from the generator data; only the explanatory text and section labels have been translated into English.
 
-**Source archive:** `RULEOPS_unicode_a_string_213675.zip`
+**Current source:** RULEOPS Stage-S A-string generator (Hashcat 8.1-valid positional expansion).
 
 **Source files:**
 - `RULEOPS/rulest/a_string_family.py`
@@ -53,7 +53,7 @@ The code-point lists are frozen in `a_string_unicode_data.py`; they are not scan
 
 After deduplication within each group: `text=690`, `emoji=2,799`, `symbols=1,235`, and `scripts=1,200`.
 
-After rotation and global deduplication, the generator produces **5,775 unique payloads**. Each payload expands to 37 A-string positions, for a total of **213,675 rules**.
+After rotation and global deduplication, the generator produces **5,775 unique UTF-8 payloads**. Hashcat 8.1 validates A-string positions in bytes: for a payload of `L` bytes, legal insertion positions are `0` through `36 − L`, plus append `z`. The complete inventory therefore contains **196,810 valid positional rules**.
 
 ## 4. Complete Group Lists
 
@@ -6174,12 +6174,32 @@ U+0CB9	ಹ
 
 ## 5. A-String Generation Positions
 
-Every payload is inserted at all 37 positions:
+Each payload is inserted at every legal byte position (0 through `36 − UTF-8 byte length`) and at append position `z`. The total number of positional rules varies by payload length:
 
-- Hashcat positions: `0 1 2 3 4 5 6 7 8 9`
-- Hashcat positions: `A B C D E F G H I J K L M N O P Q R S T U V W X Y Z`
-- Append position: `z`
+- The full position alphabet is `0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V W X Y Z`.
+- A specific payload uses only the prefix through `36 − UTF-8 byte length`; e.g. a 9-byte payload ends at `R` (position 27), while a 4-byte emoji can end at `W` (position 32).
+- Append position: `z` (available for every payload).
+- The A-string operator requires Hashcat 8.1.0 or newer; earlier versions do not recognize it.
 
 All groups and lists above are taken from the generator code in the supplied archive. Some characters may not render in every font or terminal; the `U+XXXX` notation identifies the character independently of its visual rendering.
 
 The document is UTF-8 encoded.
+
+## 6. Rule-File Serialization and Limits
+
+The generator writes safe payloads as literal UTF-8 inside the `A` operator's
+chosen delimiter. This avoids inflating ordinary phrases, emoji and scripts
+into long `\xHH` sequences and is compatible with Hashcat's byte-oriented
+A-string semantics. Payloads containing a backslash, a line-breaking/control
+byte, or invalid UTF-8 use escaped-byte fallback form instead.
+
+Positions are still the 37 Hashcat A positions: `0`–`Z` plus append `z`.
+The payload's operation cost is its **UTF-8 byte length**, not its number of
+Unicode code points. A complete rule chain must stay within Hashcat's 31
+operation limit. Stage 2 generation, GA breeding and CELF preflight now enforce
+that aggregate budget so overlong chains are not exported as invalid rules.
+
+The Concentrator separately allows input rule lines up to 255 UTF-8 bytes by
+default. This source-line buffer limit must not be confused with Hashcat's
+31-operation limit: a syntactically valid A-string rule line can be longer
+than 31 characters while still containing no more than 31 rule operations.

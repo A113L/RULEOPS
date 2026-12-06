@@ -116,10 +116,8 @@ Control Center exposes the enable switch and numeric cap. Stage S expands each p
 plus append `z`, and streams rule batches to OpenCL. Positions are byte-oriented
 and conform to Hashcat 8.1's maximum insertion-position boundary of 35. Multi-GPU execution shards payloads among devices and reuses BASE/Bloom
 buffers. Only Stage-S A atoms that produce Bloom hits are promoted into
-Stage-2 atomic/random-chain pools and Stage-3 GA mutation pools; the complete
-curated inventory is not copied into those stages. A atoms remain excluded
-from generation-zero GA seeds and initial-population construction, but are
-available to later mutation/crossover. Stage 2, GA and CELF enforce the
+Stage-2 atomic/random-chain pools; the complete
+curated inventory is not copied into later stages. Stage 2 and CELF enforce the
 aggregate 31-operation limit for each complete chain. Explicit A rules remain
 supported by parser, validator, CPU and OpenCL interpreters.
 

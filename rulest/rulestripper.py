@@ -1758,8 +1758,22 @@ def build_parser() -> argparse.ArgumentParser:
                      help='Skip toggle-chain seed generation')
     tun.add_argument('--no-new-modes', action='store_true',
                      help='Skip extended extraction modes (insert, swap, range, Hashcat 8, etc.)')
-    tun.add_argument('--exclude-aggressive-truncation', action=argparse.BooleanOptionalAction, default=True,
-                     help="Exclude every generated chain containing x (extract), O (omit) or ' (truncate-at-position). Enabled by default; use --no-exclude-aggressive-truncation to allow them.")
+    truncation_group = tun.add_mutually_exclusive_group()
+    truncation_group.add_argument(
+        '--exclude-aggressive-truncation',
+        dest='exclude_aggressive_truncation',
+        action='store_true',
+        help="Exclude every generated chain containing x (extract), O (omit) or ' (truncate-at-position). This is the default.",
+    )
+    truncation_group.add_argument(
+        '--no-exclude-aggressive-truncation',
+        dest='exclude_aggressive_truncation',
+        action='store_false',
+        help="Allow chains containing x, O or ' operators.",
+    )
+    # Avoid argparse.BooleanOptionalAction: some supported deployments ship an
+    # older argparse without it. Keep the Rulestripper policy enabled by default.
+    p.set_defaults(exclude_aggressive_truncation=True)
     tun.add_argument('--ascii-range',  type=int, default=3,
                      metavar='N', help='Max ASCII offset for transform mode (default: 3)')
 

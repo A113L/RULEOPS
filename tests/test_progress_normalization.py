@@ -1,4 +1,4 @@
-"""Keep the GA/minimizer bars aligned with the standard Stage 0/1/2 format."""
+"""Keep the Stage and minimizer bars aligned with the standard progress format."""
 import os
 import sys
 import time
@@ -6,7 +6,6 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from rulest.common import STANDARD_PROGRESS_BAR_FORMAT
-from rulest.genetic import _ga_progress_fields
 from rulest.minimize import _progress_tick
 
 
@@ -34,18 +33,6 @@ def test_standard_progress_format_includes_elapsed_and_remaining_eta():
     )
 
 
-def test_ga_progress_fields_include_rules_hits_speed_and_budget():
-    fields = _ga_progress_fields(
-        rules=1234, hits=98765, speed="12.3M combos/s", budget_left=42.2,
-    )
-    plain = {key: _plain(value) for key, value in fields.items()}
-    assert plain["rules"] == "1,234"
-    assert plain["hits"] == "98,765"
-    assert plain["spd"] == "12.3M combos/s"
-    assert plain["budget"] == "42s"
-    assert set(plain) == {"rules", "hits", "spd", "budget"}
-
-
 def test_minimizer_progress_fields_include_processed_rules_and_hit_total(monkeypatch):
     import rulest.minimize as minimize_module
 
@@ -67,11 +54,10 @@ def test_minimizer_progress_fields_include_processed_rules_and_hit_total(monkeyp
 
 
 def test_progress_format_is_shared_by_stage_and_postprocessing_modules():
-    from rulest import token_strip, gpu_engine, genetic, minimize
+    from rulest import token_strip, gpu_engine, minimize
 
     assert token_strip.STANDARD_PROGRESS_BAR_FORMAT is STANDARD_PROGRESS_BAR_FORMAT
     assert gpu_engine.STANDARD_PROGRESS_BAR_FORMAT is STANDARD_PROGRESS_BAR_FORMAT
-    assert genetic.STANDARD_PROGRESS_BAR_FORMAT is STANDARD_PROGRESS_BAR_FORMAT
     assert minimize.STANDARD_PROGRESS_BAR_FORMAT is STANDARD_PROGRESS_BAR_FORMAT
 
 

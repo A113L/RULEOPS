@@ -14,7 +14,7 @@ This build adds server-side resource controls and browser security headers. Thes
 - [Connection and Slowloris protection](#connection-and-slowloris-protection)
 - [Storage protection](#storage-protection)
 - [Browser security policy](#browser-security-policy)
-- [Durable login throttling](#durable-login-throttling)
+- [Durable login throttling and sessions](#durable-login-throttling-and-sessions)
 - [Operational notes](#operational-notes)
 
 ## Built-in limits
@@ -23,7 +23,7 @@ Defaults can be overridden with environment variables before starting `scripts/s
 
 | Variable | Default | Purpose |
 |---|---:|---|
-| `RULEOPS_MAX_CONNECTIONS` | `16` | Maximum concurrent HTTP handler threads; excess clients receive HTTP 503. |
+| `RULEOPS_MAX_CONNECTIONS` | `32` | Maximum concurrent HTTP handler threads; excess clients receive structured JSON HTTP 503 with `Retry-After`. |
 | `RULEOPS_HEADER_TIMEOUT_SECONDS` | `15` | Absolute time allowed to complete request headers. |
 | `RULEOPS_REQUEST_IDLE_TIMEOUT_SECONDS` | `10` | Idle read timeout for small request bodies and ordinary requests. |
 | `RULEOPS_UPLOAD_IDLE_TIMEOUT_SECONDS` | `8` | Maximum idle period while streaming an upload. |
@@ -38,7 +38,7 @@ Defaults can be overridden with environment variables before starting `scripts/s
 Example for a machine with more storage and a trusted LAN:
 
 ```bash
-export RULEOPS_MAX_CONNECTIONS=24
+export RULEOPS_MAX_CONNECTIONS=32
 export RULEOPS_MAX_UPLOAD_FILE_BYTES=$((30 * 1024 * 1024 * 1024))
 export RULEOPS_MAX_UPLOAD_TOTAL_BYTES=$((60 * 1024 * 1024 * 1024))
 export RULEOPS_MAX_DATA_STORAGE_BYTES=$((300 * 1024 * 1024 * 1024))
@@ -52,6 +52,7 @@ Do not raise quotas without checking available disk space. The upload path reser
 
 - The threaded HTTP server admits at most `RULEOPS_MAX_CONNECTIONS` clients at once.
 - Excess connections are rejected with HTTP 503 and `Retry-After: 5`.
+- The overload response is JSON (`code: server_busy`), so browser bootstrap can distinguish capacity exhaustion from a missing/unreachable auth route. The public `/api/health` endpoint provides a liveness probe independent of authentication and SQLite.
 - Request headers have an absolute deadline, not only an idle timeout.
 - Small JSON bodies have a total read deadline.
 - Uploads have an idle timeout, a minimum sustained data rate, and a size-dependent maximum transfer duration.
@@ -70,13 +71,15 @@ The server sends a restrictive Content Security Policy and defense-in-depth head
 
 Other headers include `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, and `Cross-Origin-Resource-Policy`. The Server header no longer discloses the Python version.
 
-## Durable login throttling
+## Durable login throttling and sessions
 
-Failed-login counters and lockout levels are stored in `security.sqlite3` beside the application, with owner-only file permissions on POSIX systems. The first lockout is five minutes; repeated lockouts use progressive backoff up to one hour. A successful login clears that client's failure record. The database and its WAL/SHM files are excluded by `.gitignore`; do not commit them.
+Failed-login counters and lockout levels are stored in `security.sqlite3` beside the application, with owner-only file permissions on POSIX systems. The first lockout is five minutes; repeated lockouts use progressive backoff up to one hour. A successful login clears that client's failure record.
+
+Authenticated sessions are also stored in this database so all request-serving processes use the same session state and a service restart does not cause alternating authenticated/401 responses. Only SHA-256 digests of the opaque browser session identifiers are stored; CSRF tokens, role and expiry are kept with the record. Logout and password changes revoke the matching persisted sessions. The database and its WAL/SHM files are excluded by `.gitignore`; do not commit them.
 
 ## Operational notes
 
-- Preserve `auth.json`, `security.sqlite3`, and `runs/` during upgrades. `security.sqlite3` preserves failed-login throttles across server restarts.
-- `security.sqlite3` contains client IP metadata; keep it private and back it up only if you need to retain throttling state.
+- Preserve `auth.json`, `security.sqlite3`, and `runs/` during upgrades. `security.sqlite3` preserves failed-login throttles and authenticated sessions across server restarts.
+- `security.sqlite3` contains client IP metadata and active session records; keep it private. Backing it up also preserves login throttles and any still-valid sessions.
 - The built-in server still uses plain HTTP. Do not port-forward port 8765. For remote access, use a private VPN or a TLS reverse proxy that is the only route to the application.
 - No rate limiter or concurrency limit can guarantee availability against an attacker who can saturate the host network or operating system resources.

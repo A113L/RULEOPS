@@ -44,14 +44,13 @@ def test_nth_replace_expands_as_a_three_argument_operator() -> None:
     assert expand_hashcat_rule("N1eol") == "N1eo l"
 
 
-def test_cli_output_policy_filters_aggressive_truncation_and_preserves_a_positions_when_off():
+def test_cli_output_policy_filters_aggressive_truncation_and_preserves_a_positions():
     from collections import Counter
 
     from rulest import state
     from rulest.cli import _apply_output_policy_to_counts
 
     state.set_exclude_aggressive_truncation(False)
-    state.set_normalize_a_strings(False)
     source = Counter({
         'O03 A7"😎"': 1,
         'x35 A3"x"': 2,
@@ -62,38 +61,12 @@ def test_cli_output_policy_filters_aggressive_truncation_and_preserves_a_positio
         ']': 7,
     })
 
-    filtered, removed, normalized = _apply_output_policy_to_counts(
-        source, exclude_aggressive_truncation=True, normalize_a_strings=False,
+    filtered, removed = _apply_output_policy_to_counts(
+        source, exclude_aggressive_truncation=True,
     )
 
     assert removed == 3
-    assert normalized == 0
     assert 'A2"xy" u' in filtered
     assert 'u A2"xy"' in filtered
     assert '[' in filtered and ']' in filtered
     assert not any(token.startswith(('x', 'O', "'")) for rule in filtered for token in rule.split())
-
-
-def test_cli_output_policy_normalizes_a_strings_only_when_explicitly_enabled():
-    from collections import Counter
-
-    from rulest import state
-    from rulest.cli import _apply_output_policy_to_counts
-
-    state.set_exclude_aggressive_truncation(False)
-    state.set_normalize_a_strings(False)
-    source = Counter({'A2"xy" u': 4, 'u A2"xy"': 5})
-
-    unchanged, removed_off, normalized_off = _apply_output_policy_to_counts(
-        source, exclude_aggressive_truncation=False, normalize_a_strings=False,
-    )
-    normalized, removed_on, normalized_on = _apply_output_policy_to_counts(
-        source, exclude_aggressive_truncation=False, normalize_a_strings=True,
-    )
-
-    assert removed_off == removed_on == 0
-    assert normalized_off == 0
-    assert normalized_on == 1
-    assert 'A2"xy" u' in unchanged
-    assert 'u A2"xy"' in unchanged
-    assert normalized == Counter({'u A2"xy"': 9})

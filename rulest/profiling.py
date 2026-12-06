@@ -1,6 +1,6 @@
 """Unified wall-clock stage profiling for the rulest pipeline. RULEST_STAGE_PROFILE_V1
 
-Every phase of the pipeline — STAGE 0 through STAGE 3, bloom-filter build,
+Every phase of the pipeline — STAGE 0 through STAGE 2, bloom-filter build,
 minimization, and rule selection/CELF — gets wrapped in
 ``with stage_profiler.track("STAGE 0 — Token-Strip"):``. That records the
 phase's wall-clock duration (accumulated across re-entries, since e.g.

@@ -141,8 +141,8 @@ class ProgressBar:  # RULEST_CELF_PROGRESS_RATE_FIX_V1
 
     def _dynamic_bar_width(self, terminal_width, non_bar_len):
         """Stretch the bar to fill the line, the same way real tqdm's
-        dynamic_ncols does for every other phase's bars (STAGE 3's
-        evolution bar, MINIMIZE's dedup bar) -- those are plain tqdm, which
+        dynamic_ncols does for the other phase bars (MINIMIZE's
+        dedup bar) -- those are plain tqdm, which
         auto-sizes `{bar}` to the terminal; this bar used to hardcode 24
         cells regardless of how wide the terminal actually was, which is
         why it rendered noticeably narrower and looked like a different,

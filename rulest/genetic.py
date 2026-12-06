@@ -14,6 +14,7 @@ import queue
 import concurrent.futures
 import bisect
 from collections import Counter
+from functools import lru_cache
 
 import numpy as np
 from tqdm import tqdm
@@ -29,7 +30,7 @@ from .chain_pool import normalize_a_string_terminal
 from .gpu_worker import ProcessEngineProxy
 from .profiling import GpuPhaseProfile
 from utilities.hashcat_rule_validation import (
-    contains_a_string_operator, hashcat_rule_operation_count,
+    contains_a_string_operator, hashcat_rule_operation_count, parse_hashcat_rule,
 )
 
 # Lookup table for fast population counts on compact Stage 3 hit bitmaps.
@@ -40,6 +41,16 @@ for _popcount_i in range(1, 256):
     _POPCOUNT8[_popcount_i] = _POPCOUNT8[_popcount_i >> 1] + (_popcount_i & 1)
 _GA_DEFAULT_MAX_SAMPLE_WORDS = 1_000_000
 _GA_DEFAULT_MAX_FULL_SWEEP_WORDS = 2_000_000
+_DELETE_OPERATORS = frozenset(("D", "[", "]"))
+
+
+@lru_cache(maxsize=100_000)
+def _delete_operator_count(rule: str) -> int:
+    """Count byte-deleting Hashcat operations in one rule/chain."""
+    parsed = parse_hashcat_rule(rule, max_operations=31, max_line_bytes=255)
+    if not parsed.valid:
+        return 32  # Treat malformed input as over-budget; validator rejects it too.
+    return sum(1 for operator, _args in parsed.signatures if operator in _DELETE_OPERATORS)
 
 
 def _is_hit_bitmap(value):
@@ -84,10 +95,12 @@ class GeneticRuleEvolver:
                  mut_replace_p=0.60, mut_insert_p=0.20, mut_delete_p=0.20,
                  seed_hits=None, known_rules=None,
                  parsimony_alpha=0.05, sharing_sigma=0.5,
-                 normalize_a_strings=False):
+                 normalize_a_strings=False, max_delete_ops=1):
         self.gpu_engine = gpu_engine
         self.base_words = base_words
         self.normalize_a_strings = bool(normalize_a_strings)
+        self.max_delete_ops = max(0, min(31, int(max_delete_ops)))
+        self.delete_ops_pruned = 0
         self.rule_pool = []
         for rule in rule_pool:
             if contains_a_string_operator(rule):
@@ -106,6 +119,14 @@ class GeneticRuleEvolver:
             rule for rule in self.rule_pool if not contains_a_string_operator(rule)
         ]
         self.initial_rule_pool = self.ordinary_rule_pool or self.rule_pool
+        # GA may still use a single deletion when it is useful, but it should
+        # not stack several independent shortening operations in one chain.
+        self.non_deleting_rule_pool = [
+            rule for rule in self.rule_pool if _delete_operator_count(rule) == 0
+        ]
+        self.non_deleting_ordinary_pool = [
+            rule for rule in self.ordinary_rule_pool if _delete_operator_count(rule) == 0
+        ]
         self.max_depth = max(2, max_depth)
         self.pop_size = pop_size
         self.elite_frac = elite_frac
@@ -119,7 +140,9 @@ class GeneticRuleEvolver:
         # remain available in rule_pool for mutation/crossover exploration.
         self.seed_chains_sorted = [
             r for r, _ in sorted(self.seed_hits.items(), key=lambda kv: -kv[1])
-            if not contains_a_string_operator(r) and HashcatRuleValidator.validate_rule_for_gpu(r)
+            if (not contains_a_string_operator(r)
+                and _delete_operator_count(r) <= self.max_delete_ops
+                and HashcatRuleValidator.validate_rule_for_gpu(r))
         ] if self.seed_hits else []
         # Cache the byte-oriented Hashcat operation cost for each atomic token.
         # A-string UTF-8 bytes count individually, so mutation/crossover can
@@ -264,7 +287,7 @@ class GeneticRuleEvolver:
         while len(pop)<self.pop_size:
             d = random.randint(3,self.max_depth) if self.max_depth>=3 and random.random()<0.5 else random.randint(2,self.max_depth)
             pop.append(self._random_chain(d, pool=initial_pool))
-        return pop[:self.pop_size]
+        return [self._clamp(ind) for ind in pop[:self.pop_size]]
 
     def _pool_cost_buckets(self, pool):
         """Return cached weighted atom buckets, plus an ordinary/A split.
@@ -454,7 +477,7 @@ class GeneticRuleEvolver:
         def _worker():
             while not self._prefetch_stop.is_set():
                 try:
-                    ind = tuple(self._random_chain(self._random_depth_biased()))
+                    ind = tuple(self._clamp(self._random_chain(self._random_depth_biased())))
                     self._prefetch_q.put(ind, timeout=0.5)
                 except queue.Full:
                     continue
@@ -482,42 +505,72 @@ class GeneticRuleEvolver:
                 except queue.Empty:
                     break
                 if ind not in avoid_set:
-                    return list(ind)
-        return self._random_chain(self._random_depth_biased())
+                    return self._clamp(list(ind))
+        return self._clamp(self._random_chain(self._random_depth_biased()))
 
     def _clamp(self, tokens):
-        """Clamp chain depth/operation count and optionally normalize A atoms.
+        """Clamp a GA chain without allowing deletion operators to stack.
 
-        With normalization disabled, A operations stay exactly where mutation
-        or crossover put them; they are not a reason to truncate the chain.
+        Rule-pool entries can themselves contain more than one Hashcat op, so
+        flatten them first. Keep the earliest useful deletion (when the budget
+        is nonzero) and remove only excess ``D``, ``[`` or ``]`` operations.
+        A-string order is otherwise preserved unless normalization is enabled.
         """
-        tokens = list(tokens[:self.max_depth])
+        expanded = []
+        for token in tokens:
+            expanded.extend(split_rule_chain(str(token)))
+        tokens = expanded[:self.max_depth]
         if self.normalize_a_strings:
             tokens = normalize_a_string_terminal(tokens)
+
+        delete_positions = [
+            index for index, token in enumerate(tokens)
+            if _delete_operator_count(token) > 0
+        ]
+        while len(delete_positions) > self.max_delete_ops:
+            remove_index = delete_positions.pop()  # retain earlier operations
+            tokens.pop(remove_index)
+            self.delete_ops_pruned += 1
+            delete_positions = [
+                index for index, token in enumerate(tokens)
+                if _delete_operator_count(token) > 0
+            ]
 
         while tokens and not HashcatRuleValidator.validate_rule_for_gpu(' '.join(tokens)):
             tokens.pop()
 
-        if len(tokens) == 1 and contains_a_string_operator(tokens[0]) and self.ordinary_rule_pool:
-            # A standalone A atom is still valid as a one-operation rule.
-            # When a two-atom individual is needed, place an ordinary atom
-            # before it; this does not rewrite a non-terminal A-containing
-            # composite atom when normalization is disabled.
-            prefix = random.choice(self.ordinary_rule_pool)
+        safe_ordinary = self.non_deleting_ordinary_pool
+        safe_any = self.non_deleting_rule_pool
+        if not tokens:
+            safe_pool = safe_ordinary or safe_any
+            if safe_pool:
+                tokens = [random.choice(safe_pool)]
+        if len(tokens) == 1 and contains_a_string_operator(tokens[0]) and safe_ordinary:
+            # Keep A-string atoms available without accidentally adding a
+            # second deletion operator merely to meet the two-op GA depth.
+            prefix = random.choice(safe_ordinary)
             candidate = [prefix, tokens[0]]
             if HashcatRuleValidator.validate_rule_for_gpu(' '.join(candidate)):
                 tokens = candidate
 
         while tokens and len(tokens) < 2 and not contains_a_string_operator(tokens[-1]):
-            extra = self._random_chain(1, pool=self.ordinary_rule_pool or self.rule_pool)
+            safe_pool = safe_ordinary or safe_any
+            if not safe_pool:
+                break
+            extra = self._random_chain(1, pool=safe_pool)
             if not extra:
                 break
             candidate = tokens + extra[:1]
-            if HashcatRuleValidator.validate_rule_for_gpu(' '.join(candidate)):
+            if (self._delete_count(candidate) <= self.max_delete_ops
+                    and HashcatRuleValidator.validate_rule_for_gpu(' '.join(candidate))):
                 tokens = candidate
             else:
                 break
         return tokens
+
+    @staticmethod
+    def _delete_count(tokens):
+        return sum(_delete_operator_count(token) for token in tokens)
 
     def _tournament_select(self, fitness):
         k = min(self.tournament_k, len(fitness))
@@ -582,7 +635,7 @@ class GeneticRuleEvolver:
     def _mutate(self, tokens):
         tokens = list(tokens)
         if not tokens:
-            return self._random_chain(self._random_depth_biased())
+            return self._clamp(self._random_chain(self._random_depth_biased()))
 
         # Replace/insert may place an A-string anywhere, including in front
         # of ordinary operations or alongside an existing A-string. _clamp
@@ -832,7 +885,7 @@ class GeneticRuleEvolver:
         n_elite = max(1, int(self.pop_size*self.elite_frac))
         stagnation = 0
         best_ever = 0
-        log_info(f"[S3]    pop={self.pop_size}  max_gen={generations}  elite={self.elite_frac:.0%}  budget={time_budget:.0f}s  pool={len(self.rule_pool):,}  known={len(self.known_rules):,}")
+        log_info(f"[S3]    pop={self.pop_size}  max_gen={generations}  elite={self.elite_frac:.0%}  budget={time_budget:.0f}s  pool={len(self.rule_pool):,}  known={len(self.known_rules):,}  max-delete-ops={self.max_delete_ops}")
         base_word_count = len(self.base_words)
         max_sample_words = max(100_000, int(os.environ.get(
             "RULEST_GA_MAX_SAMPLE_WORDS", str(_GA_DEFAULT_MAX_SAMPLE_WORDS)
@@ -1214,4 +1267,6 @@ class GeneticRuleEvolver:
                 + f"; measured-evolution-wall={elapsed:.2f}s"
             )
         log_info(f"[S3]    Evolution complete — {bold(green(str(len(all_new))))} unique chains passed bloom filter  ({bold(cyan(f'{all_new_hits_total:,}'))} aggregate hits; {bold(cyan(str(len(self._sig_to_best))))} distinct functional signatures)  ({elapsed:.1f}s, {last_gen+1} generation(s))")
+        if self.delete_ops_pruned:
+            log_info(f"[S3]    Deletion operations removed by GA chain budget: {self.delete_ops_pruned:,}")
         return all_new

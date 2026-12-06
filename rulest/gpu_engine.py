@@ -35,7 +35,6 @@ from .a_string_family import (
 )
 from .chain_pool import (
     collect_atomic_rule_tokens, build_chain_sequence_indices,
-    normalize_a_string_terminal,
 )
 from .hashing import (
     fnv1a64_batch, build_indexed_open_addressing_table_from_packed_records,
@@ -78,8 +77,6 @@ class GPUEngine:
         self.kernel_a_string = None
         self.kernel_chain = None
         self.kernel_chain_count = None
-        self.kernel_chain_bitmap = None
-        self.kernel_chain_bitmap_grouped = None
         self.kernel_bloom = None
         self.kernel_verify = None
         self.kernel_celf_score = None
@@ -103,8 +100,8 @@ class GPUEngine:
         self._compiled_depth = None   # track compiled MAX_CHAIN_DEPTH
         self._base_words_precomputed = None  # (wf, wo, wl)
         self._base_words_owner = None  # pins SharedWordList while wf exports its mmap
-        self._ga_verify_base_buffers = None  # full BASE resident on GPU during GA exact verification
-        self._ga_verify_base_cache_key = None
+        self._base_word_device_buffers = None  # full BASE resident on GPU for exact batch verification
+        self._base_word_device_cache_key = None
         self._celf_target_hashes_buf = None
         self._celf_slot_target_ids_buf = None
         self._celf_occupied_buf = None
@@ -237,10 +234,6 @@ class GPUEngine:
              self.kernel_verify, self.kernel_celf_score, self.kernel_celf_clear,
              self.kernel_celf_compact) = cached
             self.kernel_chain_count = getattr(self.program, 'count_rule_chains_gpu', None)
-            self.kernel_chain_bitmap = getattr(self.program, 'bitmap_rule_chains_gpu', None)
-            self.kernel_chain_bitmap_grouped = getattr(
-                self.program, 'bitmap_rule_chains_grouped_gpu', None
-            )
             self.kernel_a_string = getattr(self.program, 'find_a_string_rules_gpu', None)
             self._compiled_depth = current_depth
             log_info(f"[GPU]  Reusing cached kernel for depth {current_depth} (skipping rebuild)")
@@ -299,7 +292,7 @@ class GPUEngine:
             self.disabled = True
             self.context = None
             self.queue = None
-            self.program = self.kernel_single = self.kernel_a_string = self.kernel_chain = self.kernel_chain_count = self.kernel_chain_bitmap = self.kernel_chain_bitmap_grouped = self.kernel_bloom = self.kernel_verify = None
+            self.program = self.kernel_single = self.kernel_a_string = self.kernel_chain = self.kernel_chain_count = self.kernel_bloom = self.kernel_verify = None
             self.kernel_celf_score = self.kernel_celf_clear = None
             self.kernel_celf_compact = None
             return None
@@ -309,10 +302,6 @@ class GPUEngine:
         self.kernel_a_string = prog.find_a_string_rules_gpu
         self.kernel_chain = prog.find_rule_chains_gpu
         self.kernel_chain_count = prog.count_rule_chains_gpu
-        self.kernel_chain_bitmap = prog.bitmap_rule_chains_gpu
-        self.kernel_chain_bitmap_grouped = getattr(
-            prog, 'bitmap_rule_chains_grouped_gpu', None
-        )
         self.kernel_bloom = prog.build_bloom_filter_gpu
         self.kernel_verify = prog.verify_pairs_gpu
         self.kernel_celf_score = prog.celf_score_chains_gpu
@@ -333,7 +322,7 @@ class GPUEngine:
         buffer/kernel state tied to the old context since it's no longer
         valid to use."""
         try:
-            self._release_ga_verify_base_buffers()
+            self._release_base_word_device_buffers()
             self.context = cl.Context([self.device])
             self.queue = cl.CommandQueue(self.context, properties=(cl.command_queue_properties.PROFILING_ENABLE if os.environ.get("RULEST_CELF_PROFILE") == "1" else 0))
             for buf in [self.bloom_buf, self._rules_buf, self._rules_offsets_buf, self._rules_lengths_buf]:
@@ -344,7 +333,7 @@ class GPUEngine:
             self._rules_buf_key = None
             self.gpu_rules = []
             self.rule_index = {}
-            self.program = self.kernel_single = self.kernel_a_string = self.kernel_chain = self.kernel_chain_count = self.kernel_chain_bitmap = self.kernel_chain_bitmap_grouped = self.kernel_bloom = self.kernel_verify = None
+            self.program = self.kernel_single = self.kernel_a_string = self.kernel_chain = self.kernel_chain_count = self.kernel_bloom = self.kernel_verify = None
             self.kernel_celf_score = self.kernel_celf_clear = None
             self._program_cache = {}  # programs from the old context are invalid
             return True
@@ -354,7 +343,7 @@ class GPUEngine:
 
     def _reset_gpu(self, error):
         log_warn(f"[GPU] Fatal kernel error: {error} — resetting context")
-        self._release_ga_verify_base_buffers()
+        self._release_base_word_device_buffers()
         # Release all buffers
         for buf in [self.bloom_buf, self._rules_buf, self._rules_offsets_buf, self._rules_lengths_buf]:
             if buf is not None:
@@ -366,7 +355,7 @@ class GPUEngine:
         # Clear state
         self.bloom_buf = self._rules_buf = self._rules_offsets_buf = self._rules_lengths_buf = None
         self._rules_buf_key = None  # force re-upload of rules after reset
-        self.program = self.kernel_single = self.kernel_a_string = self.kernel_chain = self.kernel_chain_count = self.kernel_chain_bitmap = self.kernel_chain_bitmap_grouped = self.kernel_bloom = self.kernel_verify = None
+        self.program = self.kernel_single = self.kernel_a_string = self.kernel_chain = self.kernel_chain_count = self.kernel_bloom = self.kernel_verify = None
         self.kernel_celf_score = self.kernel_celf_clear = None
         self.kernel_celf_compact = None
         self._program_cache = {}  # programs from the old context are invalid
@@ -644,10 +633,10 @@ class GPUEngine:
             self._rules_buf_key = key
         return self._rules_buf, self._rules_offsets_buf, self._rules_lengths_buf
 
-    def _release_ga_verify_base_buffers(self):
-        buffers = getattr(self, "_ga_verify_base_buffers", None)
-        self._ga_verify_base_buffers = None
-        self._ga_verify_base_cache_key = None
+    def _release_base_word_device_buffers(self):
+        buffers = getattr(self, "_base_word_device_buffers", None)
+        self._base_word_device_buffers = None
+        self._base_word_device_cache_key = None
         if buffers:
             for buf in buffers:
                 try:
@@ -655,19 +644,19 @@ class GPUEngine:
                 except Exception:
                     pass
 
-    def _ensure_ga_verify_base_buffers(self):
+    def _ensure_base_word_device_buffers(self):
         """Keep flattened BASE resident on the GPU when the memory budget allows.
 
         The resident buffers are shared by count-only chain sweeps, Stage-S
-        single-rule batches and final GA verification. Keeping BASE on-device
+        single-rule batches and later chain verification. Keeping BASE on-device
         avoids re-uploading identical word bytes/offsets/lengths for every
         bounded kernel launch. If the device cannot safely fit BASE, callers
         retain their existing bounded host-to-device upload path.
         """
         cache_key = id(self._base_words_precomputed)
-        if self._ga_verify_base_buffers and self._ga_verify_base_cache_key == cache_key:
+        if self._base_word_device_buffers and self._base_word_device_cache_key == cache_key:
             return True
-        self._release_ga_verify_base_buffers()
+        self._release_base_word_device_buffers()
         if not self.context or self._base_words_precomputed is None:
             return False
 
@@ -699,8 +688,8 @@ class GPUEngine:
                     self.context, cl.mem_flags.READ_ONLY | cl.mem_flags.COPY_HOST_PTR,
                     hostbuf=arr,
                 ))
-            self._ga_verify_base_buffers = tuple(buffers)
-            self._ga_verify_base_cache_key = cache_key
+            self._base_word_device_buffers = tuple(buffers)
+            self._base_word_device_cache_key = cache_key
             log_info(
                 f"[GPU] BASE resident on device: {total_bytes / 1024**2:.1f} MiB "
                 "(one upload reused across kernel batches)"
@@ -716,7 +705,7 @@ class GPUEngine:
             return False
 
     def set_base_words(self, words):
-        self._release_ga_verify_base_buffers()
+        self._release_base_word_device_buffers()
         # Resolve the root owner of a lazy WordListView before replacing a cache.
         new_owner = words
         while hasattr(new_owner, "_words"):
@@ -756,7 +745,7 @@ class GPUEngine:
         ensures the worker's attached SharedMemory handles close deterministically.
         GPU buffers are separate and remain valid until their normal engine shutdown.
         """
-        self._release_ga_verify_base_buffers()
+        self._release_base_word_device_buffers()
         self._base_words_precomputed = None
         self._base_words_owner = None
 
@@ -772,7 +761,7 @@ class GPUEngine:
 
         # Order matters: GPU copies and NumPy's frombuffer() array can both
         # outlive the caller. Drop resident GPU buffers before the mmap owner.
-        self._release_ga_verify_base_buffers()
+        self._release_base_word_device_buffers()
         self._base_words_precomputed = None
         self._base_words_owner = None
 
@@ -859,9 +848,9 @@ class GPUEngine:
                 log_warn(f"[{stage_title}] Full BASE flatten unavailable ({exc}); using bounded batches")
         preflattened = self._base_words_precomputed is not None
         resident_base_buffers = None
-        ensure_base = getattr(self, "_ensure_ga_verify_base_buffers", None)
+        ensure_base = getattr(self, "_ensure_base_word_device_buffers", None)
         if preflattened and callable(ensure_base) and ensure_base():
-            resident_base_buffers = self._ga_verify_base_buffers
+            resident_base_buffers = self._base_word_device_buffers
 
         with tqdm(total=total_combos, desc=green(desc), unit="combo", ncols=ncols,
                   bar_format=STANDARD_PROGRESS_BAR_FORMAT,
@@ -1081,8 +1070,8 @@ class GPUEngine:
 
         preflattened = self._base_words_precomputed is not None
         resident_base_buffers = (
-            self._ga_verify_base_buffers
-            if preflattened and self._ensure_ga_verify_base_buffers()
+            self._base_word_device_buffers
+            if preflattened and self._ensure_base_word_device_buffers()
             else None
         )
         base_batch_default = max(1, int(self.params.get("WORDS_PER_BATCH", 5_000)))
@@ -1261,15 +1250,12 @@ class GPUEngine:
                     pass
 
     @staticmethod
-    def _build_chain_generation_data(valid, hot, activity=None, *, normalize_a_strings=False):
+    def _build_chain_generation_data(valid, hot, activity=None):
         """Precompute atom-cost buckets once per Stage 2.
 
-        With A-string normalization enabled, A operations are normalized to
-        the end and sampled as terminal atoms.  With it disabled (the
-        default), A-containing atoms stay in their original form and share
-        the ordinary sampler, so an A operation can occur at any position in
-        a generated chain.  The combined buckets are prepared in either mode
-        to keep both sampling paths O(log B).
+        A-containing atoms are preserved as supplied and share the same
+        positional sampler as ordinary atoms, so A operations can occur at
+        any position in a generated chain.
         """
         cost_by_rule = {}
         valid_buckets = defaultdict(list)
@@ -1287,13 +1273,6 @@ class GPUEngine:
             if cost is None or cost < 1 or cost > 31:
                 continue
             if contains_a_string_operator(rule):
-                operations = split_rule_chain(rule)
-                normalized = normalize_a_string_terminal(operations)
-                if normalized != operations:
-                    if normalize_a_strings:
-                        normalized_rule = ' '.join(normalized)
-                        if HashcatRuleValidator.validate_rule_for_gpu(normalized_rule):
-                            rule = normalized_rule
                 a_string_buckets[cost].append(rule)
             else:
                 valid_buckets[cost].append(rule)
@@ -1349,7 +1328,6 @@ class GPUEngine:
             "hot_all_costs": hot_all_costs,
             "hot_all_buckets": hot_all_ordered,
             "hot_all_prefix": hot_all_prefix,
-            "normalize_a_strings": bool(normalize_a_strings),
             "ordinary_count": ordinary_count,
             "a_string_count": a_string_count,
             "min_cost": valid_costs[0] if valid_costs else 32,
@@ -1358,12 +1336,7 @@ class GPUEngine:
 
     def _gen_random_chains(self, depth, count, valid, hot, existing, new_set,
                            *, prepared=None, activity=None, stats=None):
-        """Generate bounded chains under the active A-string placement policy.
-
-        When normalization is off, A-containing and ordinary atoms share the
-        same positional sampler. When it is on, ordinary atoms fill the
-        prefix and an A-containing atom is appended at the end.
-        """
+        """Generate bounded chains with A-string atoms in any sampled position."""
         started = time.perf_counter()
         if count <= 0 or depth <= 0 or not valid:
             if stats is not None:
@@ -1372,10 +1345,7 @@ class GPUEngine:
             return set()
 
         if prepared is None:
-            prepared = self._build_chain_generation_data(
-                valid, hot, activity=activity,
-                normalize_a_strings=bool(getattr(self, 'params', {}).get('NORMALIZE_A_STRINGS', False)),
-            )
+            prepared = self._build_chain_generation_data(valid, hot, activity=activity)
         if not prepared:
             return set()
 
@@ -1419,9 +1389,8 @@ class GPUEngine:
             bucket = buckets[bucket_index]
             return bucket[draw - previous_total]
 
-        # Match the former unrestricted sampler when normalization is off.
-        # When it is on, preserve the terminal-A sampling policy after
-        # imported/non-terminal A atoms have been normalized.
+        # Reserve a bounded share of attempts for a non-terminal A atom while
+        # keeping the remaining samples unrestricted across all positions.
         if a_string_count and ordinary_count:
             a_chain_probability = 1.0 - (ordinary_count / (ordinary_count + a_string_count)) ** int(depth)
         elif a_string_count:
@@ -1430,85 +1399,55 @@ class GPUEngine:
             a_chain_probability = 0.0
 
         def _draw_chain(use_hot):
-            normalize_enabled = bool(prepared.get(
-                'normalize_a_strings',
-                getattr(self, 'params', {}).get('NORMALIZE_A_STRINGS', False),
-            ))
-            if not normalize_enabled:
-                if not all_costs:
-                    return None
-                min_all_cost = all_costs[0]
+            if not all_costs:
+                return None
+            min_all_cost = all_costs[0]
 
-                # A-string atoms used to enter this sampler only through the
-                # Bloom-positive terminal-hit subset. Even after adding the
-                # curated pool, purely uniform draws could leave every
-                # recovered A chain at the end. Reserve a bounded share of
-                # Stage-2 attempts for an A atom in a genuinely intermediate
-                # position. The other positions are sampled from ordinary
-                # atoms, and the A position is selected uniformly from the
-                # non-terminal slots. The remaining attempts retain the
-                # unrestricted combined-pool sampler below.
-                force_intermediate_a = (
-                    int(depth) >= 2
-                    and bool(a_costs)
-                    and bool(valid_costs)
-                    and random.random() < min(0.5, a_chain_probability)
+            # A-string atoms used to enter this sampler only through the
+            # Bloom-positive terminal-hit subset. Even after adding the
+            # curated pool, purely uniform draws could leave every
+            # recovered A chain at the end. Reserve a bounded share of
+            # Stage-2 attempts for an A atom in a genuinely intermediate
+            # position. The other positions are sampled from ordinary
+            # atoms, and the A position is selected uniformly from the
+            # non-terminal slots. The remaining attempts retain the
+            # unrestricted combined-pool sampler below.
+            force_intermediate_a = (
+                int(depth) >= 2
+                and bool(a_costs)
+                and bool(valid_costs)
+                and random.random() < min(0.5, a_chain_probability)
+            )
+            if force_intermediate_a:
+                a_position = random.randrange(int(depth) - 1)
+                hot_positions = [
+                    index for index in range(int(depth))
+                    if index != a_position
+                ]
+                hot_position = (
+                    random.choice(hot_positions)
+                    if use_hot and hot_buckets and hot_positions else -1
                 )
-                if force_intermediate_a:
-                    a_position = random.randrange(int(depth) - 1)
-                    hot_positions = [
-                        index for index in range(int(depth))
-                        if index != a_position
-                    ]
-                    hot_position = (
-                        random.choice(hot_positions)
-                        if use_hot and hot_buckets and hot_positions else -1
-                    )
-                    parts = []
-                    remaining = 31
-                    for index in range(int(depth)):
-                        slots_after = int(depth) - index - 1
-                        if index == a_position:
-                            reserve = slots_after * min_cost
-                            max_cost = remaining - reserve
-                            token = _pick(a_costs, a_buckets, a_prefix, max_cost)
-                        else:
-                            if a_position > index:
-                                reserve = min_a_string_cost + max(0, slots_after - 1) * min_cost
-                            else:
-                                reserve = slots_after * min_cost
-                            max_cost = remaining - reserve
-                            if index == hot_position:
-                                token = _pick(hot_costs, hot_buckets, hot_prefix, max_cost)
-                                if token is None:
-                                    token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
-                            else:
-                                token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
-                        if token is None:
-                            return None
-                        parts.append(token)
-                        remaining -= cost_by_rule[token]
-                    candidate = ' '.join(parts)
-                    if len(candidate.encode('utf-8', errors='surrogateescape')) > MAX_CHAIN_STRING_LEN - 1:
-                        return None
-                    return candidate
-
-                # Non-forced candidates retain the original unrestricted
-                # sampler, including the possibility of A at any position.
-                if int(depth) * min_all_cost > 31:
-                    return None
-                hot_position = random.randrange(int(depth)) if use_hot and hot_all_costs else -1
                 parts = []
                 remaining = 31
                 for index in range(int(depth)):
-                    reserve = (int(depth) - index - 1) * min_all_cost
-                    max_cost = remaining - reserve
-                    if index == hot_position:
-                        token = _pick(hot_all_costs, hot_all_buckets, hot_all_prefix, max_cost)
-                        if token is None:
-                            token = _pick(all_costs, all_buckets, all_prefix, max_cost)
+                    slots_after = int(depth) - index - 1
+                    if index == a_position:
+                        reserve = slots_after * min_cost
+                        max_cost = remaining - reserve
+                        token = _pick(a_costs, a_buckets, a_prefix, max_cost)
                     else:
-                        token = _pick(all_costs, all_buckets, all_prefix, max_cost)
+                        if a_position > index:
+                            reserve = min_a_string_cost + max(0, slots_after - 1) * min_cost
+                        else:
+                            reserve = slots_after * min_cost
+                        max_cost = remaining - reserve
+                        if index == hot_position:
+                            token = _pick(hot_costs, hot_buckets, hot_prefix, max_cost)
+                            if token is None:
+                                token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
+                        else:
+                            token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
                     if token is None:
                         return None
                     parts.append(token)
@@ -1518,67 +1457,26 @@ class GPUEngine:
                     return None
                 return candidate
 
-            use_terminal_a = bool(a_costs) and random.random() < a_chain_probability
+            # Non-forced candidates retain the original unrestricted
+            # sampler, including the possibility of A at any position.
+            if int(depth) * min_all_cost > 31:
+                return None
+            hot_position = random.randrange(int(depth)) if use_hot and hot_all_costs else -1
             parts = []
             remaining = 31
-
-            if use_terminal_a and not valid_costs:
-                terminal = _pick(a_costs, a_buckets, a_prefix, remaining)
-                if terminal is None:
-                    return None
-                parts.append(terminal)
-            elif use_terminal_a:
-                max_prefix_depth = max(0, (31 - min_a_string_cost) // max(1, min_cost))
-                prefix_depth = min(max(1, int(depth) - 1), max_prefix_depth)
-                hot_position = random.randrange(prefix_depth) if use_hot and hot_buckets and prefix_depth else -1
-                for index in range(prefix_depth):
-                    reserve = (prefix_depth - index - 1) * min_cost + min_a_string_cost
-                    max_cost = remaining - reserve
-                    if index == hot_position:
-                        token = _pick(hot_costs, hot_buckets, hot_prefix, max_cost)
-                        if token is None:
-                            token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
-                    else:
-                        token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
+            for index in range(int(depth)):
+                reserve = (int(depth) - index - 1) * min_all_cost
+                max_cost = remaining - reserve
+                if index == hot_position:
+                    token = _pick(hot_all_costs, hot_all_buckets, hot_all_prefix, max_cost)
                     if token is None:
-                        return None
-                    parts.append(token)
-                    remaining -= cost_by_rule[token]
-
-                # Prefer hot A-string candidates during the hot quota, but
-                # fall back to the full Bloom-positive A-string family.
-                terminal = None
-                if use_hot and hot_a_costs:
-                    terminal = _pick(hot_a_costs, hot_a_buckets, hot_a_prefix, remaining)
-                if terminal is None:
-                    terminal = _pick(a_costs, a_buckets, a_prefix, remaining)
-                if terminal is None:
+                        token = _pick(all_costs, all_buckets, all_prefix, max_cost)
+                else:
+                    token = _pick(all_costs, all_buckets, all_prefix, max_cost)
+                if token is None:
                     return None
-                parts.append(terminal)
-            else:
-                if not valid_costs:
-                    # No ordinary atoms exist; a standalone A rule is valid
-                    # and is already present in the Stage-2 one-atom pool.
-                    terminal = _pick(a_costs, a_buckets, a_prefix, remaining)
-                    return terminal
-                hot_position = random.randrange(depth) if use_hot and hot_buckets else -1
-                for index in range(int(depth)):
-                    reserve = (int(depth) - index - 1) * min_cost
-                    max_cost = remaining - reserve
-                    if index == hot_position:
-                        token = _pick(hot_costs, hot_buckets, hot_prefix, max_cost)
-                        if token is None:
-                            token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
-                    else:
-                        token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
-                    if token is None:
-                        return None
-                    parts.append(token)
-                    remaining -= cost_by_rule[token]
-
-            # Keep the serialized source line bounded. In normalization mode
-            # this is already ordinary-prefix + terminal-A; otherwise A may
-            # appear in any sampled position.
+                parts.append(token)
+                remaining -= cost_by_rule[token]
             candidate = ' '.join(parts)
             if len(candidate.encode('utf-8', errors='surrogateescape')) > MAX_CHAIN_STRING_LEN - 1:
                 return None
@@ -1957,9 +1855,6 @@ class GPUEngine:
         line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
         generation_stats = []
         phase_started = time.perf_counter()
-        normalize_a_strings = bool(self.params.get('NORMALIZE_A_STRINGS', False))
-        normalized_nonterminal_a_atoms = 0
-        preserved_nonterminal_a_atoms = 0
 
         with ActivityHeartbeat("[STAGE 2] Validating atomic rule pool", interval=1.0, line_mode=line_mode) as activity:
             for position, rule in enumerate(rules):
@@ -1969,34 +1864,10 @@ class GPUEngine:
                     activity.set_desc(
                         f"[STAGE 2] Validating atomic rule pool | checked={position:,}/{len(rules):,}"
                     )
-                # Stage S contributes only Bloom-positive A-string rules.
-                # Normalization is opt-in. With the default-off setting,
-                # preserve non-terminal A placements and keep them eligible
-                # in both imported and generated chains.
+                # Preserve A-string atoms in their original serialized order.
                 if HashcatRuleValidator.validate_rule_for_gpu(rule):
-                    if contains_a_string_operator(rule):
-                        operations = split_rule_chain(rule)
-                        normalized = normalize_a_string_terminal(operations)
-                        if normalized != operations:
-                            if normalize_a_strings:
-                                normalized_rule = ' '.join(normalized)
-                                if HashcatRuleValidator.validate_rule_for_gpu(normalized_rule):
-                                    rule = normalized_rule
-                                    normalized_nonterminal_a_atoms += 1
-                            else:
-                                preserved_nonterminal_a_atoms += 1
                     valid.append(rule)
 
-            if normalized_nonterminal_a_atoms:
-                log_info(
-                    f"[S2]    Normalized {normalized_nonterminal_a_atoms:,} imported atom(s) "
-                    "by moving non-terminal A-string operations to the end"
-                )
-            if preserved_nonterminal_a_atoms:
-                log_info(
-                    f"[S2]    Preserved {preserved_nonterminal_a_atoms:,} non-terminal "
-                    "A-string atom(s) in their original order (normalization is disabled)"
-                )
             if not valid or _kb.poll():
                 return []
             found_s = set(single_found.keys()) if single_found else set()
@@ -2014,18 +1885,11 @@ class GPUEngine:
                 f"({len(valid) - a_atoms:,} ordinary, {a_atoms:,} Bloom-positive A-string); "
                 f"explicit chain seeds={len(seed_chains):,} (A-containing={a_seed_chains:,})"
             )
-            log_info(
-                "[S2]    A-string policy: "
-                + ("A-string operations are normalized to the end of each chain"
-                   if normalize_a_strings else
-                   "A-string operations keep their original positions and may appear anywhere")
-            )
 
             chains = set(valid)
             valid_set = set(valid)
             seed_started = time.perf_counter()
             seed_added = 0
-            seed_normalized = 0
             seed_atoms_added = 0
             for position, sc in enumerate(seed_chains):
                 if position % 4096 == 0:
@@ -2036,22 +1900,14 @@ class GPUEngine:
                         f"accepted={seed_added:,}"
                     )
                 parts = split_rule_chain(sc)
-                # Reorder only under the explicit normalization policy.
-                # With normalization disabled, accept the original sequence,
-                # including non-terminal A placements, without dropping it.
-                normalized_parts = normalize_a_string_terminal(parts)
-                accepted_parts = normalized_parts if normalize_a_strings else parts
-                normalized_sc = ' '.join(accepted_parts)
-                if (len(accepted_parts) >= 2
-                        and all(part in valid_set for part in accepted_parts)
-                        and HashcatRuleValidator.validate_rule_for_gpu(normalized_sc)):
+                if (len(parts) >= 2
+                        and all(part in valid_set for part in parts)
+                        and HashcatRuleValidator.validate_rule_for_gpu(sc)):
                     before = len(chains)
-                    chains.add(normalized_sc)
+                    chains.add(sc)
                     if len(chains) != before:
                         seed_added += 1
-                        if normalized_sc != sc:
-                            seed_normalized += 1
-                    for part in accepted_parts:
+                    for part in parts:
                         if part in valid_set and part not in found_s:
                             # Keep hot compact; A-string atoms supplied in a
                             # seed chain remain eligible as building blocks.
@@ -2060,14 +1916,14 @@ class GPUEngine:
                                 seed_atoms_added += 1
 
             log_info(
-                f"[S2]    Seed-chain import: added={seed_added:,} (normalized={seed_normalized:,}), "
+                f"[S2]    Seed-chain import: added={seed_added:,}, "
                 f"hot atoms added={seed_atoms_added:,}, "
                 f"elapsed={time.perf_counter() - seed_started:.2f}s"
             )
 
             bucket_started = time.perf_counter()
             prepared = self._build_chain_generation_data(
-                valid, hot, activity=activity, normalize_a_strings=normalize_a_strings,
+                valid, hot, activity=activity,
             )
             if prepared is None or _kb.poll():
                 return list(chains)
@@ -2189,7 +2045,7 @@ class GPUEngine:
         t0 = time.perf_counter()
         counter = Counter()
         hits_total = 0
-        resident_base = self._ensure_ga_verify_base_buffers()
+        resident_base = self._ensure_base_word_device_buffers()
         bar_desc = f"{desc}[{_label}] " if _label else desc
         with tqdm(total=n_batches, desc=green(bar_desc), unit="batch", ncols=ncols,
                   bar_format=STANDARD_PROGRESS_BAR_FORMAT,
@@ -2324,9 +2180,9 @@ class GPUEngine:
         One counter buffer is shared by all word slices. Kernels are enqueued
         on the in-order queue and synchronized once at the end, avoiding
         repeated BASE transfers, queue.finish calls and per-slice count reads.
-        This is shared by Stage S, Stage 2 and final GA verification.
+        This is shared by Stage S, Stage 2 and later chain verification.
         """
-        if not chains or not self._ensure_ga_verify_base_buffers():
+        if not chains or not self._ensure_base_word_device_buffers():
             return None
         if not self.context or not self.queue or not self.kernel_chain_count:
             return None
@@ -2337,7 +2193,7 @@ class GPUEngine:
             seqs, depths = self._compute_chain_seqs(chains)
             seqs_np = np.asarray(seqs, dtype=np.int32)
             depths_np = np.asarray(depths, dtype=np.int32)
-        wf_buf, wo_buf, wl_buf = self._ga_verify_base_buffers
+        wf_buf, wo_buf, wl_buf = self._base_word_device_buffers
         n_words_total = len(self._base_words_precomputed[1])
         if n_words_total <= 0:
             return {chain: 0 for chain in chains}
@@ -2414,7 +2270,7 @@ class GPUEngine:
 
         Unlike _run_chain_kernel(return_word_idx=True), this path writes one
         integer per chain on the GPU. It is used by Stage S / Stage 2 when only
-        aggregate hit totals are needed, and by final GA verification when hit
+        aggregate hit totals are needed, and by later chain verification when hit
         identities are not required.
         """
         if not self.context or not self.queue or not self.kernel_chain_count:
@@ -2497,515 +2353,6 @@ class GPUEngine:
                 except Exception:
                     pass
 
-    def _ga_bitmap_dispatch_config(self):
-        """Return (kernel, local_size, grouped) for the GA bitmap path.
-
-        The grouped kernel replaces per-hit global atomics with one local
-        barrier and a single-writer uint pack. Keep the original atomic kernel
-        as an A/B fallback because the best work-group size is device-specific.
-        Set RULEST_GA_BITMAP_KERNEL=atomic to force the legacy path, or tune
-        RULEST_GA_BITMAP_WORK_GROUP_SIZE (default 128, rounded to 32 lanes).
-        """
-        mode = os.environ.get("RULEST_GA_BITMAP_KERNEL", "grouped").strip().lower()
-        grouped_kernel = getattr(self, "kernel_chain_bitmap_grouped", None)
-        if grouped_kernel is not None and mode != "atomic":
-            try:
-                requested = int(os.environ.get("RULEST_GA_BITMAP_WORK_GROUP_SIZE", "128"))
-            except (TypeError, ValueError):
-                requested = 128
-            hardware_limit = int(getattr(self, "max_work_group_size", 512) or 512)
-            engine_limit = int(getattr(self, "local_work_size", hardware_limit) or hardware_limit)
-            upper = max(0, min(requested, hardware_limit, engine_limit))
-            local_size = (upper // 32) * 32
-            if local_size >= 32:
-                return grouped_kernel, local_size, True
-        return getattr(self, "kernel_chain_bitmap", None), max(
-            1, int(getattr(self, "local_work_size", 128) or 128)
-        ), False
-
-    def _run_chain_bitmap_kernel(self, words, chains, _precomputed=None, _profile=None,
-                                 _base_buffers=None):
-        """Return exact per-chain hit bitmaps directly from an OpenCL kernel.
-
-        Prefer the grouped packer: each 32-word lane group writes one bitmap
-        uint exactly once, with no global atomics and no output memset. The
-        original atomic kernel remains available for A/B testing and devices
-        where local barriers are slower.
-        """
-        if not self.context or not self.queue:
-            return None
-        kernel, local_size, grouped = GPUEngine._ga_bitmap_dispatch_config(self)
-        if kernel is None:
-            return None
-        if not chains:
-            return np.zeros((0, 0), dtype=np.uint8)
-
-        if _precomputed is not None:
-            seqs_np = np.asarray(_precomputed[0], dtype=np.int32)
-            depths_np = np.asarray(_precomputed[1], dtype=np.int32)
-        else:
-            seqs, depths = self._compute_chain_seqs(chains)
-            seqs_np = np.asarray(seqs, dtype=np.int32)
-            depths_np = np.asarray(depths, dtype=np.int32)
-
-        mf = cl.mem_flags
-        bufs = []
-        alloc_t0 = time.perf_counter() if _profile is not None else None
-        try:
-            def B(arr, flags=mf.READ_ONLY):
-                buf = cl.Buffer(self.context, flags | mf.COPY_HOST_PTR, hostbuf=arr)
-                bufs.append(buf)
-                return buf
-
-            if _base_buffers is not None:
-                bb, bbo, bbl = _base_buffers
-                n_words = len(self._base_words_precomputed[1])
-            else:
-                bd = words if isinstance(words, dict) else self.prepare_words_data(words)
-                n_words = int(bd["num_words"])
-                if n_words <= 0:
-                    return np.zeros((len(chains), 0), dtype=np.uint8)
-                bb = B(bd["words_flat"])
-                bbo = B(bd["word_offsets"])
-                bbl = B(bd["word_lengths"])
-
-            bitmap_words = (n_words + 31) // 32
-            bitmap_bytes = (n_words + 7) // 8
-            if bitmap_words <= 0:
-                return np.zeros((len(chains), bitmap_bytes), dtype=np.uint8)
-            rb, rbo, rbl = self._get_rules_buffers(mf)
-            csb = B(seqs_np)
-            cdb = B(depths_np)
-            bitmap_nbytes = len(chains) * bitmap_words * np.dtype(np.uint32).itemsize
-            hit_buf = cl.Buffer(self.context, mf.READ_WRITE, size=max(4, bitmap_nbytes))
-            bufs.append(hit_buf)
-
-            # The grouped kernel overwrites every output uint, including zero
-            # words, so it deliberately skips the full bitmap memset. The
-            # atomic fallback only sets positive bits and still needs clearing.
-            fill_event = None
-            if not grouped:
-                zero_pattern = np.zeros(1, dtype=np.uint32)
-                fill_event = cl.enqueue_fill_buffer(
-                    self.queue, hit_buf, zero_pattern, 0, max(4, bitmap_nbytes),
-                )
-
-            host_alloc_s = time.perf_counter() - alloc_t0 if _profile is not None else 0.0
-            enqueue_t0 = time.perf_counter() if _profile is not None else None
-            global_x = ((n_words + local_size - 1) // local_size) * local_size
-            args = [
-                bb, bbo, bbl, rb, rbo, rbl, csb, cdb, self.bloom_buf,
-                np.int32(0), np.int32(n_words), np.int32(len(chains)),
-                np.int32(self.params["MAX_CHAIN_DEPTH"]), np.int32(bitmap_words),
-            ]
-            if grouped:
-                args.append(cl.LocalMemory(local_size * np.dtype(np.uint8).itemsize))
-            args.append(hit_buf)
-            kernel.set_args(*args)
-            kernel_event = cl.enqueue_nd_range_kernel(
-                self.queue, kernel, (global_x, len(chains)), (local_size, 1),
-            )
-            if _profile is not None:
-                host_enqueue_s = time.perf_counter() - enqueue_t0
-                wait_t0 = time.perf_counter()
-            if not self._safe_queue_finish():
-                self._reset_gpu(RuntimeError("queue.finish() timed out during GA bitmap evaluation"))
-                return None
-            if _profile is not None:
-                wait_wall_s = time.perf_counter() - wait_t0
-            host_bits = np.empty((len(chains), bitmap_words), dtype=np.uint32)
-            copy_event = cl.enqueue_copy(self.queue, host_bits, hit_buf)
-            copy_event.wait()
-            if getattr(getattr(self, "device", None), "endian_little", True) is False:
-                host_bits.byteswap(inplace=True)
-            raw_bytes = host_bits.view(np.uint8).reshape(len(chains), bitmap_words * 4)
-            result = raw_bytes[:, :bitmap_bytes]
-            if _profile is not None:
-                kernel_events = ([fill_event] if fill_event is not None else []) + [kernel_event]
-                _profile.add_call(
-                    items=n_words * len(chains), host_alloc=host_alloc_s,
-                    host_enqueue=host_enqueue_s, wait=wait_wall_s,
-                    kernel_events=kernel_events, h2d_events=[], d2h_events=[copy_event],
-                )
-            return result
-        except Exception as exc:
-            log_warn(f"GA bitmap kernel error: {exc}")
-            self._reset_gpu(exc)
-            return None
-        finally:
-            for buf in bufs:
-                try:
-                    buf.release()
-                except Exception:
-                    pass
-
-    def _run_chain_bitmap_sweep(self, chains, _precomputed=None, _profile=None):
-        """Score chains over resident BASE with one persistent packed bitmap.
-
-        Work is tiled across BASE words. The grouped path writes disjoint uint
-        bitmap words (no atomics or zero-fill); the atomic fallback preserves
-        the previous implementation for controlled A/B comparisons.
-        """
-        if (not chains or not self.context or not self.queue
-                or not getattr(self, "_ga_verify_base_buffers", None)):
-            return None
-        kernel, local_size, grouped = GPUEngine._ga_bitmap_dispatch_config(self)
-        if kernel is None:
-            return None
-        if _precomputed is not None:
-            seqs_np = np.asarray(_precomputed[0], dtype=np.int32)
-            depths_np = np.asarray(_precomputed[1], dtype=np.int32)
-        else:
-            seqs, depths = self._compute_chain_seqs(chains)
-            seqs_np = np.asarray(seqs, dtype=np.int32)
-            depths_np = np.asarray(depths, dtype=np.int32)
-
-        n_words_total = len(self._base_words_precomputed[1])
-        bitmap_words = (n_words_total + 31) // 32
-        bitmap_bytes = (n_words_total + 7) // 8
-        if n_words_total <= 0 or bitmap_words <= 0:
-            return np.zeros((len(chains), bitmap_bytes), dtype=np.uint8)
-
-        mf = cl.mem_flags
-        bufs = []
-        alloc_t0 = time.perf_counter() if _profile is not None else None
-        try:
-            def B(arr, flags=mf.READ_ONLY):
-                buf = cl.Buffer(self.context, flags | mf.COPY_HOST_PTR, hostbuf=arr)
-                bufs.append(buf)
-                return buf
-
-            bb, bbo, bbl = self._ga_verify_base_buffers
-            rb, rbo, rbl = self._get_rules_buffers(mf)
-            csb = B(seqs_np)
-            cdb = B(depths_np)
-            bitmap_nbytes = len(chains) * bitmap_words * np.dtype(np.uint32).itemsize
-            hit_buf = cl.Buffer(self.context, mf.READ_WRITE, size=max(4, bitmap_nbytes))
-            bufs.append(hit_buf)
-
-            fill_event = None
-            if not grouped:
-                zero_pattern = np.zeros(1, dtype=np.uint32)
-                fill_event = cl.enqueue_fill_buffer(
-                    self.queue, hit_buf, zero_pattern, 0, max(4, bitmap_nbytes),
-                )
-            host_alloc_s = time.perf_counter() - alloc_t0 if _profile is not None else 0.0
-
-            try:
-                word_batch = max(32, int(os.environ.get("RULEST_GA_WORD_DISPATCH_BATCH", "131072")))
-            except (TypeError, ValueError):
-                word_batch = 131072
-            # A grouped pack kernel writes complete 32-bit bitmap words for
-            # every work-group. Align tile starts to its full local span so
-            # padded lanes from one tile can never overlap the next tile.
-            tile_alignment = local_size if grouped else 32
-            word_batch = ((word_batch + tile_alignment - 1) // tile_alignment) * tile_alignment
-            kernel_events = []
-            enqueue_t0 = time.perf_counter() if _profile is not None else None
-            for word_start in range(0, n_words_total, word_batch):
-                _kb.check_pause()
-                n_words = min(word_batch, n_words_total - word_start)
-                global_x = ((n_words + local_size - 1) // local_size) * local_size
-                args = [
-                    bb, bbo, bbl, rb, rbo, rbl, csb, cdb, self.bloom_buf,
-                    np.int32(word_start), np.int32(n_words), np.int32(len(chains)),
-                    np.int32(self.params["MAX_CHAIN_DEPTH"]), np.int32(bitmap_words),
-                ]
-                if grouped:
-                    args.append(cl.LocalMemory(local_size * np.dtype(np.uint8).itemsize))
-                args.append(hit_buf)
-                kernel.set_args(*args)
-                event = cl.enqueue_nd_range_kernel(
-                    self.queue, kernel, (global_x, len(chains)), (local_size, 1),
-                )
-                if _profile is not None:
-                    kernel_events.append(event)
-            if _profile is not None:
-                host_enqueue_s = time.perf_counter() - enqueue_t0
-                wait_t0 = time.perf_counter()
-            if not self._safe_queue_finish():
-                self._reset_gpu(RuntimeError("queue.finish() timed out during resident GA bitmap sweep"))
-                return None
-            if _profile is not None:
-                wait_wall_s = time.perf_counter() - wait_t0
-            host_bits = np.empty((len(chains), bitmap_words), dtype=np.uint32)
-            copy_event = cl.enqueue_copy(self.queue, host_bits, hit_buf)
-            copy_event.wait()
-            if getattr(getattr(self, "device", None), "endian_little", True) is False:
-                host_bits.byteswap(inplace=True)
-            raw_bytes = host_bits.view(np.uint8).reshape(len(chains), bitmap_words * 4)
-            result = raw_bytes[:, :bitmap_bytes]
-            if _profile is not None:
-                if fill_event is not None:
-                    kernel_events.insert(0, fill_event)
-                _profile.add_call(
-                    items=n_words_total * len(chains), host_alloc=host_alloc_s,
-                    host_enqueue=host_enqueue_s, wait=wait_wall_s,
-                    kernel_events=kernel_events, h2d_events=[], d2h_events=[copy_event],
-                )
-            return result
-        except Exception as exc:
-            log_warn(f"GA resident bitmap sweep error: {exc}")
-            self._reset_gpu(exc)
-            return None
-        finally:
-            for buf in bufs:
-                try:
-                    buf.release()
-                except Exception:
-                    pass
-
-    def evaluate_chains_for_ga(self, chains, _profile=None, return_counts=False):
-        """Evaluate GA chains and return compact per-chain bitmaps or counts.
-
-        The preferred GA path writes exact per-word hit bitmaps directly on
-        the GPU. It does not materialize one textual result for every hit and
-        is therefore independent of the legacy MAX_CHAINS_TO_FIND cap. If
-        BASE cannot be kept resident, the same bitmap kernel runs against
-        bounded word slices and merges those slices into the final bitmaps.
-        """
-        chains = list(dict.fromkeys(chains))
-        cbs = max(1, int(self.params.get('CHAINS_PER_BATCH', 2000)))
-        wsb = max(1, int(self.params.get('WORD_SUB_BATCH', 20000)))
-        n_words_total = len(self._base_words_precomputed[1]) if getattr(self, '_base_words_precomputed', None) else 0
-        bitmap_bytes = (n_words_total + 7) // 8
-        # Do not memset a full BASE-sized bitmap for every candidate before
-        # the GPU has returned its real row. Successful bitmap rows replace
-        # these sentinels, avoiding a redundant host allocation/zero pass per
-        # chain on large wordlists. Unscored rows are materialized as zeros at
-        # the return boundary, including cancellation/error paths.
-        hit_words = {chain: (0 if return_counts else None) for chain in chains}
-
-        def _finalize_bitmaps():
-            for chain, value in hit_words.items():
-                if value is None:
-                    hit_words[chain] = np.zeros(bitmap_bytes, dtype=np.uint8)
-            return hit_words
-
-        if not chains or n_words_total <= 0:
-            return hit_words if return_counts else _finalize_bitmaps()
-
-        if return_counts:
-            # Exact correction only needs counts. Prefer one resident BASE
-            # upload per engine and a single compact counter read per chain batch.
-            resident_base = self._ensure_ga_verify_base_buffers()
-            total_batches = (len(chains) + cbs - 1) // cbs
-            log_info(
-                f"[S3]    Count-only verification: {len(chains):,} chain(s) × "
-                f"{n_words_total:,} words; BASE={'GPU-resident' if resident_base else 'bounded uploads'}"
-            )
-            started = time.monotonic()
-            for ci in range(0, len(chains), cbs):
-                if _kb.poll():
-                    break
-                cb = chains[ci:ci + cbs]
-                seqs, depths = self._compute_chain_seqs(cb)
-                if resident_base:
-                    batch_counts = self._run_chain_count_sweep(
-                        cb, (seqs, depths), _profile=_profile
-                    )
-                else:
-                    batch_counts = {chain: 0 for chain in cb}
-                    interrupted = False
-                    for wi in range(0, n_words_total, wsb):
-                        if _kb.poll():
-                            interrupted = True
-                            break
-                        end = min(wi + wsb, n_words_total)
-                        bd = self.get_word_batch_data(wi, end)
-                        part = self._run_chain_count_kernel(
-                            bd, cb, (seqs, depths), _profile=_profile
-                        )
-                        if part:
-                            for chain, count in part.items():
-                                if chain in batch_counts:
-                                    batch_counts[chain] += int(count)
-                    if interrupted:
-                        break
-                if batch_counts:
-                    for chain, count in batch_counts.items():
-                        if chain in hit_words:
-                            hit_words[chain] += int(count)
-                processed = min(len(chains), ci + len(cb))
-                elapsed = max(0.001, time.monotonic() - started)
-                log_info(
-                    f"[S3]    GA verify progress: {processed:,}/{len(chains):,} chains "
-                    f"({100.0 * processed / max(1, len(chains)):.1f}%) | "
-                    f"{processed / elapsed:.1f} chains/s"
-                )
-            return hit_words
-
-        bitmap_runner = getattr(self, "_run_chain_bitmap_kernel", None)
-        bitmap_enabled = callable(bitmap_runner) and getattr(self, "kernel_chain_bitmap", None) is not None
-        if bitmap_enabled:
-            resident_base = self._ensure_ga_verify_base_buffers()
-            # Batch bitmap rows generously to reduce per-batch kernel setup,
-            # synchronizations and host round-trips. The default 256 MiB is
-            # still bounded by both the device's max single allocation and a
-            # conservative slice of free VRAM AFTER attempting BASE residency;
-            # override it for smaller devices with RULEST_GA_BITMAP_OUTPUT_MB.
-            try:
-                output_budget = max(8, int(os.environ.get("RULEST_GA_BITMAP_OUTPUT_MB", "256"))) * 1024 * 1024
-            except (TypeError, ValueError):
-                output_budget = 256 * 1024 * 1024
-            limits = []
-            try:
-                max_alloc = int(self.get_max_allocation())
-                if max_alloc > 0:
-                    limits.append(max(64 * 1024, max_alloc // 4))
-            except Exception:
-                pass
-            try:
-                free_vram = int(self.get_free_vram())
-                if free_vram > 0:
-                    limits.append(max(64 * 1024, int(free_vram * 0.10)))
-            except Exception:
-                pass
-            if limits:
-                output_budget = min(output_budget, *limits)
-            bytes_per_chain = max(4, ((n_words_total + 31) // 32) * 4)
-            max_chains_by_output = max(1, output_budget // bytes_per_chain)
-            if resident_base and bytes_per_chain <= output_budget:
-                chain_batch_size = max(1, min(cbs, int(max_chains_by_output)))
-                _bitmap_kernel, _bitmap_lws, _bitmap_grouped = GPUEngine._ga_bitmap_dispatch_config(self)
-                bitmap_mode = (
-                    f"grouped-local-pack/LWS={_bitmap_lws}"
-                    if _bitmap_grouped else f"atomic/LWS={_bitmap_lws}"
-                )
-                log_info(
-                    f"[S3]    GPU bitmap scan: {len(chains):,} chain(s) × {n_words_total:,} words; "
-                    f"BASE=GPU-resident, chain batch={chain_batch_size:,}, "
-                    f"mode={bitmap_mode}, bitmap output≤{output_budget / 1024**2:.0f} MiB"
-                )
-                started = time.monotonic()
-                processed = 0
-                for ci in range(0, len(chains), chain_batch_size):
-                    if _kb.poll():
-                        break
-                    cb = chains[ci:ci + chain_batch_size]
-                    seqs, depths = self._compute_chain_seqs(cb)
-                    part = self._run_chain_bitmap_sweep(
-                        cb, (seqs, depths), _profile=_profile,
-                    )
-                    if part is None:
-                        log_warn("[S3] GPU bitmap evaluation stopped; remaining chains were not scored")
-                        break
-                    for index, chain in enumerate(cb):
-                        hit_words[chain] = part[index]
-                    processed += len(cb)
-                    elapsed = max(0.001, time.monotonic() - started)
-                    log_info(
-                        f"[S3]    GPU bitmap progress: {processed:,}/{len(chains):,} chains "
-                        f"({100.0 * processed / max(1, len(chains)):.1f}%) | "
-                        f"{processed / elapsed:.1f} chains/s"
-                    )
-                return _finalize_bitmaps()
-
-            # Bounded upload fallback. Keep each word-slice start 32-word
-            # aligned so the GPU's packed uint32 bitmap maps directly to the
-            # corresponding byte offset in the full host bitmap.
-            word_batch = max(32, wsb)
-            word_batch = ((word_batch + 31) // 32) * 32
-            chunk_bitmap_words = (min(word_batch, n_words_total) + 31) // 32
-            bytes_per_chain_chunk = max(4, chunk_bitmap_words * 4)
-            chain_batch_size = max(1, min(cbs, output_budget // bytes_per_chain_chunk))
-            _bitmap_kernel, _bitmap_lws, _bitmap_grouped = GPUEngine._ga_bitmap_dispatch_config(self)
-            bitmap_mode = (
-                f"grouped-local-pack/LWS={_bitmap_lws}"
-                if _bitmap_grouped else f"atomic/LWS={_bitmap_lws}"
-            )
-            log_info(
-                f"[S3]    GPU bitmap scan: {len(chains):,} chain(s) × {n_words_total:,} words; "
-                f"BASE=bounded uploads, chain batch={chain_batch_size:,}, word batch={word_batch:,}, "
-                f"mode={bitmap_mode}"
-            )
-            started = time.monotonic()
-            processed_pairs = 0
-            for ci in range(0, len(chains), chain_batch_size):
-                if _kb.poll():
-                    break
-                cb = chains[ci:ci + chain_batch_size]
-                seqs, depths = self._compute_chain_seqs(cb)
-                for wi in range(0, n_words_total, word_batch):
-                    if _kb.poll():
-                        break
-                    end = min(wi + word_batch, n_words_total)
-                    bd = self.get_word_batch_data(wi, end)
-                    part = bitmap_runner(bd, cb, (seqs, depths), _profile=_profile)
-                    if part is None:
-                        break
-                    byte_offset = wi >> 3
-                    used_bytes = (end - wi + 7) // 8
-                    for index, chain in enumerate(cb):
-                        destination = hit_words[chain]
-                        if destination is None:
-                            destination = np.zeros(bitmap_bytes, dtype=np.uint8)
-                            hit_words[chain] = destination
-                        source = part[index, :used_bytes]
-                        np.bitwise_or(
-                            destination[byte_offset:byte_offset + used_bytes],
-                            source,
-                            out=destination[byte_offset:byte_offset + used_bytes],
-                        )
-                    processed_pairs += len(cb) * (end - wi)
-                elapsed = max(0.001, time.monotonic() - started)
-                log_info(
-                    f"[S3]    GPU bitmap progress: {processed_pairs:,}/"
-                    f"{len(chains) * n_words_total:,} chain-word pairs | "
-                    f"{processed_pairs / elapsed:.1f} pairs/s"
-                )
-            return _finalize_bitmaps()
-
-        # Compatibility path for older/custom engine builds without the
-        # bitmap kernel. It retains the pre-existing hit-record implementation.
-        _finalize_bitmaps()
-        total_batches = ((len(chains) + cbs - 1) // cbs) * ((n_words_total + wsb - 1) // wsb)
-        total_pairs = len(chains) * n_words_total
-        log_info(
-            f"[S3]    GPU scan: {len(chains):,} chain(s) × {n_words_total:,} words "
-            f"({total_batches:,} batches; {bitmap_bytes:,} bytes/chain hit map; legacy hit records)"
-        )
-        started = time.monotonic()
-        last_report = started
-        completed_batches = 0
-        processed_pairs = 0
-        for ci in range(0, len(chains), cbs):
-            if _kb.poll():
-                break
-            cb = chains[ci:ci+cbs]
-            seqs, depths = self._compute_chain_seqs(cb)
-            for wi in range(0, n_words_total, wsb):
-                _kb.check_pause()
-                end = min(wi + wsb, n_words_total)
-                bd = self.get_word_batch_data(wi, end)
-                if bd['num_words']:
-                    found = self._run_chain_kernel(
-                        bd, cb, (seqs, depths), return_word_idx=True, _profile=_profile
-                    )
-                    if found:
-                        grouped = defaultdict(list)
-                        for local_idx, rule_str in found:
-                            if rule_str in hit_words and 0 <= int(local_idx) < (end - wi):
-                                grouped[rule_str].append(wi + int(local_idx))
-                        for rule_str, indices in grouped.items():
-                            idx = np.asarray(indices, dtype=np.uint32)
-                            byte_idx = idx >> 3
-                            masks = np.left_shift(np.uint8(1), (idx & 7).astype(np.uint8))
-                            np.bitwise_or.at(hit_words[rule_str], byte_idx, masks)
-                processed_pairs += len(cb) * (end - wi)
-                completed_batches += 1
-                now = time.monotonic()
-                if now - last_report >= 3.0 or completed_batches == total_batches:
-                    pct = 100.0 * processed_pairs / max(1, total_pairs)
-                    elapsed = max(0.001, now - started)
-                    log_info(
-                        f"[S3]    GPU scan progress: {processed_pairs:,}/{total_pairs:,} "
-                        f"chain-word pairs ({pct:.1f}%) | batches={completed_batches:,}/{total_batches:,} "
-                        f"| {completed_batches / elapsed:.1f} batches/s"
-                    )
-                    last_report = now
-        return hit_words
-
 
     def _compute_chain_seqs(self, chains, *, strict=True):
         """Build GPU chain indices and reject missing atomic tokens by default.
@@ -3058,9 +2405,9 @@ class GPUEngine:
             outs = self.safe_output_buffer_size(n_words, len(chains))
             fo = cl.Buffer(self.context, mf.WRITE_ONLY, outs*MAX_CHAIN_STRING_LEN); bufs.append(fo)
             fc = cl.Buffer(self.context, mf.READ_WRITE, 4); bufs.append(fc)
-            # foundw: parallel per-hit word-index buffer. Always allocated/passed since it's
-            # now part of the compiled kernel's fixed signature; only decoded when the caller
-            # (Stage 3 GA marginal-coverage fitness) actually needs per-word hit identity.
+            # foundw: parallel per-hit word-index buffer. Always allocated/passed since it is
+            # part of the compiled kernel's fixed signature; CELF exact coverage uses the
+            # word identity when aggregating candidate hits.
             fw = cl.Buffer(self.context, mf.WRITE_ONLY, outs*4); bufs.append(fw)
             if _profile is not None:
                 _host_alloc_s = time.perf_counter() - _alloc_t0
@@ -4061,11 +3408,10 @@ class GPUEngine:
 
     def last_gpu_phase_summary(self):
         """Format the GpuPhaseProfile from whichever GPU-heavy call most
-        recently ran on this engine (bloom build, STAGE 1, STAGE S, STAGE 2,
-        or STAGE 3's per-generation scoring) the same way
-        `celf_profile_summary()` formats CELF's -- so every stage's detailed
-        row in the unified profiling table looks the same. The caller
-        (extractor.py / genetic.py) must fetch this right after the call it
+        recently ran on this engine (bloom build, STAGE 1, STAGE S or STAGE 2)
+        the same way `celf_profile_summary()` formats CELF's -- so every
+        stage's detailed row in the unified profiling table looks the same.
+        The caller (extractor.py) must fetch this right after the call it
         wants the breakdown for, before the next GPU-heavy call overwrites
         `_last_gpu_phase_profile`. Returns None when profiling wasn't on for
         that call (so nothing was collected), including on MultiGPUEngine,
@@ -4296,26 +3642,17 @@ class GPUEngine:
         """Force-rebuild gpu_rules/rule_index for the tokens used by chains.
 
         Stage-S A-string atoms are included by default. This is required
-        because Bloom-positive A candidates flow through Stage 2, GA and
+        because Bloom-positive A candidates flow through Stage 2 and
         CELF; otherwise they resolve to a missing index and the GPU can
         silently stop before applying the actual insertion.
 
         Unlike ensure_rules_ready(), this always rebuilds — it does not
         early-return when rule_index is already non-empty. That matters
-        because verify_pairs_exact() intentionally narrows rule_index to
-        whatever chains it was last called with (see its docstring). If a
-        caller then feeds a *different* batch of chains straight into
-        evaluate_chains_for_ga()/_compute_chain_seqs() without re-syncing
-        rule_index first, any token from the new batch that wasn't part of
-        the old narrowed set silently resolves to -1 in rule_index.get(r,
-        -1). The GPU chain kernel still appends that token's separator
-        space to the found-string buffer *before* checking the index and
-        bailing out, so the reported hit is a truncated, space-padded
-        string (e.g. "^t ") that no longer matches the original chain
-        string used as the Python-side dict key — the caller sees a
-        KeyError instead of a clean hit. evaluate_full_coverage() (see
-        selection.py) calls this once per batch, right before
-        evaluate_population(), specifically to close that gap.
+        because exact-verification helpers may narrow rule_index to the
+        chains in the previous batch. Rebuilding before a new batch ensures
+        every token has an index and prevents a missing token from producing
+        a truncated, space-padded result string that no longer matches the
+        original Python-side chain key.
         """
         atomic = collect_atomic_rule_tokens(chains, include_a_strings=include_a_strings)
         self.gpu_rules = atomic

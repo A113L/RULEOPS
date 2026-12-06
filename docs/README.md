@@ -46,8 +46,7 @@ repository [README](../README.md).
 | [Rule Ranker CELF](engineering/CELF_RANKER.md) | Exact scoring, GPU deduplication, winner caching, progress/ETA metrics, profiling fields and benchmark interpretation |
 | [Concentrator deduplication](engineering/CONCENTRATOR_DEDUPLICATION.md) | Concentrator's independent large-ruleset signature map, temporary storage and activity progress reporting |
 | [CELF profiling](engineering/CELF_PROFILING.md) | Profiling toggle, first-round candidate diagnostics and interpretation of upper bounds versus exact gains |
-| [RULEST GA Verify](engineering/RULEST_GA_VERIFY.md) | GPU count-only verification, resident BASE buffers, batch sizing and fallback behavior |
-| [Memory optimization](engineering/MEMORY_OPTIMIZATION.md) | Shared wordlists, Stage 0 membership, GPU host buffers, large-target GA behavior and measured loader reservations |
+| [Memory optimization](engineering/MEMORY_OPTIMIZATION.md) | Shared wordlists, Stage 0 membership, GPU host buffers, large-target processing behavior and measured loader reservations |
 | [PCFG-guided optimization](engineering/PCFG_GUIDED_OPTIMIZATION.md) | How aggregate corpus profiles affect Top-N seed budgets and CELF cost-aware ranking |
 | [Performance diagnostics](engineering/PERFORMANCE_DIAGNOSTICS.md) | RULEST `--profile`, OpenCL event metrics, run-log interpretation, measured stage timings and comparison caveats |
 | [Ruleset quality benchmark](engineering/RULESET_QUALITY_BENCHMARK.md) | Published recovery and efficiency comparison by ruleset size and RULEOPS tool family |

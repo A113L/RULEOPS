@@ -424,8 +424,8 @@ def contains_a_string_operator(rule: str) -> bool:
     """Return True when a rule contains a valid or malformed Hashcat A atom.
 
     This helper identifies A-string atoms for callers that need to classify
-    or deliberately exclude them. RULEST Stage 2, GA and CELF all support
-    Bloom-positive A-string atoms as real GPU chain operations.
+    or deliberately exclude them. RULEST Stage 2 and CELF support Bloom-positive A-string atoms as real GPU
+    chain operations.
     """
     if "A" not in rule:
         return False

@@ -28,25 +28,6 @@ EXCLUDE_AGGRESSIVE_TRUNCATION = os.environ.get(
     _EXCLUDE_AGGRESSIVE_TRUNCATION_ENV, ""
 ).strip().lower() in {"1", "true", "yes", "on"}
 
-# Optional A-string chain normalization. Off by default: A-string operations
-# are kept exactly where they occur and remain eligible in Stage-2/GA chains,
-# including non-terminal positions. When enabled, A-string operations are
-# moved behind ordinary operations before candidate chains are accepted or
-# evolved. The environment mirror also covers spawned workers that start
-# outside the usual param path.
-_NORMALIZE_A_STRINGS_ENV = "RULEST_NORMALIZE_A_STRINGS"
-NORMALIZE_A_STRINGS = os.environ.get(
-    _NORMALIZE_A_STRINGS_ENV, ""
-).strip().lower() in {"1", "true", "yes", "on"}
-
-
-def set_normalize_a_strings(enabled: bool) -> None:
-    """Set A-string normalization in this process and future spawn workers."""
-    global NORMALIZE_A_STRINGS
-    NORMALIZE_A_STRINGS = bool(enabled)
-    os.environ[_NORMALIZE_A_STRINGS_ENV] = "1" if NORMALIZE_A_STRINGS else "0"
-
-
 def set_exclude_aggressive_truncation(enabled: bool) -> None:
     """Set the filter in this process and propagate it to future spawn workers."""
     global EXCLUDE_AGGRESSIVE_TRUNCATION
@@ -65,8 +46,6 @@ def apply_worker_params(params) -> None:
         set_exclude_aggressive_truncation(
             params["EXCLUDE_AGGRESSIVE_TRUNCATION"]
         )
-    if "NORMALIZE_A_STRINGS" in params:
-        set_normalize_a_strings(params["NORMALIZE_A_STRINGS"])
 
 # RNG seed for this run, set by cli.main() from --seed/-S (or left None for
 # the old default of "different every run"). Read this rather than caching

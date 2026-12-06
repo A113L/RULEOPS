@@ -12,7 +12,7 @@ batch's narrowed set silently resolves to -1. The GPU chain kernel still
 appends that token's separator space to the found-string buffer before
 noticing the -1 and bailing out, so it reports a truncated, space-padded
 chain string (e.g. "^t ") that no longer matches the original chain
-string used as the dict key in genetic.py's hit_words — raising
+string used as a chain-pool dictionary key — raising
 KeyError('^t ') deep inside a multi-hour GPU run.
 
 The fix is GPUEngine.prepare_rule_pool()/MultiGPUEngine.prepare_rule_pool(),

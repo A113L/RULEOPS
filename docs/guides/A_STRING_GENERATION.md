@@ -55,17 +55,7 @@ After deduplication within each group: `text=690`, `emoji=2,799`, `symbols=1,235
 
 After rotation and global deduplication, the generator produces **5,775 unique UTF-8 payloads**. Hashcat 8.1 validates A-string positions in bytes: for a payload of `L` bytes, legal insertion positions are `0` through `36 − L`, plus append `z`. The complete inventory therefore contains **196,810 valid positional rules**.
 
-4. Terminal A-String Chain Policy
-
-Stage S continues to evaluate standalone A-string insertion rules. Bloom-positive A-string atoms promoted to Stage 2 and the Stage-3 genetic algorithm are normalized to terminal position when incorporated into composite chains. Newly generated A-containing chains place ordinary rule operations first and A-string insertion operations at the end, preventing subsequent truncation or overwrite operations such as x or O from modifying the inserted text.
-
-Existing imported seed chains and composite pool entries are normalized rather than rejected solely because an A-string operation was originally non-terminal. Normalization moves A-string operations after ordinary operations while preserving the relative order of operations within each group. This changes their relative execution order where necessary to enforce terminal-A semantics.
-
-The same normalization policy applies to Stage-2 chain construction, GA population pool preparation, mutation and crossover. When an A atom is introduced before an existing ordinary-operation suffix, the ordinary operations are retained and placed before the A-string insertion instead of being discarded or silently lost.
-
-Hashcat validation and the maximum 31-operation limit are enforced on the resulting normalized chains. Ordinary-only chains retain their original operation order and semantics.
-
-## 5. Complete Group Lists
+## 4. Complete Group Lists
 
 The following blocks preserve every value from the exported generator inventory. Plain-text payloads are listed as-is; Unicode collections include both the `U+XXXX` identifier and the corresponding character.
 
@@ -6206,7 +6196,7 @@ byte, or invalid UTF-8 use escaped-byte fallback form instead.
 Positions are still the 37 Hashcat A positions: `0`–`Z` plus append `z`.
 The payload's operation cost is its **UTF-8 byte length**, not its number of
 Unicode code points. A complete rule chain must stay within Hashcat's 31
-operation limit. Stage 2 generation, GA breeding and CELF preflight now enforce
+operation limit. Stage 2 generation and CELF preflight now enforce
 that aggregate budget so overlong chains are not exported as invalid rules.
 
 All RULEOPS rule-file consumers enforce a default source-line limit of 255

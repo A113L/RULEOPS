@@ -188,22 +188,3 @@ def test_extractor_carries_runtime_validator_flags_to_spawn_workers(monkeypatch)
 
     assert extractor.params["ALLOW_REJECT_RULES"] is True
     assert extractor.params["EXCLUDE_AGGRESSIVE_TRUNCATION"] is True
-
-
-def test_extractor_reapplies_runtime_flags_after_dynamic_params_rebuild(monkeypatch):
-    from rulest import state
-    from rulest.extractor import GPUExtractor
-
-    extractor = GPUExtractor.__new__(GPUExtractor)
-    extractor.params = {}  # models the fresh dict returned by calculate_dynamic_parameters
-    extractor.rng_seed = 1234
-    extractor.normalize_a_strings = True
-    monkeypatch.setattr(state, "ALLOW_REJECT_RULES", True)
-    monkeypatch.setattr(state, "EXCLUDE_AGGRESSIVE_TRUNCATION", True)
-
-    extractor._apply_runtime_params()
-
-    assert extractor.params["RNG_SEED"] == 1234
-    assert extractor.params["ALLOW_REJECT_RULES"] is True
-    assert extractor.params["EXCLUDE_AGGRESSIVE_TRUNCATION"] is True
-    assert extractor.params["NORMALIZE_A_STRINGS"] is True

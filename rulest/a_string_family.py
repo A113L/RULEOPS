@@ -363,7 +363,7 @@ def select_a_string_chain_atoms(
     BASE word to TARGET. That is sufficient for terminal A operations, but it
     starves chains where A is an intermediate operation followed by another
     transform. This bounded sample makes non-terminal A placement genuinely
-    available to Stage 2/GA without uploading the full 196k-rule inventory.
+    available to Stage 2 without uploading the full 196k-rule inventory.
 
     Sampling spans the complete ordered payload/position inventory, so the
     resulting atoms cover different payloads and insertion positions.

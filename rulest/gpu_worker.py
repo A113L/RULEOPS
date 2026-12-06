@@ -139,7 +139,7 @@ class _RemoteDeviceHandle:
 
 class ProcessEngineProxy:
     """Drop-in stand-in for a GPUEngine that actually lives in its own OS
-    process, used by MultiGPUEngine/GeneticRuleEvolver in place of a real
+    process, used by MultiGPUEngine in place of a real
     GPUEngine whenever more than one GPU is active. Mirrors the subset of
     the GPUEngine surface those callers use (.device, .disabled,
     .bloom_buf/.program/.rule_index as truthy readiness flags, .queue, and
@@ -199,7 +199,7 @@ class ProcessEngineProxy:
         """Continuously drain hb_q in the background, independent of whether
         an RPC call is currently in flight. Without this, an engine that
         sits idle for a long stretch (e.g. every non-primary GPU during
-        STAGE 3's genetic algorithm, which can legitimately run for hours
+        long-running GPU extraction stages
         and only ever talks to engines[0]) still gets a heartbeat ping every
         _WORKER_HEARTBEAT_SECS from its worker. Nobody was reading those
         pings between calls, so they piled up in the pipe's OS buffer; once
@@ -419,10 +419,8 @@ class ProcessEngineProxy:
                           _position=_position, _label=_label) or Counter()
 
     def set_base_words(self, words):
-        # Stage 3 (genetic) calls this once per engine up front, then reuses the
-        # cached flattened copy in the worker process across every generation via
-        # evaluate_chains_for_ga() below — avoids re-encoding the wordlist (and
-        # re-sending it across the process boundary) every generation.
+        # Stage-S and Stage-2 evaluation reuse the cached flattened copy in the
+        # worker process, avoiding repeated wordlist encoding and IPC transfer.
         return self._call('set_base_words', words)
 
     def release_word_cache(self):
@@ -530,14 +528,6 @@ class ProcessEngineProxy:
         """Read actual CELF OpenCL kernel launch counters from the worker."""
         result = self._call('celf_dispatch_counts', _raise_on_error=True)
         return result if isinstance(result, dict) else {}
-
-    def evaluate_chains_for_ga(self, chains, return_counts=False):
-        r = self._call('evaluate_chains_for_ga', chains, return_counts=return_counts)
-        return r if r is not None else {}
-
-    def release_ga_verify_base_buffers(self):
-        """Release the worker-local full-BASE upload used only by GA verify."""
-        return self._call('_release_ga_verify_base_buffers')
 
     def _compute_chain_seqs(self, chains):
         return self._call('_compute_chain_seqs', chains) or ([], [])

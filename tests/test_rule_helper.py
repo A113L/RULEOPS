@@ -98,3 +98,20 @@ def test_rule_helper_executes_a_string_with_multiple_delimiter_forms() -> None:
     ):
         assert parse_hashcat_rule(atom).valid
         assert apply_hashcat_rule("hello", atom)["result"] == expected
+
+
+def test_rule_helper_displays_valid_utf8_and_escapes_only_invalid_result_bytes():
+    # The interpreter keeps a lossless Latin-1 carrier internally; the UI
+    # should show intact emoji and expose a byte corrupted by B as \xNN.
+    result = apply_hashcat_rule("password", 'i8} BRM B6^ AM"🐍" @0')["result"]
+    assert result == r"passwo\xD0d}🐍"
+
+
+def test_rule_helper_renders_valid_a_string_emoji_as_unicode():
+    assert apply_hashcat_rule("password", 'A0"🐍"')["result"] == "🐍password"
+
+
+def test_rule_result_display_disambiguates_literal_backslash_and_invalid_bytes():
+    from utilities.hashcat_rule_ops import format_rule_result_bytes
+
+    assert format_rule_result_bytes(b"abc\\xD0\xff") == r"abc\\xD0\xFF"

@@ -241,11 +241,11 @@ def test_gpu_engine_stage_s_a_family_executes_specialized_streamed_batches(monke
     calls = []
     dummy = SimpleNamespace(
         bloom_buf=object(), program=object(), kernel_a_string=object(),
-        _base_words_precomputed=None, _ga_verify_base_buffers=None,
+        _base_words_precomputed=None, _base_word_device_buffers=None,
         params={"WORDS_PER_BATCH": 5000, "SINGLE_MAX_WORK_ITEMS": 262144},
         local_work_size=64,
         set_base_words=lambda _words: None,
-        _ensure_ga_verify_base_buffers=lambda: False,
+        _ensure_base_word_device_buffers=lambda: False,
         prepare_words_data=lambda words: {"num_words": len(words)},
     )
 

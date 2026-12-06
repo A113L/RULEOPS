@@ -38,6 +38,7 @@ let logGeneration = null;
 let totalLogEvents = 0;
 let logEntries = [];
 let pollTimer = null;
+let appInitialized = false;
 let toastTimer = null;
 let currentStatus = 'idle';
 let lastStorageSummaryAt = 0;
@@ -70,13 +71,12 @@ try { completionSoundEnabled = localStorage.getItem('ruleops-completion-sound') 
 const defaults = {
   max_depth: 2, target_hours: 0.5, max_chains: 0, rng_seed: '', bloom_mb: 0, device: '', output_name: 'rulest_output.txt',
   bloom_no_shard: false, allow_reject_rules: false, no_builtin_seeds: false,
-  exclude_aggressive_truncation: false, normalize_a_strings: false,
+  exclude_aggressive_truncation: false,
   minimize_rules: true,
   topn_seeds: false, topn_complementary: true, topn_adaptive: true, topn_n: 400000, topn_max_seeds: 150000, topn_inject_cap: 100000, stage_s_a_string_enabled: true, stage_s_a_string_max_rules: 196810,
   token_strip: false, token_strip_min_stem: 4, token_strip_max_prefix: 4,
   token_strip_max_suffix: 4, token_strip_min_leet_amb: 3, token_strip_workers: 0, token_strip_chunk_size: 0, token_strip_max_rules: 0,
   token_strip_bloom_mb: 0,
-  genetic: false, genetic_generations: 50, genetic_pop: 200, genetic_elite: 0.15,
   select_mode: 'frequency', select_budget: 0, select_budgets: '', select_cost_alpha: 0, output_format: 'line', exact_recovery: false,
   celf_seed_into_celf: false, celf_seed_max_rules: 1000,
   debug: false, profile: false,
@@ -89,6 +89,83 @@ function toast(message, isError = false) {
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+}
+// Authentication failures must never trigger automatic page navigation. In
+// deployments where a reverse proxy or multiple workers briefly disagree about
+// session state, redirecting between / and /login creates a reload loop that
+// prevents users from inspecting or recovering the page. Stop polling and show
+// an explicit, user-triggered recovery action instead.
+let authRecoveryPromise = null;
+function showAuthRecoveryNotice(message, actionLabel = 'Open sign-in page', action = 'login') {
+  let banner = document.getElementById('auth-recovery-notice');
+  if (!banner) {
+    banner = document.createElement('section');
+    banner.id = 'auth-recovery-notice';
+    banner.className = 'auth-recovery-notice';
+    banner.setAttribute('role', 'alert');
+    const copy = document.createElement('p');
+    copy.className = 'auth-recovery-copy';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'auth-recovery-action';
+    button.addEventListener('click', async () => {
+      if (button.dataset.action === 'retry') {
+        button.disabled = true;
+        authRecoveryPromise = null;
+        banner.remove();
+        await boot();
+        if (appInitialized && !pollTimer) {
+          pollStatus();
+          pollTimer = setInterval(pollStatus, 1000);
+        }
+        return;
+      }
+      // Navigation only happens after a deliberate user action.
+      window.location.href = '/login';
+    });
+    banner.append(copy, button);
+    document.body.appendChild(banner);
+  }
+  banner.querySelector('.auth-recovery-copy').textContent = message;
+  const button = banner.querySelector('.auth-recovery-action');
+  button.textContent = actionLabel;
+  button.dataset.action = action;
+  button.disabled = false;
+}
+async function handleUnauthorizedResponse() {
+  if (authRecoveryPromise) return authRecoveryPromise;
+  authRecoveryPromise = (async () => {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    try {
+      const probe = await fetch('/api/auth/me', { cache: 'no-store', credentials: 'same-origin' });
+      const auth = await probe.json();
+      if (auth.authenticated && auth.csrf_token) {
+        csrfToken = auth.csrf_token;
+        window.__csrfToken = auth.csrf_token;
+        const note = $('status-note');
+        if (note) note.textContent = 'Authentication check succeeded, but an API request was rejected. Live polling is paused.';
+        showAuthRecoveryNotice(
+          'Your session is valid, but the API rejected a request. The page has not been reloaded; retry after checking the server/proxy.',
+          'Retry connection', 'retry'
+        );
+        return;
+      }
+      const note = $('status-note');
+      if (note) note.textContent = 'The server no longer recognizes this sign-in session.';
+      showAuthRecoveryNotice(
+        'Your sign-in session could not be verified. The workspace is staying open so you can inspect this state; use the button to open sign-in when ready.',
+        'Open sign-in page', 'login'
+      );
+    } catch (error) {
+      const note = $('status-note');
+      if (note) note.textContent = 'Could not verify authentication with the server.';
+      showAuthRecoveryNotice(
+        'RULEOPS could not verify the session because the server did not respond. The page will stay open instead of reloading.',
+        'Retry connection', 'retry'
+      );
+    }
+  })();
+  return authRecoveryPromise;
 }
 function humanSize(bytes) {
   if (!Number.isFinite(bytes)) return '—';
@@ -172,7 +249,7 @@ async function refreshLibraryMenus(showToast = false) {
     try {
       // Explicit no-cache headers keep saved-file menus fresh behind local proxies.
       const response = await fetch('/api/library', { cache: 'no-store', headers: { 'Cache-Control': 'no-cache' } });
-      if (response.status === 401) { window.location.replace('/'); return false; }
+      if (response.status === 401) { await handleUnauthorizedResponse(); return false; }
       const library = await response.json();
       if (!response.ok) throw new Error(library.error || 'Could not load saved inputs.');
       selectors.forEach((select) => {
@@ -322,6 +399,12 @@ function toggleStage(name, enabled) {
 }
 function initDepthOverrides() {
   const grid = $('depth-grid');
+  // Keep startup resilient if a custom/older HTML template omits this optional
+  // section. The standard workspace template includes the container.
+  if (!grid) {
+    console.error('RULEOPS workspace markup is missing #depth-grid; per-depth overrides are unavailable.');
+    return;
+  }
   for (let depth = 2; depth <= 10; depth++) {
     const wrap = document.createElement('div');
     wrap.className = 'depth-field';
@@ -341,9 +424,11 @@ function setDefaults() {
     if (el.type === 'checkbox') el.checked = value;
     else el.value = value;
   });
-  for (let d = 2; d <= 10; d++) $(`depth${d}_chains`).value = '';
+  for (let d = 2; d <= 10; d++) {
+    const depthInput = $(`depth${d}_chains`);
+    if (depthInput) depthInput.value = '';
+  }
   toggleStage('token', false);
-  toggleStage('genetic', false);
   const stageSAEnabled = $('stage_s_a_string_enabled');
   const stageSAMaxRules = $('stage_s_a_string_max_rules');
   if (stageSAEnabled && stageSAMaxRules) stageSAMaxRules.disabled = !stageSAEnabled.checked;
@@ -355,7 +440,10 @@ function collectConfig() {
     if (!el) return;
     config[key] = el.type === 'checkbox' ? el.checked : el.value;
   });
-  for (let d = 2; d <= 10; d++) config[`depth${d}_chains`] = $(`depth${d}_chains`).value;
+  for (let d = 2; d <= 10; d++) {
+    const depthInput = $(`depth${d}_chains`);
+    config[`depth${d}_chains`] = depthInput ? depthInput.value : '';
+  }
   return config;
 }
 function setUploadCard(field, file) {
@@ -451,7 +539,7 @@ function uploadFile(field, file) {
     uploadInProgress[field] = false;
     let result;
     try { result = JSON.parse(xhr.responseText); } catch { result = { error: 'Invalid server response.' }; }
-    if (xhr.status === 401) { window.location.replace('/'); return; }
+    if (xhr.status === 401) { await handleUnauthorizedResponse(); return; }
     if (xhr.status >= 200 && xhr.status < 300 && result.ok) {
       uploadStateRevision[field] += 1;
       uploadState[field] = { name: result.name, size: result.size, library: !!result.library, asset_id: result.asset_id, category: result.category };
@@ -529,7 +617,7 @@ function uploadMultiFile(field, file) {
     xhr.onload = async () => {
       let result;
       try { result = JSON.parse(xhr.responseText); } catch { result = { error: 'Invalid server response.' }; }
-      if (xhr.status === 401) { window.location.replace('/'); reject(new Error('Authentication required.')); return; }
+      if (xhr.status === 401) { await handleUnauthorizedResponse(); reject(new Error('Authentication required.')); return; }
       if (xhr.status >= 200 && xhr.status < 300 && result.ok) {
         uploadStateRevision[field] += 1;
         const uploadedMeta = { name: result.name || file.name, size: Number(result.size) || file.size, library: !!result.library, asset_id: result.asset_id, category: result.category, rule_count: result.rule_count };
@@ -1417,7 +1505,7 @@ async function loadStorageIntelligence(force = false) {
   if (button) button.disabled = true;
   try {
     const response = await fetch('/api/run-storage/intelligence', { cache: 'no-store' });
-    if (response.status === 401) { window.location.replace('/'); return; }
+    if (response.status === 401) { await handleUnauthorizedResponse(); return; }
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Could not load Storage Intelligence.');
     renderStorageIntelligence(data);
@@ -1437,7 +1525,7 @@ async function loadRunStorageSummary() {
   const feedback = $('storage-feedback');
   try {
     const response = await fetch('/api/run-storage/summary', { cache: 'no-store' });
-    if (response.status === 401) { window.location.replace('/'); return; }
+    if (response.status === 401) { await handleUnauthorizedResponse(); return; }
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Could not load run storage summary.');
     $('storage-run-count').textContent = Number(data.run_directories || 0).toLocaleString();
@@ -1711,7 +1799,7 @@ async function searchLibraryFiles() {
   try {
     const response = await fetch(`/api/library/search?q=${encodeURIComponent(query)}`, { cache: 'no-store' });
     const data = await response.json();
-    if (response.status === 401) { window.location.replace('/'); return; }
+    if (response.status === 401) { await handleUnauthorizedResponse(); return; }
     if (!response.ok) throw new Error(data.error || 'Library search failed.');
     if (requestId === librarySearchRequestId && query === $('library-search-query').value.trim()) renderLibrarySearchResults(data);
   } catch (error) {
@@ -2026,7 +2114,7 @@ async function pollStatus() {
     const uploadRevisionsAtRequest = { ...uploadStateRevision };
     const generationParam = logGeneration === null ? -1 : logGeneration;
     const response = await fetch(`/api/status?since=${lastLogId}&generation=${generationParam}`, { cache: 'no-store' });
-    if (response.status === 401) { window.location.replace('/'); return; }
+    if (response.status === 401) { await handleUnauthorizedResponse(); return; }
     const data = await response.json();
     handleTaskCompletionSound(data);
     if (typeof data.log_generation === 'number') {
@@ -2104,7 +2192,7 @@ async function pollStatus() {
 async function apiGet(path) {
   const response = await fetch(path, { method: 'GET', headers: { 'X-CSRF-Token': csrfToken } });
   const data = await response.json();
-  if (response.status === 401 && data.auth_required) { window.location.replace('/'); throw new Error('Your session expired. Please sign in again.'); }
+  if (response.status === 401 && data.auth_required) { await handleUnauthorizedResponse(); throw new Error('Authentication required.'); }
   if (!response.ok) throw new Error(data.error || 'Request failed.');
   if (data.csrf_token) csrfToken = data.csrf_token;
   return data;
@@ -2112,7 +2200,7 @@ async function apiGet(path) {
 async function apiPost(path, payload) {
   const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }, body: JSON.stringify(payload) });
   const data = await response.json();
-  if (response.status === 401 && data.auth_required) { window.location.replace('/'); throw new Error('Your session expired. Please sign in again.'); }
+  if (response.status === 401 && data.auth_required) { await handleUnauthorizedResponse(); throw new Error('Authentication required.'); }
   if (!response.ok) throw new Error(data.error || 'Request failed.');
   if (data.csrf_token) csrfToken = data.csrf_token;
   return data;
@@ -2139,8 +2227,6 @@ async function startRun() {
     ['target_hours', 0.000001, Infinity, 'Target runtime must be greater than zero.'],
     ['max_chains', 0, Infinity, 'Maximum chains cannot be negative.'],
     ['bloom_mb', 0, Infinity, 'Bloom filter size cannot be negative.'],
-    ['genetic_generations', 1, Infinity, 'Generations must be at least 1.'],
-    ['genetic_pop', 1, Infinity, 'Population size must be at least 1.'],
     ['select_budget', 0, Infinity, 'Selection budget cannot be negative.'],
     ['celf_seed_max_rules', 1, Infinity, 'CELF seed limit must be at least 1.'],
     ['select_cost_alpha', 0, Infinity, 'Cost alpha cannot be negative.'],
@@ -2154,10 +2240,8 @@ async function startRun() {
     ['stage_s_a_string_max_rules', 0, 196810, 'Stage S curated A-string limit must be between 0 and 196,810.'],
   ];
   if (Number(config.max_depth) < 1 || Number(config.max_depth) > 31) { toast('Maximum depth must be between 1 and 31.', true); return; }
-  if (config.genetic && Number(config.max_depth) < 2) { toast('Genetic Algorithm requires Maximum depth ≥ 2. Increase Maximum depth or switch Genetic off.', true); return; }
   if (config.celf_seed_into_celf && !uploadState.seed) { toast('Upload a custom seed rules file before enabling CELF seed injection.', true); return; }
   if (config.celf_seed_into_celf && config.select_mode !== 'greedy') { toast('CELF seed injection requires Greedy selection mode.', true); return; }
-  if (Number(config.genetic_elite) <= 0 || Number(config.genetic_elite) >= 1 || !Number.isFinite(Number(config.genetic_elite))) { toast('Elite ratio must be between 0 and 1.', true); return; }
   for (const [key, min, max, message] of numericRanges) {
     const value = Number(config[key]);
     if (!Number.isFinite(value) || value < min || value > max) { toast(message, true); return; }
@@ -2271,7 +2355,7 @@ async function detectDevices(silent = false) {
   const button = $('detect-devices'); button.disabled = true; button.textContent = 'Detecting…';
   try {
     const response = await fetch('/api/devices', { cache: 'no-store' });
-    if (response.status === 401) { window.location.replace('/'); return; }
+    if (response.status === 401) { await handleUnauthorizedResponse(); return; }
     const data = await response.json();
     if (!response.ok && !data.diagnostics) throw new Error(data.message || `HTTP ${response.status}`);
     const list = $('device-options');
@@ -2759,7 +2843,6 @@ function initializeApp() {
   const stageSAMaxRules = $('stage_s_a_string_max_rules');
   const updateStageSAControls = () => { if (stageSAMaxRules) stageSAMaxRules.disabled = !stageSAEnabled.checked; };
   if (stageSAEnabled) { stageSAEnabled.addEventListener('change', updateStageSAControls); updateStageSAControls(); }
-  $('genetic').addEventListener('change', e => toggleStage('genetic', e.target.checked));
   $('reset-defaults').addEventListener('click', () => { setDefaults(); updateAetherCorpusModeHint(); toast('All configuration values reset to defaults.'); });
   $('advanced-trigger').addEventListener('click', () => {
     const btn = $('advanced-trigger'), open = btn.getAttribute('aria-expanded') !== 'true';
@@ -2937,17 +3020,79 @@ function applyAdminVisibility(auth) {
   if (userPanel) userPanel.hidden = !isAdmin;
 }
 
-async function boot() {
+async function fetchJsonWithDiagnostics(path, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch('/api/auth/me', { cache: 'no-store' });
-    const auth = await response.json();
-    if (!auth.authenticated || !auth.csrf_token) { window.location.replace('/'); return; }
-    csrfToken = auth.csrf_token;
-    window.__csrfToken = auth.csrf_token;
-    applyAdminVisibility(auth);
-    initializeApp();
+    const response = await fetch(path, {
+      cache: 'no-store', credentials: 'same-origin', signal: controller.signal,
+      headers: { 'Accept': 'application/json' },
+    });
+    const contentType = response.headers.get('content-type') || '(no content-type)';
+    const bodyText = await response.text();
+    let payload;
+    try {
+      payload = JSON.parse(bodyText);
+    } catch {
+      const excerpt = bodyText.replace(/\s+/g, ' ').slice(0, 180);
+      throw new Error(`${path} returned HTTP ${response.status} ${response.statusText}; ${contentType}; body: ${excerpt || '(empty)'}`);
+    }
+    if (!response.ok) {
+      const detail = payload && (payload.error || payload.message || payload.code);
+      const retryAfter = response.headers.get('retry-after');
+      throw new Error(`${path} returned HTTP ${response.status}${retryAfter ? ` (Retry-After: ${retryAfter}s)` : ''}: ${detail || response.statusText}`);
+    }
+    return payload;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function diagnoseAuthEndpointFailure(error) {
+  let health = 'not checked';
+  try {
+    const result = await fetchJsonWithDiagnostics('/api/health', 4000);
+    health = result && result.ok ? 'backend reachable (/api/health returned OK)' : 'health endpoint returned an unexpected response';
+  } catch (healthError) {
+    health = `health check also failed: ${healthError && healthError.message ? healthError.message : String(healthError)}`;
+  }
+  const detail = error && error.message ? error.message : String(error);
+  return `Could not complete GET /api/auth/me from ${window.location.origin}. Cause: ${detail}. Backend probe: ${health}. Check that the RULEOPS app.py process is running and that the reverse proxy forwards /api/* to the same backend as /.`;
+}
+
+async function boot() {
+  let auth;
+  try {
+    auth = await fetchJsonWithDiagnostics('/api/auth/me');
   } catch (error) {
-    window.location.replace('/');
+    const diagnostic = await diagnoseAuthEndpointFailure(error);
+    showAuthRecoveryNotice(diagnostic, 'Retry connection', 'retry');
+    return;
+  }
+
+  if (!auth || !auth.authenticated || !auth.csrf_token) {
+    showAuthRecoveryNotice(
+      'The RULEOPS server responded, but did not confirm an active sign-in session. No automatic redirect or reload was performed.',
+      'Open sign-in page', 'login'
+    );
+    return;
+  }
+
+  csrfToken = auth.csrf_token;
+  window.__csrfToken = auth.csrf_token;
+  applyAdminVisibility(auth);
+  try {
+    initializeApp();
+    appInitialized = true;
+  } catch (error) {
+    // Do not misreport a workspace/DOM initialization exception as an auth
+    // endpoint failure. Keep the page available for diagnosis and retry.
+    console.error('RULEOPS workspace initialization failed:', error);
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    showAuthRecoveryNotice(
+      `Authentication succeeded, but the RULEOPS workspace could not initialize: ${error && error.message ? error.message : String(error)}`,
+      'Retry workspace initialization', 'retry'
+    );
   }
 }
 document.addEventListener('DOMContentLoaded', boot);

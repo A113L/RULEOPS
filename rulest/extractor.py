@@ -2,7 +2,7 @@
 GPUExtractor: the top-level pipeline orchestrator. Wires together device
 selection, Stage 0 (ordinary Token-Strip), Stage 1 (single-rule GPU sweep),
 Stage S (built-in seed families A-Q plus the dedicated A-string insertion
-family), Stage 2 (rule-chain GPU search), and Stage 3 (--genetic) into one
+family), and Stage 2 (rule-chain GPU search) into one
 `extract_rules()` call, and owns the single-vs-multi-GPU decision.
 """
 import time
@@ -19,10 +19,7 @@ from .devices import get_all_devices, get_all_gpu_only_devices, calculate_dynami
 from .kernel_source import GPUCompatibleRulesGenerator
 from .gpu_engine import GPUEngine
 from .multi_gpu import MultiGPUEngine
-from .genetic import GeneticRuleEvolver
-from .chain_pool import (
-    merge_bloom_positive_a_string_hits, rank_ga_hot_rules_without_a_strings,
-)
+from .chain_pool import merge_bloom_positive_a_string_hits
 from .token_strip import (
     extract_token_strip_rules, _log_token_strip_stats, _generate_toggle_chain_seeds,
 )
@@ -38,13 +35,12 @@ class GPUExtractor:
     def __init__(self, base_count, target_count, max_depth, device_spec=None,
                  target_hours=0.5, max_chains=None, seed_rules_file=None, bloom_mb=None,
                  builtin_seeds=True, bloom_no_shard=False,
-                 genetic=False, genetic_generations=50, genetic_pop=200, genetic_elite=0.15,
                  token_strip=False, token_strip_min_stem=4, token_strip_max_prefix=4,
                  token_strip_max_suffix=4, token_strip_min_leet_amb=3,
                  token_strip_workers=0, token_strip_chunk_size=0,
                  token_strip_bloom_mb=0, token_strip_max_rules=0,
                  stage_s_a_string_max_rules=DEFAULT_STAGE_S_A_STRING_MAX_RULES,
-                 stage_s_a_string_enabled=True, normalize_a_strings=False, rng_seed=None,
+                 stage_s_a_string_enabled=True, rng_seed=None,
                  topn_seeds=False, topn_n=400000, topn_max_seeds=150000, topn_complementary=False,
                  topn_adaptive=True, topn_profile=None, topn_inject_cap=100000):
         self.base_count = base_count
@@ -56,10 +52,6 @@ class GPUExtractor:
         self.bloom_mb = bloom_mb
         self.builtin_seeds = builtin_seeds
         self.bloom_no_shard = bloom_no_shard
-        self.genetic = genetic
-        self.genetic_generations = genetic_generations
-        self.genetic_pop = genetic_pop
-        self.genetic_elite = genetic_elite
         self.token_strip = token_strip
         self.token_strip_min_stem = token_strip_min_stem
         self.token_strip_max_prefix = token_strip_max_prefix
@@ -71,7 +63,6 @@ class GPUExtractor:
         self.token_strip_max_rules = max(0, int(token_strip_max_rules))
         self.stage_s_a_string_max_rules = max(0, int(stage_s_a_string_max_rules))
         self.stage_s_a_string_enabled = bool(stage_s_a_string_enabled)
-        self.normalize_a_strings = bool(normalize_a_strings)
         self.rng_seed = rng_seed
         self.topn_seeds = bool(topn_seeds)
         # NOTE: 0 (or a negative number) is the documented "unlimited" value
@@ -113,8 +104,8 @@ class GPUExtractor:
         """Re-attach settings that calculate_dynamic_parameters does not own.
 
         This method must run after every replacement of ``self.params``.
-        Missing these keys silently resets worker-side validation and A-string
-        placement to module defaults in multiprocessing/spawn runs.
+        Missing these keys silently resets worker-side validation in
+        multiprocessing/spawn runs.
         """
         self.params.update({
             'RNG_SEED': self.rng_seed,
@@ -122,23 +113,17 @@ class GPUExtractor:
             'EXCLUDE_AGGRESSIVE_TRUNCATION': bool(
                 state.EXCLUDE_AGGRESSIVE_TRUNCATION
             ),
-            'NORMALIZE_A_STRINGS': bool(self.normalize_a_strings),
         })
 
-    def _note_gpu_phase(self, stage_name, source=None):
+    def _note_gpu_phase(self, stage_name):
         """Fold the just-finished GPU call's detailed host/event breakdown
         (GpuPhaseProfile, same shape CELF's profiler uses) into `stage_name`'s
         row in the unified profiling table. Call this right after a stage's
         GPU call returns, before the next GPU-heavy call overwrites the
-        engine's `_last_gpu_phase_profile`. `source` defaults to
-        self.gpu_engine; STAGE 3 passes the GeneticRuleEvolver instead, since
-        its GPU time is accumulated across a whole run of generations rather
-        than attached to a single engine call. Silently does nothing when
-        the source has no such data (not profiling, or a MultiGPUEngine/
-        ProcessEngineProxy run that never populated it) -- the coarse
-        per-stage wall time keeps working regardless."""
-        getter = getattr(source if source is not None else self.gpu_engine,
-                          "last_gpu_phase_summary", None)
+        engine's `_last_gpu_phase_profile`. Silently does nothing when the
+        engine has no such data (profiling disabled or process-isolated run) --
+        the coarse per-stage wall time keeps working regardless."""
+        getter = getattr(self.gpu_engine, "last_gpu_phase_summary", None)
         if getter is None:
             return
         try:
@@ -228,7 +213,6 @@ class GPUExtractor:
             for stage_name in (
                 "Bloom filter build", "STAGE 1 — Single Rule Search",
                 "STAGE S — Seed Extraction", "STAGE 2 — Rule Chain Search",
-                "STAGE 3 — Genetic Algorithm",
             ):
                 stage_profiler.note(stage_name, extra="skipped: early exit")
             return _validated_counts()
@@ -428,7 +412,7 @@ class GPUExtractor:
         extra_seeds = [s for s in all_seeds if len(split_rule_chain(s)) <= 1]
         extra_valid = [s for s in extra_seeds if s not in builtin_set]
         rules_phase1 = list(dict.fromkeys(rules + ts_extra_singles + extra_valid))
-        # Stage 2 / GA receive ordinary rules, Bloom-positive A atoms, and a
+        # Stage 2 receive ordinary rules, Bloom-positive A atoms, and a
         # bounded sample of the curated A family. Bloom-positive-only A atoms
         # are biased toward terminal use; the sample allows A operations to
         # participate before later ordinary operators as well.
@@ -532,12 +516,9 @@ class GPUExtractor:
                             )
 
                         # Promote a bounded, deterministic sample of the full
-                        # curated A family for Stage 2/GA. When normalization
-                        # is OFF, the shared atom sampler can now place these
-                        # A rules at any chain index; when ON, it places them
-                        # at the terminal index. This is separate from the
-                        # Stage-S direct-hit count and avoids a 196k-rule GPU
-                        # pool while retaining diverse payloads/positions.
+                        # curated A family for Stage 2. This is separate from
+                        # the Stage-S direct-hit count and avoids a 196k-rule
+                        # GPU pool while retaining diverse payloads/positions.
                         a_chain_atoms = select_a_string_chain_atoms(
                             a_payloads,
                             max_rules=min(8_192, self.stage_s_a_string_max_rules),
@@ -549,15 +530,14 @@ class GPUExtractor:
                             ]))
                             added_a_atoms = len(rules_phase2) - before_a_pool
                             log_info(
-                                f"[A-STRING] Stage-2/GA chain pool: {added_a_atoms:,} "
+                                f"[A-STRING] Stage-2 chain pool: {added_a_atoms:,} "
                                 f"additional curated A atoms (sampled from "
-                                f"{stage_s_rule_count:,}; normalization="
-                                f"{'ON: terminal' if self.normalize_a_strings else 'OFF: any position'})"
+                                f"{stage_s_rule_count:,}; original positions preserved)"
                             )
                         log_info(
                             f"[A-STRING]  {bold(green(str(len(a_string_hits))))} A-string rules "
                             "produced BASE→TARGET Bloom hits; "
-                            f"{bold(cyan(str(len(a_string_hits))))} atoms are eligible for Stage 2 / GA"
+                            f"{bold(cyan(str(len(a_string_hits))))} atoms are eligible for Stage 2"
                         )
                         if a_string_hits:
                             examples = [
@@ -565,10 +545,6 @@ class GPUExtractor:
                                 for rule, hits in a_string_hits.most_common(5)
                             ]
                             log_info("[A-STRING]  Bloom-positive examples: " + " | ".join(examples))
-                        log_info(
-                            "[A-STRING]  GA policy: A-string atoms are eligible for Stage 2 / later GA mutation-crossover; "
-                            "generation-zero A-string seeding is disabled"
-                        )
                     else:
                         log_info("[A-STRING]  No valid A-string payloads selected")
                 elif not self.stage_s_a_string_enabled:
@@ -625,11 +601,8 @@ class GPUExtractor:
                 # ahead of time via the Web UI/API and registered as --seed-rules —
                 # are not covered by the ts_sbd merge above (that only carries live
                 # Stage 0 / in-run Top-N chains). Fold them into sbd too so Stage S
-                # scores them and they reach seed_hits, which is what the genetic
-                # algorithm's initial_population() uses to bias its starting
-                # population toward already-promising chains. Without this, a
-                # pre-generated seed file still reaches STAGE 2's chain search
-                # (via seed_chains) but never influences STAGE 3's seeding.
+                # scores them and includes them in seed_hits so that the
+                # Stage 2 chain search can prioritize promising imported seeds.
                 if seed_chains and not _kb.poll():
                     n_file_injected = 0
                     n_file_total = 0
@@ -667,9 +640,8 @@ class GPUExtractor:
             ts = t1
 
         if _kb.poll():
-            log_warn("[QUIT] Seed extraction complete — skipping Stage 2 and Stage 3")
+            log_warn("[QUIT] Seed extraction complete — skipping Stage 2")
             stage_profiler.note("STAGE 2 — Rule Chain Search", extra="skipped: early exit")
-            stage_profiler.note("STAGE 3 — Genetic Algorithm", extra="skipped: early exit")
             return _validated_counts()
 
         self.params['MAX_CHAIN_DEPTH'] = self.user_max_depth
@@ -684,7 +656,7 @@ class GPUExtractor:
         no_gpu_left = (hasattr(self.gpu_engine, 'engines') and not self.gpu_engine.engines) or \
                       (not hasattr(self.gpu_engine, 'engines') and self.gpu_engine.context is None)
         if no_gpu_left:
-            log_error("[S2]    No usable GPU remaining — skipping STAGE 2 and STAGE 3")
+            log_error("[S2]    No usable GPU remaining — skipping STAGE 2")
 
         if self.user_max_depth > 1 and not _kb.poll() and not no_gpu_left:
             log_section("STAGE 2 — Rule Chain Search")
@@ -708,16 +680,10 @@ class GPUExtractor:
             )
             log_info(
                 f"[A-STRING] Stage-2 atoms available={_a_atoms_s2:,}; "
-                "GA generation-zero A-string seeds=0; later mutation/crossover enabled"
+                "A-string atoms and seed chains retain their original positions"
             )
 
-            if self.genetic and self.user_max_depth >= 2:
-                _min_ga = 120.0
-                _ga_frac = 0.20
-                reserved_ga = max(_min_ga, self.params['TARGET_SECONDS'] * _ga_frac)
-            else:
-                reserved_ga = 0.0
-            remaining = max(0, self.params['TARGET_SECONDS'] - (t1-t0) - reserved_ga)
+            remaining = max(0, self.params['TARGET_SECONDS'] - (t1-t0))
             budget = remaining * self.params['EST_COMBOS_PER_SEC'] * TIME_SAFETY_FACTOR
             depths = list(range(2, self.user_max_depth+1))
             if budget>0 and base_words and depths:
@@ -762,74 +728,5 @@ class GPUExtractor:
             reason = "early exit" if _kb.poll() else ("no usable GPU" if no_gpu_left else "--max-depth 1")
             stage_profiler.note("STAGE 2 — Rule Chain Search", extra=f"skipped: {reason}")
 
-        if self.genetic and self.user_max_depth >= 2 and not _kb.poll() and not no_gpu_left:
-            log_section("STAGE 3 — Genetic Algorithm Rule Evolution")
-            _line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
-            with ActivityHeartbeat(
-                "[STAGE 3] Preparing GA atom pool and ordinary-only generation-zero seeds",
-                interval=1.0, line_mode=_line_mode,
-            ):
-                rule_pool = HashcatRuleValidator.validate_rules_for_gpu(rules_phase2)
-                # A-string atoms remain in rule_pool (rules_phase2) and can be
-                # discovered by GA mutation/crossover, but are intentionally not
-                # promoted into generation-zero hot seeds. Earlier priority seeding
-                # displaced ordinary high-value rules and reduced GA exploration.
-                hot_rules = rank_ga_hot_rules_without_a_strings(single)
-            _a_pool_rules = sum(1 for _rule in rule_pool if contains_a_string_operator(_rule))
-            _a_seed_hits = sum(1 for _rule in seed_hits if contains_a_string_operator(_rule))
-            _ordinary_seed_hits = len(seed_hits) - _a_seed_hits
-            log_info(
-                f"[S3]    Rule pool: {len(rule_pool):,} atoms "
-                f"({_a_pool_rules:,} A-string); generation-zero hot seeds={len(hot_rules):,} ordinary-only"
-            )
-            log_info(
-                f"[S3]    A-string GA policy: generation-zero A seeds=0; "
-                f"A-containing seed-hit chains excluded={_a_seed_hits:,}; "
-                f"Bloom-positive A atoms retained for later mutation/crossover"
-            )
-            log_info(f"[S3]    Ordinary seed-hit chains available: {_ordinary_seed_hits:,}")
-            t_now = time.time()
-            remaining = max(0.0, self.params['TARGET_SECONDS'] - (t_now - t0))
-            if self.genetic and self.user_max_depth >= 2:
-                _min_ga = 120.0
-                _ga_frac = 0.20
-                reserved_ga = max(_min_ga, self.params['TARGET_SECONDS'] * _ga_frac)
-            else:
-                reserved_ga = 0.0
-            ga_budget = remaining + reserved_ga
-            if ga_budget < 5.0:
-                log_warn(f"[S3]    Only {ga_budget:.1f}s available — consider raising --target-hours")
-            else:
-                log_info(f"[S3]    Budget: {bold(f'{ga_budget:.0f}s')}")
-            known_set = set(all_counts.keys())
-            # Stage 3 now fans out across every active GPU the same way Stage 1/2/Seed
-            # do (see GeneticRuleEvolver.evaluate_population) — pass the MultiGPUEngine
-            # itself instead of unwrapping to engines[0]. Make sure every engine has
-            # its bloom filter / rules / kernel ready first (Stage 2 only does this
-            # for engines[1:] when it itself splits across GPUs; if e.g. Stage 2 was
-            # skipped or ran single-GPU for some reason, secondary engines could
-            # otherwise be unprepared here).
-            if isinstance(self.gpu_engine, MultiGPUEngine) and len(self.gpu_engine.engines) > 1:
-                # Ensure devices have Bloom + compiled kernels, but defer the
-                # atomic-rule upload until each GA population batch is known.
-                # That keeps the large curated A-string inventory out of every
-                # worker's persistent rule buffer; each worker uploads only
-                # the tokens actually used by its current population slice.
-                for eng in self.gpu_engine.engines:
-                    self.gpu_engine._ensure_engine_ready(eng, bloom_filter, None)
-                self.gpu_engine._prune_disabled()
-            evolver = GeneticRuleEvolver(self.gpu_engine, base_words, rule_pool, self.user_max_depth,
-                                         pop_size=self.genetic_pop, elite_frac=self.genetic_elite,
-                                         seed_hits=seed_hits, known_rules=known_set,
-                                         normalize_a_strings=self.normalize_a_strings)
-            with stage_profiler.track("STAGE 3 — Genetic Algorithm", unit="gen") as _s3t:
-                ga_hits = evolver.evolve(hot_rules, self.genetic_generations, ga_budget)
-                _s3t.set_count(self.genetic_generations)
-                self._note_gpu_phase("STAGE 3 — Genetic Algorithm", source=evolver)
-            before = len(all_counts)
-            all_counts.update(ga_hits)
-            new_from_ga = len(all_counts)-before
-            truly_novel = sum(1 for r in ga_hits if r not in known_set)
-            log_info(f"[S3]    {bold(cyan(str(new_from_ga)))} net new rules from STAGE 3  ({bold(green(str(len(ga_hits))))} total GA hits, {bold(cyan(str(truly_novel)))} genuinely novel)")
 
         return _validated_counts()

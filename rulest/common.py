@@ -33,7 +33,7 @@ from utilities.hashcat_rule_validation import (
     validate_rule_for_gpu as _shared_validate_rule_for_gpu,
 )
 
-# One shared tqdm format for word/rule search, GA, and minimization.
+# One shared tqdm format for word/rule search and minimization.
 STANDARD_PROGRESS_BAR_FORMAT = "{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}] {postfix}"
 
 os.environ.setdefault('PYOPENCL_COMPILER_OUTPUT', '0')
@@ -44,7 +44,7 @@ def set_global_seed(seed):
     the same --seed/-S on the same base/target wordlists produce byte-identical
     output.
 
-    This seeds the stdlib `random` module (used throughout genetic.py and for
+    This seeds the stdlib `random` module (used for
     the hot/valid chain sampling in gpu_engine.py) and numpy's global RNG
     (used wherever a module does `np.random...` instead of a local
     `Generator`). It is deliberately idempotent and side-effect-free when
@@ -572,7 +572,7 @@ class HashcatRuleValidator:
     @staticmethod
     def validate_rule_for_gpu(rule_str):
         # Single choke point used by every stage (Stage 0/1 atomic generation,
-        # token_strip, genetic, rulestripper, topn_seedgen, celf_seed_rules).
+        # token_strip, rulestripper, topn_seedgen, celf_seed_rules).
         # Checked here, outside the lru_cache'd impl below, so the optional
         # --exclude-aggressive-truncation toggle takes effect everywhere a
         # rule is validated, with no per-call-site changes needed, and

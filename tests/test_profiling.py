@@ -1,5 +1,5 @@
 """Unit tests for rulest.profiling.StageProfiler: the single-flag, per-stage
-wall-clock profiling table added to the extraction pipeline (STAGE 0-3,
+wall-clock profiling table added to the extraction pipeline (STAGE 0-2,
 bloom build, minimize, selection/CELF) and gpu_engine.py's CELF summary
 string that gets folded into it.
 
@@ -89,9 +89,9 @@ class TestGpuPhaseProfileAccumulation:
             assert fragment in s
 
     def test_summary_can_be_folded_into_stage_table_via_note(self, profiler, capsys):
-        """The real integration point: gpu_engine.py / genetic.py build a
+        """The real integration point: gpu_engine.py builds a
         GpuPhaseProfile, extractor.py reads .summary() and hands it to
-        stage_profiler.note() for STAGE 1/S/2/3 and the bloom build, exactly
+        stage_profiler.note() for STAGE 1/S/2 and the bloom build, exactly
         like selection.py already does for CELF."""
         gp = GpuPhaseProfile()
         gp.add_call(items=100, host_alloc=0.01, host_enqueue=0.02, wait=0.03,

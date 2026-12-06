@@ -77,7 +77,11 @@
       const data = await response.json();
       if (requestId !== requestSequence) return;
       if (response.status === 401) {
-        window.location.replace('/');
+        if (typeof window.handleUnauthorizedResponse === 'function') {
+          await window.handleUnauthorizedResponse();
+        } else {
+          setStatus('Your session could not be verified. Reload or sign in manually when ready.', true);
+        }
         return;
       }
       if (!response.ok) throw new Error(data.error || 'Rule could not be applied.');

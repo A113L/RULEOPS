@@ -357,7 +357,7 @@ def test_minimizer_bypasses_the_large_process_local_rule_lru_cache():
     assert result == Counter({"l": 1})
     assert cached_applier.cache_info().currsize == 0
 
-    # The GA public helper retains its historical cached behavior.
+    # The standalone signature helper can still opt into the shared cache.
     minimize_module.compute_rule_signature_hash("l", ["AbC"])
     assert cached_applier.cache_info().currsize > 0
     cached_applier.cache_clear()

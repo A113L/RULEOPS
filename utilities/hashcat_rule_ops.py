@@ -149,6 +149,31 @@ def apply_hashcat_string_insert(data: Iterable[int], atom: str) -> list[int]:
     return source[:offset] + list(payload) + source[offset:]
 
 
+def format_rule_result_bytes(data: bytes | bytearray | Iterable[int]) -> str:
+    """Render raw Hashcat result bytes without corrupting UTF-8 or hiding bytes.
+
+    Valid UTF-8 sequences are shown as Unicode (including emoji). Invalid
+    bytes are rendered explicitly as ``\\xNN``. Literal backslashes are
+    doubled so displayed escapes cannot be confused with source text.
+    This is a display helper only; callers must retain the original bytes for
+    comparisons, hashing and Hashcat execution.
+    """
+    raw = bytes(data)
+    decoded = raw.decode("utf-8", errors="surrogateescape")
+    output: list[str] = []
+    for char in decoded:
+        codepoint = ord(char)
+        if 0xDC80 <= codepoint <= 0xDCFF:
+            output.append(f"\\x{codepoint - 0xDC00:02X}")
+        elif char == "\\":
+            output.append("\\\\")
+        elif not char.isprintable() and char not in "\t ":
+            output.extend(f"\\x{value:02X}" for value in char.encode("utf-8"))
+        else:
+            output.append(char)
+    return "".join(output)
+
+
 
 # Printable, non-whitespace ASCII delimiters accepted by Hashcat's A-string
 # grammar. Backslash is deliberately excluded because it introduces escapes.

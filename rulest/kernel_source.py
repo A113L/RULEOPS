@@ -54,7 +54,7 @@ class GPUCompatibleRulesGenerator:
             # HashcatRuleValidator.validate_rule_for_gpu() is the actual choke
             # point that drops x/O/' rules below (it checks the same flag),
             # so every stage downstream of this static atomic pool -- Stage S,
-            # Stage 2/3, genetic, token_strip, CELF -- already never sees
+            # Stage 2, token_strip, CELF -- already never sees
             # them. This count is just for an accurate log line here, at the
             # earliest point in the pipeline.
             excluded = sum(1 for r in rules if is_aggressive_truncation_rule(r))
@@ -591,7 +591,7 @@ __kernel void find_rule_chains_gpu(
     }}
 }}
 
-// Count-only variant for Stage S, Stage 2 and Stage 3 exact verification.
+// Count-only variant for Stage S and Stage 2 exact verification.
 // It applies the same chain semantics and Bloom membership test as
 // find_rule_chains_gpu, but updates one compact counter per chain instead of
 // emitting a record for every hit. Avoiding local barriers is intentional:
@@ -632,127 +632,6 @@ __kernel void count_rule_chains_gpu(
             for (int i = 0; i < wl && same; i++) if (cur[i] != wp[i]) same = 0;
             if (!same && bloom(bf, cur, cl_)) atomic_inc(counts + ci);
         }}
-    }}
-}}
-
-// Stage-3 GA bitmap evaluator. It keeps exact per-word hit identity on the GPU
-// but writes one bit per (chain, BASE word), instead of emitting a textual
-// record and word index for every Bloom-positive hit. This removes the
-// MAX_CHAINS_TO_FIND result cap and the per-hit host decoding/grouping path.
-__kernel void bitmap_rule_chains_gpu(
-    __global const unsigned char *bw, __global const int *bo, __global const int *bl,
-    __global const unsigned char *rs, __global const int *ro, __global const int *rl,
-    __global const int *cseq, __global const int *cdep,
-    __global const uchar *bf, const int word_start, const int nw,
-    const int nc, const int mcd, const int bitmap_words,
-    __global volatile uint *hit_bits)
-{{
-    int wi = word_start + (int)get_global_id(0);
-    int ci = (int)get_global_id(1);
-    if (ci >= nc || wi >= word_start + nw) return;
-
-    int wl = bl[wi];
-    if (wl <= 0 || wl >= MAX_OUTPUT_LEN) return;
-
-    uchar cur[MAX_OUTPUT_LEN];
-    __global const uchar *word = bw + bo[wi];
-    for (int i = 0; i < wl; i++) cur[i] = word[i];
-    cur[wl] = '\0';
-
-    int cl = wl;
-    int dep = cdep[ci];
-    if (dep < 1 || dep > mcd) return;
-    for (int d = 0; d < dep; d++) {{
-        int ri = cseq[ci * mcd + d];
-        if (ri < 0) return;
-        int rlen = rl[ri];
-        if (rlen <= 0 || rlen >= MAX_RULE_LEN) return;
-        int nl = 0;
-        apply(rs + ro[ri], rlen, cur, cl, cur, &nl);
-        if (nl <= 0 || nl >= MAX_OUTPUT_LEN) return;
-        cl = nl;
-        cur[cl] = '\0';
-    }}
-
-    int same = (cl == wl);
-    for (int i = 0; i < wl && same; i++) if (cur[i] != word[i]) same = 0;
-    if (same || !bloom(bf, cur, cl)) return;
-
-    uint row_offset = (uint)ci * (uint)bitmap_words;
-    uint bit_word = (uint)wi >> 5;
-    uint bit_mask = 1U << ((uint)wi & 31U);
-    atomic_or((volatile __global int *)(hit_bits + row_offset + bit_word), (int)bit_mask);
-}}
-
-// GA bitmap evaluator with work-group packing. Every lane evaluates one BASE
-// word for the same chain, stores a 0/1 result in a tiny local array, and one
-// lane packs each group of 32 flags into a unique uint bitmap word. Unlike the
-// atomic variant above, each output uint has exactly one writer, so this path
-// needs no global atomic operation and writes every bitmap word (including
-// zero words) directly. That also removes the separate bitmap memset pass.
-__kernel void bitmap_rule_chains_grouped_gpu(
-    __global const unsigned char *bw, __global const int *bo, __global const int *bl,
-    __global const unsigned char *rs, __global const int *ro, __global const int *rl,
-    __global const int *cseq, __global const int *cdep,
-    __global const uchar *bf, const int word_start, const int nw,
-    const int nc, const int mcd, const int bitmap_words,
-    __local uchar *lane_hits,
-    __global uint *hit_bits)
-{{
-    const uint lid = (uint)get_local_id(0);
-    const uint local_size = (uint)get_local_size(0);
-    const uint packs_per_group = local_size >> 5;
-    const uint group_word_start = (uint)word_start + (uint)get_group_id(0) * local_size;
-    const int wi = (int)(group_word_start + lid);
-    const int ci = (int)get_global_id(1);
-    uchar hit = 0;
-
-    // Do not return before the barrier: padded BASE lanes must participate in
-    // the local pack, and invalid candidates simply contribute a zero bit.
-    if (ci < nc && wi < word_start + nw) {{
-        const int wl = bl[wi];
-        if (wl > 0 && wl < MAX_OUTPUT_LEN) {{
-            uchar cur[MAX_OUTPUT_LEN];
-            __global const uchar *word = bw + bo[wi];
-            for (int i = 0; i < wl; i++) cur[i] = word[i];
-            cur[wl] = '\0';
-
-            int cl = wl;
-            const int dep = cdep[ci];
-            int valid = (dep >= 1 && dep <= mcd);
-            for (int d = 0; d < dep && valid; d++) {{
-                const int ri = cseq[ci * mcd + d];
-                if (ri < 0) {{ valid = 0; break; }}
-                const int rlen = rl[ri];
-                if (rlen <= 0 || rlen >= MAX_RULE_LEN) {{ valid = 0; break; }}
-                int nl = 0;
-                apply(rs + ro[ri], rlen, cur, cl, cur, &nl);
-                if (nl <= 0 || nl >= MAX_OUTPUT_LEN) {{ valid = 0; break; }}
-                cl = nl;
-                cur[cl] = '\0';
-            }}
-
-            if (valid) {{
-                int same = (cl == wl);
-                for (int i = 0; i < wl && same; i++) if (cur[i] != word[i]) same = 0;
-                if (!same && bloom(bf, cur, cl)) hit = 1;
-            }}
-        }}
-    }}
-
-    lane_hits[lid] = hit;
-    barrier(CLK_LOCAL_MEM_FENCE);
-
-    // The host chooses a local size divisible by 32. The first local_size/32
-    // lanes each pack one disjoint group of 32 input flags into one uint.
-    if (lid < packs_per_group) {{
-        const uint first = lid << 5;
-        uint mask = 0;
-        for (uint bit = 0; bit < 32; bit++)
-            mask |= ((uint)(lane_hits[first + bit] != 0)) << bit;
-        const uint bitmap_index = (group_word_start >> 5) + lid;
-        if (ci < nc && bitmap_index < (uint)bitmap_words)
-            hit_bits[(uint)ci * (uint)bitmap_words + bitmap_index] = mask;
     }}
 }}
 

@@ -24,7 +24,6 @@ def reset_stage_state():
 def test_startup_enabled_disabled_summary_does_not_claim_active_phase():
     assert app.detect_active_stage("STAGE 0 : enabled — CPU exact-match") is None
     assert app.detect_active_stage("STAGE 1 : enabled — single-rule GPU sweep") is None
-    assert app.detect_active_stage("STAGE 3 : disabled — genetic algorithm") is None
 
 
 def test_real_phase_section_headings_are_detected():
@@ -32,7 +31,6 @@ def test_real_phase_section_headings_are_detected():
     assert app.detect_active_stage("│ STAGE S — SEED EXTRACTION") == "Stage S · Built-in Seeds"
     assert app.detect_active_stage("│ STAGE 1 — SINGLE RULE SEARCH") == "Stage 1 · Single-rule GPU sweep"
     assert app.detect_active_stage("│ STAGE 2 — RULE CHAIN SEARCH") == "Stage 2 · Rule-chain search"
-    assert app.detect_active_stage("│ STAGE 3 — GENETIC ALGORITHM RULE EVOLUTION") == "Stage 3 · Genetic Algorithm"
 
 
 def test_live_subphase_markers_are_detected():
@@ -40,7 +38,6 @@ def test_live_subphase_markers_are_detected():
     assert app.detect_active_stage("[CELF] GPU recompute | recovered=2,000") == "Rule Selection · CELF"
     assert app.detect_active_stage("POST-PROCESSING — Signature-Based Functional Minimization") == "Minimization"
     assert app.detect_active_stage("[MINIMIZE] Candidates : 20,000") == "Minimization"
-    assert app.detect_active_stage("[S3] pop=200 max_gen=50 elite=15%") == "Stage 3 · Genetic Algorithm"
 
 
 def test_minimization_done_message_is_not_misread_as_run_completion():

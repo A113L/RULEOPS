@@ -13,7 +13,7 @@ from utilities.hashcat_rule_validation import (
     RULEST_GPU_OPERATORS,
     parse_hashcat_rule,
 )
-from utilities.hashcat_rule_ops import parse_hashcat_string_insert
+from utilities.hashcat_rule_ops import parse_hashcat_string_insert, format_rule_result_bytes
 from rulest.common import _py_apply_single_rule
 
 RULE_HELPER_OPERATORS = frozenset(RULEST_GPU_OPERATORS | NTH_REPLACE_OPS)
@@ -103,15 +103,12 @@ def apply_hashcat_rule(word: str, rule: str) -> dict:
 
     current = word
     steps = []
-    prefer_utf8_display = False
 
     def display_value(value: str) -> str:
-        if prefer_utf8_display:
-            try:
-                return value.encode("latin-1").decode("utf-8")
-            except (UnicodeEncodeError, UnicodeDecodeError):
-                pass
-        return value
+        # The CPU interpreter's Latin-1 string is a lossless byte carrier, not
+        # user-facing text. Decode valid UTF-8 (emoji included) and expose only
+        # genuinely invalid bytes as \xNN; never re-encode or mutate the bytes.
+        return format_rule_result_bytes(value.encode("latin-1"))
 
     for operator, args in parsed.signatures:
         predicted = _predicted_length(operator, args, len(current))
@@ -121,14 +118,6 @@ def apply_hashcat_rule(word: str, rule: str) -> dict:
                 "shorten the word or use a less expansive rule."
             )
         command = operator + args
-        if operator == "A":
-            _position, inserted = parse_hashcat_string_insert(command)
-            if any(byte >= 0x80 for byte in inserted):
-                try:
-                    inserted.decode("utf-8")
-                    prefer_utf8_display = True
-                except UnicodeDecodeError:
-                    pass
         transformed = _py_apply_single_rule(command, current)
         if transformed is None:
             raise ValueError(f"RULEOPS could not execute command {operator!r} with its supplied arguments.")

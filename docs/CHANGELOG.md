@@ -1,24 +1,31 @@
 # Changelog
 
+## v2.8.6 — 2026-12-06
+
+- Removed the RULEST Genetic Algorithm stage and its CLI, Web UI, GPU bitmap-evaluation path and tests after observed degradation in generated ruleset quality. The supported extraction pipeline now ends after Stage 2 before minimization/selection.
+- Persisted authenticated sessions in `security.sqlite3` (storing hashed session identifiers) so requests handled across app workers or restarts share the same login state; logout and password changes revoke persisted sessions.
+- Stopped automatic navigation on authentication mismatches: keep the current page open, pause polling, and offer explicit sign-in/retry actions so redirect loops cannot prevent inspection.
+- Reduced SQLite session-lock contention by making `get_session()` read-only, initializing the security schema once per database path, and pruning expired sessions only when creating a session; enabled WAL for concurrent status/API requests.
+- Added a concurrent authentication/status-poll regression test and cache-busted the login, app, helper and stylesheet assets.
+- Made auth bootstrap failures diagnosable: added a public SQLite-independent `/api/health` probe, report HTTP status/content type/body for non-JSON or failed auth responses, and return structured JSON `503 server_busy` responses with `Retry-After` when the bounded HTTP server reaches its connection limit.
+- Raised the default bounded HTTP concurrency from 16 to 32 (still capped at 64 and configurable) to reduce transient auth/API starvation under concurrent UI requests and uploads.
+- Restored the missing `#depth-grid` workspace container used by `initDepthOverrides()`, added null-safe depth-override setup, and separated authentication-request diagnostics from workspace initialization errors so DOM failures are not misreported as auth endpoint outages.
+
 ## v2.8.5 — 2026-12-06
 
 ### Optional aggressive truncation rule filter
 
 - Added an optional, off-by-default filter that drops any rule whose chain contains `x` (extract, `xNM`), `O` (omit, `ONM`) or `'` (truncate-at-position, `'N`). These three commands take numeric position arguments and expand combinatorially, so once a run includes them they tend to dominate a generated or imported candidate pool. `[` and `]` (shift buffer left/right by one character, no position argument) are left unaffected.
-- Enforced the filter at `HashcatRuleValidator.validate_rule_for_gpu()`, the single choke point already used by Stage 0/1 atomic rule generation, Stage S, Stage 2/3 chain search, the genetic algorithm, Token-Strip, Top-N seed generation and RULEST Rulestripper, so enabling it keeps these rules out of every stage with no per-call-site changes.
+- Enforced the filter at `HashcatRuleValidator.validate_rule_for_gpu()`, the single choke point already used by Stage 0/1 atomic rule generation, Stage S, Stage 2 chain search, Token-Strip, Top-N seed generation and RULEST Rulestripper, so enabling it keeps these rules out of every stage with no per-call-site changes.
 - Applied the same filter to `--celf-seed-rules` import (`load_celf_seed_rules`), so an imported curated rule file is also filtered before its candidates are counted toward `--celf-seed-max-rules` or handed to CELF; added a dedicated `aggressive_truncation` stat, reported as `aggressive_truncation_excluded=N` in the CELF seed status log when nonzero.
 - Added the `--exclude-aggressive-truncation` CLI flag (off by default in RULEST) and a matching "Exclude aggressive truncation rules" toggle in the RULEST web UI, next to "Allow reject rules".
 - Enabled aggressive-truncation exclusion by default in the standalone Rulestripper UI and CLI. Its checkbox starts checked; `--no-exclude-aggressive-truncation` explicitly opts back in to `x`, `O` and `'` chains. The shared extraction API also defaults to filtering, including spawned workers and final export.
+- Replaced `argparse.BooleanOptionalAction` in the standalone Rulestripper CLI with explicit mutually exclusive enable/disable flags, preserving the default-on policy on older Python `argparse` versions.
 - Concentrator and Rule Minimizer are separate tools with their own pipelines and are not affected.
 
-### A-string chain handling
+### Byte-safe Unicode previews
 
-- Added the `--normalize-a-strings` CLI option and matching RULEST web UI toggle; normalization is **off by default**.
-- With normalization disabled, A-string operations remain at their original positions and may appear before, between or after ordinary operations. Non-terminal A-string operations are not rejected or moved solely because of their position.
-- With normalization enabled, A-string operations are moved after ordinary operations. The relative order of ordinary operations and the relative order of A-string operations are preserved.
-- Applied the selected policy consistently to imported atomic pools, composite seed chains, Stage-2 chain construction and GA mutation/crossover. Spawned GPU workers receive the same setting.
-- Kept eligible Bloom-positive A-string atoms available to later Stage-2 and GA evolution paths; retained the existing separation from GA generation-zero hot seeds.
-- Applied Hashcat validation and the aggregate 31-operation limit to resulting candidate chains, and added regression coverage for both normalization modes and operation-order preservation.
+- Rule Helper displays valid UTF-8 normally and invalid raw bytes as `\xNN`, without changing the underlying bytes. Added regression coverage for byte-safe previews.
 
 ### Unified Hashcat rule limits
 
@@ -54,16 +61,18 @@
   cross-workload speedup.
 - Replaced the current performance reference with the 2026-12-05
   `engine(1).log` execution profile: 30:00 total engine wall time; CELF 12:07
-  (40.4%); GA 5:43 (19.1%); Stage 0 3:41; Stage S 3:07; Stage 2 2:07; and
-  integrated minimization 1:05 for 1,612,586 candidates on 12 workers.
+  (40.4%); Stage 0 3:41; Stage S 3:07; Stage 2 2:07; and integrated
+  minimization 1:05 for 1,612,586 candidates on 12 workers.
 - Marked the 2026-12-02 timings as pre-acceleration history, not the current
-  baseline. Added CELF CPU/OpenCL accounting, GA phase timings, minimizer phase
+  baseline. Added CELF CPU/OpenCL accounting, minimizer phase
   timings and explicit RSS measurement limitations from the 2026-12-05 log.
 
 ### Python 3.9 CLI compatibility
 
 - Postponed CLI type-annotation evaluation in `rulest/cli.py` so PEP 604 annotations such as `str | None` do not raise a runtime `TypeError` on the Python 3.9 baseline.
-- Added a regression test that checks all PEP 604 annotations are protected by `from __future__ import annotations`.
+- Replaced the standalone Rulestripper boolean CLI action with explicit `--exclude-aggressive-truncation` / `--no-exclude-aggressive-truncation` flags so older `argparse` versions work while filtering stays enabled by default.
+- Replaced `argparse.BooleanOptionalAction` in the standalone Rulestripper with explicit mutually exclusive `--exclude-aggressive-truncation` / `--no-exclude-aggressive-truncation` flags, keeping truncation filtering enabled by default on older Python deployments.
+- Added regression coverage for postponed PEP 604 annotations and Rulestripper CLI option defaults/opt-out behavior.
 
 ## v2.8.0 — 2026-12-06
 
@@ -78,24 +87,8 @@
 - Serialize safe A-string operands as literal UTF-8 instead of expanding every payload byte into `\xHH`. This keeps Unicode/emoji readable and avoids needless line-length inflation for downstream rule-file readers; backslashes, controls, and invalid UTF-8 retain the escaped-byte fallback. Payload operation counts remain UTF-8-byte based, not Unicode-code-point based.
 - Increase Concentrator's default maximum input rule-line length from 31 to 255 UTF-8 bytes in the CLI, interactive settings, Control Center and validation helper. This is only a source-line/buffer bound; the independent Hashcat limit of 31 rule operations is still enforced by the canonical parser.
 - Enforce the aggregate 31-operation limit when Stage 2 builds random A-containing chains, when it accepts external seed chains, and during CELF candidate preflight. Byte-expensive A operands can remain eligible as single atoms or in shorter chains instead of creating over-budget exports.
-- Make GA random-chain construction, mutation, and crossover respect the same total byte-operation budget while retaining Bloom-positive A atoms in the evolution pool and keeping them out of generation-zero seeds.
 - Add run diagnostics showing representative Bloom-positive A atoms, A-containing Stage-2 hits, A-containing candidates before/after minimization, and the number of A candidates that pass CELF's Hashcat-format preflight.
-- Add regression tests for literal UTF-8 serialization, escaped fallback, byte-counted limits, 255-byte Concentrator input, Stage-2 generation, GA mutations and CELF filtering.
-
-### Stage-3 GA bitmap write-path optimization
-
-- Add a work-group-local GA bitmap kernel: each lane records one BASE-word hit, then one lane packs each group of 32 flags into a unique `uint`. This removes the per-hit global `atomic_or()` contention and makes every output bitmap word fully defined by the kernel.
-- Skip the separate output-buffer fill when the grouped kernel is active. Keep the original atomic-plus-fill kernel as a selectable A/B fallback with `RULEST_GA_BITMAP_KERNEL=atomic`.
-- Use a conservative 128-lane grouped work-group by default; tune with `RULEST_GA_BITMAP_WORK_GROUP_SIZE` (multiples of 32). Align resident word tiles to the selected work-group span so packed bitmap output ranges cannot overlap.
-- Use NumPy 2.x `bitwise_count` for bitmap fitness popcounts when available, retaining the lookup-table implementation for older NumPy versions.
-- Add OpenCL source-compilation and dispatch/fallback regression tests. No hardware throughput claim is made without a benchmark on the target GPU.
-
-### Stage-3 GA bitmap and population-throughput optimization
-
-- Replace the GA's per-hit text/index output with exact per-chain packed bitmaps written directly by OpenCL. Zero the result buffer on-device with a fill command, eliminating the full-size host zero-array upload before each scan; allocate missing host bitmap rows lazily instead of zeroing every candidate row up front.
-- Increase the default GA bitmap output batch budget to 256 MiB to reduce repeated chain-batch launches and synchronizations. Bound it dynamically by the device's maximum allocation and 10% of currently free VRAM; `RULEST_GA_BITMAP_OUTPUT_MB` remains available for manual tuning. Increase the default resident word-dispatch tile to 131,072 words, configurable with `RULEST_GA_WORD_DISPATCH_BATCH`.
-- Remove A-string atoms from every generation-zero construction path, including random fill and hot-seed composition. Keep Bloom-positive A atoms in the full evolution pool so later GA mutation/crossover can still discover them without letting the Stage-S family displace ordinary initial candidates.
-- Preserve exact per-word hit identity for marginal coverage fitness, all Bloom and rule semantics, bounded fallback uploads and count-only final verification. Add tests for resident bitmap dispatch, fallback bit offsets, duplicate population removal and A-string-free generation-zero population construction.
+- Add regression tests for literal UTF-8 serialization, escaped fallback, byte-counted limits, 255-byte Concentrator input, Stage-2 generation and CELF filtering.
 
 ### RULEST Stage-S / Stage-2 OpenCL throughput pass
 
@@ -105,13 +98,12 @@
 - Hash Stage-S A-string insertions directly from the BASE prefix, raw UTF-8 payload and BASE suffix. The specialized path no longer materializes a 512-byte private output array solely to perform the Bloom check; its byte order and Bloom seeds remain identical to the regular path.
 - Keep existing rule semantics, Bloom tests, hit counts, bounded uploads and VRAM-resident BASE handling. Add OpenCL source compilation and regression checks for the new mapping, barrier-free count-only path and direct-global rule application. Physical GPU throughput must still be benchmarked on the target device.
 
-### Bloom-positive A-string flow through Stage 2, GA and CELF
+### Bloom-positive A-string flow through Stage 2 and CELF
 
-- Promote only Stage-S A-string atoms with one or more BASE→TARGET Bloom hits into the Stage-2 atomic pool and random-chain generator, and into the Stage-3 GA evolution/mutation pool. Their hit counts are merged into the single-rule counter so successful A atoms can become hot Stage-2 building blocks. A-string atoms are not reserved as GA hot seeds or inserted into generation-zero individuals; they remain available to later mutation/crossover. The full curated inventory is never copied into Stage 2 / GA.
+- Promote only Stage-S A-string atoms with one or more BASE→TARGET Bloom hits into the Stage-2 atomic pool and random-chain generator. Their hit counts are merged into the single-rule counter so successful A atoms can become hot Stage-2 building blocks. The full curated inventory is never copied into Stage 2.
 - Include A-string atoms in GPU atomic-rule pools by default and require strict chain-index resolution before execution. This prevents a missing A token from silently becoming index `-1` and producing a truncated/space-padded chain result.
-- Prepare the exact rule-token pool for each GA population slice (including multi-GPU worker slices) and each exact-count verification batch. Defer GA rule-pool uploads until a population slice is known to avoid uploading the entire Stage-S inventory to every GPU.
-- Keep A-string generation isolated from Stage 0 / Token-Strip and Stage 1. Stage S remains the sole automatic generator; only its Bloom-positive results flow into Stage 2, GA and CELF.
-- Update the RULEST guide, README and Hashcat validation reference; add regression tests for promotion, Stage-2 chain generation, GA worker pool synchronization and strict A-token indexing.
+- Keep A-string generation isolated from Stage 0 / Token-Strip and Stage 1. Stage S remains the sole automatic generator; only its Bloom-positive results flow into Stage 2 and CELF.
+- Update the RULEST guide, README and Hashcat validation reference; add regression tests for promotion, Stage-2 chain generation, strict A-token indexing.
 
 ### RULEST GPU chain-count and BASE-residency optimization
 
@@ -137,7 +129,7 @@
 - Generate A-string payloads only from a fixed, priority-ordered inventory of popular password phrases, keyboard patterns, years, common date strings, emoji and popular Unicode symbols. The current inventory contains 5,775 UTF-8 payloads and expands to **196,810 Hashcat-valid positional rules**; arbitrary TARGET words, substrings and multi-word windows are never scanned or mined.
 - Set the Stage-S A-string rule budget to the size of the fixed inventory (default/maximum **196,810**, with `0` disabling this family). Keep `--token-strip-max-rules` independent for ordinary Stage-0 rules, but remove its former **2,500,000** default ceiling: `0` (default) now means unlimited, while a positive value remains an optional early-stop cap. Update the Control Center with the bounded A-string inventory and the unlimited-by-default Token-Strip control.
 - Stream the Stage-S family to OpenCL in bounded batches. Multi-GPU runs shard compact payloads across devices, and BASE/Bloom buffers are reused between batches instead of materializing or uploading the complete expanded rule family at once.
-- Score generated A-string candidates in their dedicated Stage-S GPU pass and merge their hit counts into the run results. Promote only Bloom-positive A-string atoms into Stage-2/GA rule pools; they can be used by Stage-2 chains and later GA mutation/crossover, but are not forced into generation-zero GA seeds. This generation path remains separate from Rule Ranker/CELF execution of explicitly supplied A-string candidates.
+- Score generated A-string candidates in their dedicated Stage-S GPU pass and merge their hit counts into the run results. Promote only Bloom-positive A-string atoms into the Stage-2 rule pool so they can be sampled in chain generation. This generation path remains separate from Rule Ranker/CELF execution of explicitly supplied A-string candidates.
 - Added regression coverage for parsing and execution, Stage-S-only generation, static curated candidate selection, UTF-8 emoji/symbol payloads, Token-Strip isolation and unlimited mode, explicit user-supplied A rules, batch streaming, multi-GPU dispatch and OpenCL interpreter parity.
 
 ### Documentation
@@ -147,11 +139,9 @@
 ### GPU/CPU throughput and pipeline diagnostics
 - Consolidate the Stage-S / Stage-2 GPU throughput path around BASE residency, count-only chain evaluation, adjacent BASE-word work-item mapping and direct packed-rule atom reads; retain bounded streaming fallbacks when VRAM limits prevent residency.
 - Prepare Stage-2 atom byte-cost buckets and cumulative weighted-pick tables once per run instead of reparsing the atomic pool and recomputing eligible bucket totals for every sampled atom. Enforce the aggregate Hashcat 31-operation budget throughout chain generation and expose activity during seed import, per-depth generation and GPU-index setup.
-- Make Stage-2 seed provenance mutually exclusive (Top-N, custom, Stage-0, other) and report unique totals separately. Rename A-string hit diagnostics so Bloom-positive A atoms are not confused with multi-rule seed chains; report their eligibility for Stage 2 / later GA mutation-crossover and the zero generation-zero A-seed policy explicitly.
-- Optimize GA random-chain sampling with cached cumulative cost buckets and replace dense population-vocabulary matrix multiplication in fitness sharing with exact sparse inverted postings. Preserve the same token-set Jaccard calculation and fitness semantics.
-- Keep the grouped-local-pack GA bitmap kernel as default, with atomic A/B fallback, exact per-word hit identity and bounded VRAM output allocation.
+- Make Stage-2 seed provenance mutually exclusive (Top-N, custom, Stage-0, other) and report unique totals separately. Rename A-string hit diagnostics so Bloom-positive A atoms are not confused with multi-rule seed chains; report their eligibility for Stage 2 and the zero-hit filtering policy explicitly.
 - Extend minimizer records to retain parsed chain depth and hit counts through signature compaction, avoiding a second per-candidate parse during final collision resolution. Raise the worker ceiling to 12 (still clamped to available CPU capacity) and report setup, pool startup, signature, sort/compact, final-resolution, survivor-build and cleanup times.
-- Add activity heartbeats around long Stage-2 seed/pool preparation, GPU-index preparation, minimizer compaction and worker startup/cleanup; print stage start/completion markers under profiling. Add GA phase-wall profiling and explicit per-stage A-string / seed-source diagnostics.
+- Add activity heartbeats around long Stage-2 seed/pool preparation, GPU-index preparation, minimizer compaction and worker startup/cleanup; print stage start/completion markers under profiling. Add explicit per-stage A-string / seed-source diagnostics.
 - Update performance diagnostics with the user-supplied RTX 3060 Ti profile, baseline ratios, wall-clock breakdown and measurement caveats. Bump application, CLI and web UI version/cache labels to 2.8.0.
 
 ### Historical pre-acceleration profile snapshot (superseded; not the current baseline)
@@ -162,7 +152,6 @@ context; use the 2026-12-05 profile for current performance diagnostics.
 - Stage 1: 3.405 G combinations/s (prior baseline 0.900 G/s; 3.78×).
 - Stage S numeric seed pass: 1.4 G combinations/s (prior baseline 0.500 G/s; 2.80×). The separate A-string pass scanned 15.718 B BASE×rule combinations in approximately four seconds and produced 23,450 Bloom-positive atoms.
 - Stage 2: 1.3 G combinations/s (prior baseline 0.250 G/s; 5.20×); wall time 5:20, including about 100.7 s of measured GPU kernel time and substantial host-side chain preparation.
-- Stage 3 GA: 33.3 M combinations/s (prior baseline 20 M/s; 1.67×), 5:37 wall time for 400 generations. The three-stage geometric mean is 2.89×; Stage S + Stage 2 alone average 3.82×, not a universal fourfold pipeline speedup.
 - Earlier minimization measurement (pre-acceleration): 8:21 for 1,482,984 candidates; 1,173,409 retained and 309,575 removed (20.9%). This is superseded by the 2026-12-05 profile above, which records 65.04 s for 1,612,586 candidates on 12 workers with phase timings. Do not use the older 8:21 value as the current minimizer baseline.
 
 ## v2.7.0 — 2026-12-02

@@ -29,9 +29,15 @@ def _stop_server(server, thread):
 def _session_headers(monkeypatch, tmp_path):
     token = "test-session-token-123456789"
     csrf = "test-csrf-token-123456789"
+    expires = time.time() + 600
     monkeypatch.setattr(app, "SESSIONS", {
-        token: {"csrf": csrf, "expires": time.time() + 600}
+        token: {"csrf": csrf, "expires": expires, "role": "admin"}
     })
+    with app.security_db_session() as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO auth_sessions(token_hash, csrf_token, expires, role) VALUES (?, ?, ?, ?)",
+            (app._session_token_hash(token), csrf, expires, "admin"),
+        )
     return {"Cookie": f"rulest_session={token}", "X-CSRF-Token": csrf}
 
 
@@ -51,13 +57,24 @@ def test_security_headers_and_external_login_assets(tmp_path, monkeypatch):
             assert "Permissions-Policy" in response.headers
             assert "Cross-Origin-Opener-Policy" in response.headers
             assert "Python" not in response.headers.get("Server", "")
-            assert 'src="/login.js"' in page
-            assert 'href="/login.css"' in page
+            assert 'src="/login.js?v=' in page
+            assert 'href="/login.css?v=' in page
             assert "<style" not in page and "<script>" not in page
         for asset in ("login.css", "login.js"):
             with urllib.request.urlopen(base + "/" + asset, timeout=3) as response:
                 assert response.status == 200
                 assert response.headers.get("Content-Security-Policy")
+    finally:
+        _stop_server(server, thread)
+
+
+def test_public_health_endpoint_does_not_depend_on_auth_or_sqlite(tmp_path, monkeypatch):
+    server, thread, base = _start_server(monkeypatch, tmp_path)
+    try:
+        with urllib.request.urlopen(base + "/api/health", timeout=3) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+            assert response.status == 200
+            assert payload == {"ok": True, "service": "RULEOPS", "version": "2.8.6"}
     finally:
         _stop_server(server, thread)
 
@@ -113,8 +130,13 @@ def test_connection_limit_returns_503_when_all_slots_are_in_use(tmp_path, monkey
             urllib.request.urlopen(request, timeout=3)
             assert False, "Expected the bounded server to reject the excess connection."
         except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8")
             assert exc.code == 503
-            assert "connection limit" in exc.read().decode("utf-8").lower()
+            assert "application/json" in exc.headers.get("Content-Type", "")
+            payload = json.loads(body)
+            assert payload["code"] == "server_busy"
+            assert "connection limit" in payload["error"].lower()
+            assert exc.headers.get("Retry-After") == "5"
     finally:
         server._connection_slots.release()
         _stop_server(server, thread)

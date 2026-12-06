@@ -19,7 +19,7 @@ def test_chain_count_only_streams_bounded_slices_and_preserves_duplicate_keys():
         engine, "_base_words_precomputed",
         (np.zeros(3, dtype=np.uint8), np.arange(3, dtype=np.int32), np.ones(3, dtype=np.int32)),
     )
-    engine._ensure_ga_verify_base_buffers = lambda: False
+    engine._ensure_base_word_device_buffers = lambda: False
     engine._compute_chain_seqs = lambda chains: ([], [2] * len(chains))
     engine.get_word_batch_data = lambda start, end: {"num_words": end - start}
     calls = []
@@ -54,7 +54,7 @@ def test_chain_count_only_uses_resident_sweep_when_available():
         engine, "_base_words_precomputed",
         (np.zeros(4, dtype=np.uint8), np.arange(4, dtype=np.int32), np.ones(4, dtype=np.int32)),
     )
-    engine._ensure_ga_verify_base_buffers = lambda: True
+    engine._ensure_base_word_device_buffers = lambda: True
     engine._compute_chain_seqs = lambda chains: ([], [1] * len(chains))
     sweeps = []
 
@@ -94,8 +94,8 @@ def test_single_rule_sweep_reuses_resident_base_buffers_and_word_offsets(monkeyp
     engine.queue = object()
     engine.context = object()
     engine._base_words_precomputed = None
-    engine._ga_verify_base_buffers = ("device_words", "device_offsets", "device_lengths")
-    engine._ga_verify_base_cache_key = None
+    engine._base_word_device_buffers = ("device_words", "device_offsets", "device_lengths")
+    engine._base_word_device_cache_key = None
     engine._rules_version = 0
     engine.gpu_rules = []
     engine.rule_index = {}
@@ -107,7 +107,7 @@ def test_single_rule_sweep_reuses_resident_base_buffers_and_word_offsets(monkeyp
         engine, "_base_words_precomputed",
         (np.zeros(3, dtype=np.uint8), np.arange(3, dtype=np.int32), np.ones(3, dtype=np.int32)),
     )
-    engine._ensure_ga_verify_base_buffers = lambda: True
+    engine._ensure_base_word_device_buffers = lambda: True
 
     launches = []
 
@@ -147,7 +147,7 @@ def test_count_only_kernel_has_no_per_hit_text_output_buffer():
     root = Path(__file__).resolve().parents[1]
     source = (root / "rulest" / "kernel_source.py").read_text(encoding="utf-8")
     start = source.index("__kernel void count_rule_chains_gpu(")
-    end = source.index("__kernel void bitmap_rule_chains_gpu(", start)
+    end = source.index("__kernel void build_bloom_filter_gpu(", start)
     count_kernel = source[start:end]
 
     assert "__global volatile int *counts" in count_kernel

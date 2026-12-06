@@ -2653,3 +2653,10 @@ body{
     box-sizing:border-box;
   }
 }
+
+
+/* Explicit auth recovery notice: no automatic redirect/reload loops. */
+.auth-recovery-notice{position:fixed;z-index:10000;left:50%;bottom:22px;transform:translateX(-50%);width:min(760px,calc(100vw - 32px));display:flex;align-items:center;justify-content:space-between;gap:18px;padding:16px 18px;border:1px solid rgba(226,177,91,.55);border-radius:14px;background:#171a20;color:#f2f3f5;box-shadow:0 18px 60px rgba(0,0,0,.42)}
+.auth-recovery-copy{margin:0;line-height:1.45;font-size:13px;color:#e5e7eb}
+.auth-recovery-action{flex:0 0 auto;border:1px solid rgba(190,235,120,.5);border-radius:9px;padding:10px 14px;background:#29351f;color:#d9f6ad;font:inherit;font-weight:650;cursor:pointer}
+.auth-recovery-action:disabled{opacity:.55;cursor:wait}

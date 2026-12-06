@@ -132,8 +132,13 @@ def test_rulestripper_reference_preserves_non_utf8_bytes_using_surrogateescape()
 
 def test_rule_helper_matches_the_complete_rulest_semantics_matrix() -> None:
     from utilities.rule_helper import apply_hashcat_rule
+    from utilities.hashcat_rule_ops import format_rule_result_bytes
 
     for rule, word in CASES.items():
         expected = _py_apply_single_rule(rule, word)
         assert expected is not None, rule
-        assert apply_hashcat_rule(word, rule)["result"] == expected, rule
+        # Rule Helper displays valid UTF-8 as Unicode and invalid bytes as
+        # explicit escapes; the underlying CPU reference remains a Latin-1
+        # byte carrier for exact byte-for-byte semantic comparisons.
+        expected_display = format_rule_result_bytes(expected.encode("latin-1"))
+        assert apply_hashcat_rule(word, rule)["result"] == expected_display, rule

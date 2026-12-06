@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0c0e13">
   <title>RULEOPS — Hashcat Rule Toolchain</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=ruleops-brand-1">
-  <link rel="stylesheet" href="/styles.css?v=2.8.5-aether-integration&ui-polish=20261116a&build=2.8.5-aether-integration&metrics=2.8.5&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a">
+  <link rel="stylesheet" href="/styles.css?v=2.8.6-release&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&auth-diagnostics=20261206c&workspace-init-fix=20261206a">
 </head>
 <body>
   <div class="app-shell">
@@ -61,7 +61,7 @@
           <p>Runs on your machine</p>
           <small>OpenCL · GPU accelerated</small>
         </div>
-        <div class="side-foot"><span class="version-dot"></span> RULEOPS <b>v2.8.5</b><br><span>Password protected · LAN access</span></div>
+        <div class="side-foot"><span class="version-dot"></span> RULEOPS <b>v2.8.6</b><br><span>Password protected · LAN access</span></div>
       </div>
     </aside>
 
@@ -186,6 +186,10 @@
               <label class="field"><span>GPU device</span><input type="text" id="device" list="device-options" placeholder="Auto-select best GPU"><datalist id="device-options"><option value="all">All detected GPUs</option></datalist><small>Leave blank for auto · use all, an index, name or list.</small><button class="inline-detect" id="detect-devices" type="button">⌁ Detect GPUs</button></label>
               <label class="field"><span>Output filename</span><input type="text" id="output_name" value="rulest_output.txt"><small>Saved in the run output folder.</small></label>
             </div>
+            <div class="subsection" id="depth-overrides">
+              <div class="subsection-title"><div><h3>Per-depth chain overrides</h3><p>Optional per-depth chain budgets. Leave a field blank to use the engine's automatic allocation.</p></div></div>
+              <div class="depth-grid" id="depth-grid" aria-label="Per-depth chain budget overrides"></div>
+            </div>
             <section class="gpu-diagnostic" id="gpu-diagnostic" data-state="unknown" aria-live="polite">
               <div class="gpu-diagnostic-head">
                 <span class="gpu-diagnostic-icon" id="gpu-diagnostic-icon">⌁</span>
@@ -205,13 +209,7 @@
             <div class="subsection stage-s-a-string-settings">
               <div class="subsection-title"><div><h3>Stage S · A-String Insertion</h3><p>Generate a fixed, UTF-8 inventory of popular strings, years, dates, emoji and characters from major Unicode blocks separately from Stage 0 and Stage 1.</p></div><span class="subtle-tag">HASHCAT 8.1</span></div>
               <div class="toggle-row compact-toggle"><div><b>Enable A-string family</b><small>Use curated password phrases, years, dates, emoji, symbols and multilingual characters. Each UTF-8 payload is emitted only at Hashcat-valid byte positions plus append; TARGET is never scanned for arbitrary substrings.</small></div><label class="switch"><input type="checkbox" id="stage_s_a_string_enabled" checked><span></span></label></div>
-              <div class="toggle-row compact-toggle"><div><b>Normalize A-string chains</b><small>When enabled, move A-string operations after ordinary operations while preserving the relative order of both groups. When disabled (default), keep A-string operations exactly where they occur, including non-terminal positions; these chains remain eligible and are not discarded. This is independent of the A-string generation family above.</small></div><label class="switch"><input type="checkbox" id="normalize_a_strings"><span></span></label></div>
-              <div class="form-grid two-col" style="margin-top:0.6rem">
-                <label class="field"><span>Maximum curated A-string rules</span><div class="input-suffix"><input type="number" min="0" max="196810" step="1" value="196810" id="stage_s_a_string_max_rules"><b>rules</b></div><small>Default: 196,810 Hashcat-valid rules from 5,775 UTF-8 payloads. Requires Hashcat 8.1.0+. For a payload of L bytes, insertion positions are 0 through 36−L, plus append. UTF-8 byte length determines legal positions. Rules stream to the GPU in bounded batches; 0 disables this family.</small></label>
-              </div>
-            </div>
-            <div class="toggle-row compact-toggle"><div><b>Functional rule minimization</b><small>Remove rules that behave equivalently on the built-in probe set. Enabled by default; turn off to skip this post-processing stage and retain the extracted candidates.</small></div><label class="switch"><input type="checkbox" id="minimize_rules" checked><span></span></label></div>
-            <div class="subsection depth-overrides"><div class="subsection-title"><div><h3>Per-depth chain limits</h3><p>Override automatically calculated chain counts for individual depths.</p></div><span class="subtle-tag">OPTIONAL OVERRIDES</span></div><div class="depth-grid" id="depth-grid"></div></div>
+              <label class="field"><span>Maximum generated A-string rules</span><input type="number" min="0" max="196810" step="1" value="196810" id="stage_s_a_string_max_rules"><small>Default/maximum 196,810; set to 0 to disable this family while keeping other Stage-S seeds.</small></label>
           </section>
 
           <section class="panel stage-panel" id="token-stage-panel">
@@ -229,18 +227,8 @@
             <div class="stage-disabled-note" id="token-note">Stage 0 is OFF. Turn on <b>Enable Stage 0</b> above to include Token Strip in the run.</div>
           </section>
 
-          <section class="panel stage-panel" id="genetic-stage-panel">
-            <div class="panel-heading"><div><span class="section-index">04</span><h2>Genetic algorithm</h2><p>Optional evolutionary search for additional rule candidates.</p></div><div class="stage-enable-control"><span class="stage-state-pill" id="genetic-state" data-enabled="false">DISABLED</span><label class="stage-enable-toggle"><input type="checkbox" id="genetic" aria-label="Enable Genetic Algorithm"><span class="stage-toggle-track" aria-hidden="true"></span><span class="stage-toggle-caption">Enable Genetic</span></label></div></div>
-            <div class="stage-options three-col" id="genetic-options">
-              <label class="field"><span>Generations</span><input type="number" min="1" value="50" id="genetic_generations"></label>
-              <label class="field"><span>Population size</span><input type="number" min="1" value="200" id="genetic_pop"></label>
-              <label class="field"><span>Elite ratio</span><div class="input-suffix"><input type="number" min="0.01" max="0.99" step="0.01" value="0.15" id="genetic_elite"><b>0–1</b></div></label>
-            </div>
-            <div class="stage-disabled-note" id="genetic-note">Genetic search is OFF. Turn on <b>Enable Genetic</b> above to include Stage 3. Genetic search requires <b>Maximum depth ≥ 2</b>.</div>
-          </section>
-
           <section class="panel">
-            <div class="panel-heading"><div><span class="section-index">05</span><h2>Rule selection</h2><p>Choose how final rules are ranked and trimmed.</p></div><span class="subtle-tag">POST-PROCESSING</span></div>
+            <div class="panel-heading"><div><span class="section-index">04</span><h2>Rule selection</h2><p>Choose how final rules are ranked and trimmed.</p></div><span class="subtle-tag">POST-PROCESSING</span></div>
             <div class="form-grid three-col">
               <label class="field"><span>Selection mode</span><select id="select_mode"><option value="frequency">Frequency · GPU hit count</option><option value="greedy">Greedy · Marginal coverage</option></select><small>Greedy evaluates exact target coverage.</small></label>
               <label class="field"><span>Selection budget</span><div class="input-suffix"><input type="number" min="0" value="0" id="select_budget"><b>rules</b></div><small>0 = continue to saturation (greedy mode).</small></label>
@@ -1142,7 +1130,7 @@
           </section>
           <section class="panel donations-panel">
             <div class="panel-heading"><div class="panel-heading-copy"><span class="side-panel-kicker">OPTIONAL SUPPORT</span><h2>Donations</h2></div></div>
-            <p class="about-copy">If RULEOPS is useful to you, a voluntary donation helps fund GPU time for CELF experiments, genetic rule evolution and public benchmarks.</p>
+            <p class="about-copy">If RULEOPS is useful to you, a voluntary donation helps fund GPU time for CELF experiments and public benchmarks.</p>
             <div class="donation-paypal">
               <a class="paypal-donate-btn" href="https://www.paypal.com/ncp/payment/PWGH7FR2N8RTE" target="_blank" rel="noopener noreferrer">
                 <span class="paypal-donate-icon" aria-hidden="true">
@@ -1253,7 +1241,7 @@
   </dialog>
   <div class="toast" id="toast" role="status"></div>
 
-      <script src="/app.js?v=2.8.5-aether-integration&ui-polish=20261116a&build=2.8.5-aether-integration&metrics=2.8.5&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a"></script>
-  <script src="/rule-helper.js?v=20261202a" defer></script>
+      <script src="/app.js?v=2.8.6-release&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a&rulest-v286=20261206a&a-chain-pipeline=20261206b&auth-diagnostics=20261206c&workspace-init-fix=20261206a"></script>
+  <script src="/rule-helper.js?v=20261202a&auth-diagnostics=20261206c" defer></script>
 </body>
 </html>

@@ -57,17 +57,19 @@ def ensure_runtime_directories() -> None:
 # checkouts/archives. Recreate it whenever the application process starts.
 ensure_runtime_directories()
 
-# Passwords are never stored in clear text. Sessions live in memory, so a server
-# restart automatically signs out every browser.
+# Passwords are never stored in clear text. Active session records live in the
+# shared security database; only a hash of each opaque browser token is stored.
 PASSWORD_ITERATIONS = 600_000
 SESSION_TTL_SECONDS = 12 * 60 * 60
 PASSWORD_MIN_LENGTH = 12
 LOGIN_WINDOW_SECONDS = 5 * 60
 LOGIN_MAX_FAILURES = 5
 LOGIN_LOCK_SECONDS = 5 * 60
-SESSIONS = {}       # token -> {csrf, expires}
+SESSIONS = {}       # process-local cache; SQLite auth_sessions is authoritative
 LOGIN_FAILURES = {}  # Deprecated in-memory compatibility mirror; SQLite is authoritative.
 SECURITY_DB = ROOT / "security.sqlite3"
+_SECURITY_DB_INIT_LOCK = threading.Lock()
+_SECURITY_DB_INITIALIZED_PATHS = set()
 LOGIN_MAX_LOCK_SECONDS = 60 * 60
 
 LOCK = threading.RLock()
@@ -149,7 +151,7 @@ MAX_UPLOAD_BYTES = _env_int("RULEOPS_MAX_UPLOAD_FILE_BYTES", 20 * 1024**3)
 MAX_TOTAL_UPLOAD_BYTES = _env_int("RULEOPS_MAX_UPLOAD_TOTAL_BYTES", 40 * 1024**3)
 MAX_DATA_STORAGE_BYTES = _env_int("RULEOPS_MAX_DATA_STORAGE_BYTES", 50 * 1024**3)
 MIN_FREE_DISK_BYTES = _env_int("RULEOPS_MIN_FREE_DISK_BYTES", 1 * 1024**3, minimum=0)
-MAX_CONCURRENT_CONNECTIONS = min(64, _env_int("RULEOPS_MAX_CONNECTIONS", 16, minimum=2))
+MAX_CONCURRENT_CONNECTIONS = min(64, _env_int("RULEOPS_MAX_CONNECTIONS", 32, minimum=2))
 HEADER_TIMEOUT_SECONDS = _env_int("RULEOPS_HEADER_TIMEOUT_SECONDS", 15)
 REQUEST_IDLE_TIMEOUT_SECONDS = _env_int("RULEOPS_REQUEST_IDLE_TIMEOUT_SECONDS", 10)
 UPLOAD_IDLE_TIMEOUT_SECONDS = _env_int("RULEOPS_UPLOAD_IDLE_TIMEOUT_SECONDS", 8)
@@ -163,12 +165,10 @@ BOOL_OPTIONS = {
     "bloom_no_shard": "--bloom-no-shard",
     "allow_reject_rules": "--allow-reject-rules",
     "exclude_aggressive_truncation": "--exclude-aggressive-truncation",
-    "normalize_a_strings": "--normalize-a-strings",
     "no_builtin_seeds": "--no-builtin-seeds",
     "topn_seeds": "--topn-seeds",
     "topn_complementary": "--topn-complementary",
     "token_strip": "--token-strip",
-    "genetic": "--genetic",
     "exact_recovery": "--exact-recovery",
     "debug": "--debug",
     "profile": "--profile",
@@ -187,8 +187,7 @@ VALUE_OPTIONS = {
     "token_strip_chunk_size": "--token-strip-chunk-size",
     "token_strip_max_rules": "--token-strip-max-rules",
     "token_strip_bloom_mb": "--token-strip-bloom-mb",
-    "genetic_generations": "--genetic-generations", "genetic_pop": "--genetic-pop",
-    "genetic_elite": "--genetic-elite", "select_mode": "--select-mode",
+    "select_mode": "--select-mode",
     "select_budget": "--select-budget", "select_budgets": "--select-budgets",
     "select_cost_alpha": "--select-cost-alpha", "output_format": "--output-format",
 }
@@ -324,37 +323,78 @@ def _cookie_token(handler) -> str | None:
         return None
 
 
+def _session_token_hash(token: str) -> str:
+    """Hash the opaque browser token before storing it in the shared session DB."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def get_session(handler):
     token = _cookie_token(handler)
     if not token:
         return None
     now = time.time()
+    try:
+        with security_db_session() as connection:
+            row = connection.execute(
+                "SELECT csrf_token, expires, role FROM auth_sessions WHERE token_hash = ? AND expires > ?",
+                (_session_token_hash(token), now),
+            ).fetchone()
+    except (OSError, sqlite3.Error, ValueError):
+        # Fail closed when the shared session store cannot be read.
+        return None
+    if not row:
+        with LOCK:
+            SESSIONS.pop(token, None)
+        return None
+    session = {"csrf": row[0], "expires": float(row[1]), "role": row[2]}
     with LOCK:
-        for key in [key for key, value in SESSIONS.items() if value.get("expires", 0) <= now]:
-            SESSIONS.pop(key, None)
-        session = SESSIONS.get(token)
-        if session and session.get("expires", 0) > now:
-            return token, session
-    return None
+        SESSIONS[token] = session
+    return token, session
 
 
 def create_session(handler, role: str = "admin"):
-    """Create an authenticated session. role is 'admin' or 'user'."""
+    """Create a durable authenticated session. role is 'admin' or 'user'."""
     if role not in ("admin", "user"):
         role = "user"
     token = secrets.token_urlsafe(36)
     csrf_token = secrets.token_urlsafe(32)
+    session = {
+        "csrf": csrf_token,
+        "expires": time.time() + SESSION_TTL_SECONDS,
+        "role": role,
+    }
+    with security_db_session() as connection:
+        # Prune expired records only on session creation. get_session() is a
+        # read-only hot path called by every API/static request and must never
+        # compete for a SQLite write lock with the browser's one-second poll.
+        connection.execute("DELETE FROM auth_sessions WHERE expires <= ?", (time.time(),))
+        connection.execute(
+            "INSERT INTO auth_sessions(token_hash, csrf_token, expires, role) VALUES (?, ?, ?, ?)",
+            (_session_token_hash(token), csrf_token, session["expires"], role),
+        )
     with LOCK:
-        SESSIONS[token] = {
-            "csrf": csrf_token,
-            "expires": time.time() + SESSION_TTL_SECONDS,
-            "role": role,
-        }
+        SESSIONS[token] = session
     # Queue the cookie until send_response() has emitted the HTTP status line.
     handler._auth_set_cookie = (
         f"rulest_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_TTL_SECONDS}"
     )
     return csrf_token
+
+
+def revoke_session(token: str | None) -> None:
+    if not token:
+        return
+    with LOCK:
+        SESSIONS.pop(token, None)
+    with security_db_session() as connection:
+        connection.execute("DELETE FROM auth_sessions WHERE token_hash = ?", (_session_token_hash(token),))
+
+
+def revoke_all_sessions() -> None:
+    with LOCK:
+        SESSIONS.clear()
+    with security_db_session() as connection:
+        connection.execute("DELETE FROM auth_sessions")
 
 
 def session_role(session) -> str:
@@ -407,18 +447,42 @@ def _security_db_connection():
         os.chmod(path, 0o600)
     except OSError:
         pass
-    connection = sqlite3.connect(str(path), timeout=3.0)
-    connection.execute("PRAGMA busy_timeout = 3000")
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS login_throttle (
-            client_ip TEXT PRIMARY KEY,
-            failures INTEGER NOT NULL DEFAULT 0,
-            window_started REAL NOT NULL,
-            locked_until REAL NOT NULL DEFAULT 0,
-            lock_level INTEGER NOT NULL DEFAULT 0,
-            updated_at REAL NOT NULL
-        )
-    """)
+    connection = sqlite3.connect(str(path), timeout=8.0)
+    connection.execute("PRAGMA busy_timeout = 8000")
+    # Schema setup must not run on every HTTP request. Repeated CREATE TABLE
+    # checks turn otherwise read-only session checks into SQLite schema work and
+    # increase lock contention under the one-second status poll + concurrent API
+    # traffic. Initialize once per database path in this process; another worker
+    # process safely performs the same idempotent initialization if needed.
+    path_key = str(path.resolve())
+    if path_key not in _SECURITY_DB_INITIALIZED_PATHS:
+        with _SECURITY_DB_INIT_LOCK:
+            if path_key not in _SECURITY_DB_INITIALIZED_PATHS:
+                connection.execute("PRAGMA journal_mode = WAL")
+                connection.execute("PRAGMA synchronous = NORMAL")
+                connection.execute("""
+                    CREATE TABLE IF NOT EXISTS login_throttle (
+                        client_ip TEXT PRIMARY KEY,
+                        failures INTEGER NOT NULL DEFAULT 0,
+                        window_started REAL NOT NULL,
+                        locked_until REAL NOT NULL DEFAULT 0,
+                        lock_level INTEGER NOT NULL DEFAULT 0,
+                        updated_at REAL NOT NULL
+                    )
+                """)
+                # Store only hashes of opaque browser tokens. Session lookups
+                # remain read-only; expired rows are pruned on session creation.
+                connection.execute("""
+                    CREATE TABLE IF NOT EXISTS auth_sessions (
+                        token_hash TEXT PRIMARY KEY,
+                        csrf_token TEXT NOT NULL,
+                        expires REAL NOT NULL,
+                        role TEXT NOT NULL CHECK (role IN ('admin', 'user'))
+                    )
+                """)
+                connection.execute("CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires)")
+                connection.commit()
+                _SECURITY_DB_INITIALIZED_PATHS.add(path_key)
     return connection
 
 
@@ -2897,7 +2961,7 @@ def detect_active_stage(line: str):
     upper = text.upper()
     # CLI prints a configuration overview near startup. Those lines say
     # `STAGE N : enabled/disabled` and must not masquerade as active phases.
-    if re.search(r"\bSTAGE\s*[0-3S]\s*:\s*(?:ENABLED|DISABLED)\b", upper):
+    if re.search(r"\bSTAGE\s*[0-2S]\s*:\s*(?:ENABLED|DISABLED)\b", upper):
         return None
 
     # Section headings are emitted exactly when a phase starts. Progress bars
@@ -2921,8 +2985,6 @@ def detect_active_stage(line: str):
         return "Stage 1 · Single-rule GPU sweep"
     if re.search(r"\bSTAGE\s*2\b", upper) or "[S2]" in upper:
         return "Stage 2 · Rule-chain search"
-    if re.search(r"\bSTAGE\s*3\b", upper) or "[S3]" in upper:
-        return "Stage 3 · Genetic Algorithm"
     if "[OUT]" in upper:
         return "Writing output"
     if "CONCENTRATOR" in upper and "PROCESSING MODE" in upper:
@@ -4254,13 +4316,24 @@ class RulestHTTPServer(ThreadingHTTPServer):
 
     def process_request(self, request, client_address):
         if not self._connection_slots.acquire(blocking=False):
+            # Keep overload responses machine-readable. The login bootstrap calls
+            # /api/auth/me before starting the workspace; a plain-text 503 used to
+            # make response.json() throw and was misreported as an unreachable
+            # authentication endpoint. Include Retry-After so clients can offer a
+            # safe, user-triggered retry instead of reloading the document.
+            body = json.dumps({
+                "ok": False,
+                "code": "server_busy",
+                "error": "RULEOPS connection limit reached; retry after a short pause.",
+            }).encode("utf-8")
             response = (
                 b"HTTP/1.1 503 Service Unavailable\r\n"
                 b"Connection: close\r\n"
                 b"Retry-After: 5\r\n"
-                b"Content-Type: text/plain; charset=utf-8\r\n"
-                b"Content-Length: 32\r\n\r\n"
-                b"RULEOPS connection limit reached"
+                b"Cache-Control: no-store\r\n"
+                b"Content-Type: application/json; charset=utf-8\r\n"
+                + f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+                + body
             )
             try:
                 request.settimeout(0.5)
@@ -4443,6 +4516,13 @@ class Handler(BaseHTTPRequestHandler):
         self._csp_override = None
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+
+        # Liveness is deliberately independent of authentication and SQLite so
+        # the browser can distinguish a dead/unrouted backend from an auth/session
+        # endpoint problem.
+        if path in ("/api/health", "/healthz"):
+            self.send_json({"ok": True, "service": "RULEOPS", "version": "2.8.6"})
+            return
 
         # Login/setup endpoints and the branded favicon are intentionally public.
         if path == "/api/auth/me":
@@ -5062,9 +5142,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_auth_logout(self):
         token = _cookie_token(self)
-        with LOCK:
-            if token:
-                SESSIONS.pop(token, None)
+        revoke_session(token)
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -5102,9 +5180,9 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError) as exc:
             self.send_json({"error": f"Could not update auth.json: {exc}"}, 500)
             return
-        # Revoke every session and issue a fresh one to this browser.
-        with LOCK:
-            SESSIONS.clear()
+        # Revoke every session (including sessions cached by other processes)
+        # and issue a fresh one to this browser.
+        revoke_all_sessions()
         reset_login_failures(client_ip)
         csrf = create_session(self, role=role)
         self.send_json({
@@ -6215,7 +6293,7 @@ def main():
     server = RulestHTTPServer((args.host, args.port), Handler)
     actual_port = server.server_address[1]
     print()
-    print("  RULEOPS v2.8.5  /  HASHCAT RULE TOOLCHAIN")
+    print("  RULEOPS v2.8.6  /  HASHCAT RULE TOOLCHAIN")
     print(f"  Listening on: {args.host}:{actual_port}")
     print(f"  Connection limit: {MAX_CONCURRENT_CONNECTIONS} concurrent clients")
     print(f"  Upload limits: {MAX_UPLOAD_BYTES / 1024**3:.1f} GiB/file, {MAX_TOTAL_UPLOAD_BYTES / 1024**3:.1f} GiB total")

@@ -20,13 +20,12 @@ def test_build_command_maps_all_cli_options(tmp_path, monkeypatch):
         "output_name": "rules.txt", "device": "0,1", "max_depth": 4,
         "target_hours": 1.5, "max_chains": 200, "rng_seed": "123456789", "bloom_mb": 512,
         "bloom_no_shard": True, "allow_reject_rules": True, "no_builtin_seeds": True,
-        "normalize_a_strings": True, "exclude_aggressive_truncation": True,
+        "exclude_aggressive_truncation": True,
         "stage_s_a_string_enabled": True, "stage_s_a_string_max_rules": 26233,
         "token_strip": True, "token_strip_min_stem": 5, "token_strip_max_prefix": 2,
         "token_strip_max_suffix": 3, "token_strip_min_leet_amb": 4,
         "token_strip_workers": 6, "token_strip_chunk_size": 10000,
-        "genetic": True, "genetic_generations": 70, "genetic_pop": 300,
-        "genetic_elite": 0.2, "select_mode": "greedy", "select_budget": 800,
+        "select_mode": "greedy", "select_budget": 800,
         "select_budgets": "100,500", "select_cost_alpha": 0.5,
         "exact_recovery": True, "debug": True, "profile": True,
         "depth2_chains": 12, "depth10_chains": 99,
@@ -45,8 +44,8 @@ def test_build_command_maps_all_cli_options(tmp_path, monkeypatch):
     assert command[command.index("--stage-s-a-string-max-rules") + 1] == "26233"
     assert "--disable-stage-s-a-strings" not in command
     for flag in [
-        "--bloom-no-shard", "--allow-reject-rules", "--no-builtin-seeds", "--normalize-a-strings", "--exclude-aggressive-truncation", "--token-strip",
-        "--genetic", "--exact-recovery", "--debug", "--profile",
+        "--bloom-no-shard", "--allow-reject-rules", "--no-builtin-seeds", "--exclude-aggressive-truncation", "--token-strip",
+        "--exact-recovery", "--debug", "--profile",
     ]:
         assert flag in command
 
@@ -120,40 +119,37 @@ def test_optional_stage_switches_are_explicit_in_the_gui():
     assert 'id="token_strip"' in html
     assert 'aria-label="Enable Stage 0 Token Strip"' in html
     assert "Enable Stage 0" in html
-    assert 'id="genetic"' in html
-    assert 'aria-label="Enable Genetic Algorithm"' in html
-    assert "Enable Genetic" in html
-    assert 'id="token-state"' in html and 'id="genetic-state"' in html
+    assert 'id="token-state"' in html
     assert ".stage-enable-toggle input:checked" in css
     assert "state.dataset.enabled = String(enabled)" in js
-    assert "Genetic Algorithm requires Maximum depth" in js
     assert 'id="stage_s_a_string_enabled"' in html
     assert 'id="stage_s_a_string_max_rules"' in html
-    assert 'id="normalize_a_strings"' in html
-    assert 'normalize_a_strings: false' in js
     assert 'id="exclude_aggressive_truncation"' in html
     assert 'exclude_aggressive_truncation: false' in js
     assert 'Object.keys(defaults).forEach((key) => {' in js
     assert "config[key] = el.type === \'checkbox\' ? el.checked : el.value;" in js
-    assert "including non-terminal positions" in html
-    assert "these chains remain eligible" in html
-    assert "--normalize-a-strings" in (app.ROOT / "rulest" / "cli.py").read_text(encoding="utf-8")
+    cli_source = (app.ROOT / "rulest" / "cli.py").read_text(encoding="utf-8")
+    assert "--normalize-a-strings" not in cli_source
+    assert "--genetic" not in cli_source
+    assert 'id="normalize_a_strings"' not in html
+    assert "normalize_a_strings" not in js
+    assert 'id="genetic"' not in html
+    assert "genetic" not in js.lower()
     assert 'stage_s_a_string_enabled: true' in js
     assert 'stage_s_a_string_max_rules: 196810' in js
     assert "--disable-stage-s-a-strings" in (app.ROOT / "rulest" / "cli.py").read_text(encoding="utf-8")
 
 
-def test_build_command_omits_token_strip_and_genetic_when_disabled(tmp_path, monkeypatch):
+def test_build_command_omits_token_strip_when_disabled(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "UPLOADS_META", {
         "base": {"path": tmp_path / "base.txt", "name": "base.txt", "size": 1},
         "target": {"path": tmp_path / "target.txt", "name": "target.txt", "size": 1},
         "seed": None,
     })
     command, _ = app.build_command({
-        "output_name": "rules.txt", "token_strip": False, "genetic": False,
+        "output_name": "rules.txt", "token_strip": False,
     }, tmp_path)
     assert "--token-strip" not in command
-    assert "--genetic" not in command
 
 
 def test_live_activity_navigation_targets_the_live_log_panel():

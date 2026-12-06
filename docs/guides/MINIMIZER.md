@@ -250,7 +250,7 @@ The minimizer-local accounting is internally consistent:
 1,612,586 − 1,291,098 = 321,488 removed. The final top-level summary reports
 321,487, a one-rule discrepancy that should be kept visible in downstream
 accounting. See [Performance diagnostics](../engineering/PERFORMANCE_DIAGNOSTICS.md)
-for the full stage, CELF, GA and memory profile.
+for the full stage, CELF and memory profile.
 
 ## 9. Control Center workflow
 

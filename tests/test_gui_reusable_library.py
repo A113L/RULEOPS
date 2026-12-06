@@ -30,11 +30,18 @@ def _setup_server(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "MAX_TOTAL_UPLOAD_BYTES", 1024 * 1024)
     monkeypatch.setattr(app, "MAX_DATA_STORAGE_BYTES", 4 * 1024 * 1024)
     monkeypatch.setattr(app, "MIN_FREE_DISK_BYTES", 0)
+    monkeypatch.setattr(app, "SECURITY_DB", tmp_path / "security.sqlite3")
+    expires = time.time() + 600
     monkeypatch.setattr(app, "SESSIONS", {
         "library-test-session": {
-            "csrf": "library-test-csrf", "expires": time.time() + 600, "role": "admin",
+            "csrf": "library-test-csrf", "expires": expires, "role": "admin",
         }
     })
+    with app.security_db_session() as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO auth_sessions(token_hash, csrf_token, expires, role) VALUES (?, ?, ?, ?)",
+            (app._session_token_hash("library-test-session"), "library-test-csrf", expires, "admin"),
+        )
     server = app.RulestHTTPServer(("127.0.0.1", 0), app.Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

@@ -32,7 +32,7 @@ from .common import (
 )
 
 # common._py_apply_single_rule has a 500k-entry process-local LRU cache for
-# interactive/GA workloads.  A minimizer worker can evaluate millions of
+# interactive workloads.  A minimizer worker can evaluate millions of
 # one-off (operation, probe-output) pairs, so populating that cache pins large
 # numbers of Python strings in every worker.  Bypass it in this stage only.
 _MINIMIZER_CACHED_RULE_APPLIER = _py_apply_single_rule
@@ -199,8 +199,8 @@ def _minimize_worker_init(probe_words, rule_blob_name=None, rule_count=0, blob_s
 def _apply_compiled_chain(parts, word, *, use_cache=False):
     """Apply a pre-split chain; the bulk minimization path bypasses common.py's LRU."""
     # Keep monkeypatchability for tests and downstream instrumentation, while
-    # using the original uncached implementation in the bulk stage.  The GA's
-    # public signature helper can still opt into the shared cache.
+    # using the original uncached implementation in the bulk stage. Callers of
+    # the standalone signature helper can explicitly opt into the shared cache.
     apply_single = _py_apply_single_rule
     if not use_cache and apply_single is _MINIMIZER_CACHED_RULE_APPLIER:
         apply_single = _MINIMIZER_UNCACHED_RULE_APPLIER
@@ -298,7 +298,7 @@ def _extend_signature(previous, chunk_signature):
 
 
 def compute_rule_signature_hash(rule, probe_words):
-    """Return the historical deterministic textual signature (GA cache API)."""
+    """Return a deterministic textual signature for a rule over probe words."""
     return _probe_chunk_signature(
         rule, probe_words, 0, len(probe_words), use_cache=True
     )

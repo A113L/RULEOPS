@@ -94,6 +94,29 @@ def test_first_visit_setup_protects_api_and_sets_http_only_session(tmp_path, mon
         stop_server(server, thread)
 
 
+def test_session_remains_valid_after_process_local_cache_is_cleared(tmp_path, monkeypatch):
+    """The durable session store must authenticate requests across app workers/restarts."""
+    server, thread, base = start_server(monkeypatch, tmp_path / "auth.json")
+    try:
+        response, setup = request_json(base + "/api/auth/setup", {"password": "durable-session-password-123"})
+        assert response.code == 200 and setup["ok"] is True
+        cookie = "rulest_session=" + SimpleCookie(response.headers["Set-Cookie"])["rulest_session"].value
+
+        # A separate worker process would start with an empty in-memory cache.
+        app.SESSIONS.clear()
+
+        response, me = request_json(base + "/api/auth/me", cookie=cookie)
+        assert response.code == 200
+        assert me["authenticated"] is True
+        assert me["csrf_token"] == setup["csrf_token"]
+
+        response, status = request_json(base + "/api/status", cookie=cookie)
+        assert response.code == 200
+        assert "status" in status
+    finally:
+        stop_server(server, thread)
+
+
 def test_protected_posts_require_csrf_and_logout_revokes_session(tmp_path, monkeypatch):
     server, thread, base = start_server(monkeypatch, tmp_path / "auth.json")
     try:
@@ -159,7 +182,7 @@ def test_login_page_and_main_assets_are_separated_by_authentication(tmp_path, mo
             page = response.read().decode("utf-8")
             assert response.status == 200
             assert 'id="title"' in page
-            assert 'src="/login.js"' in page and 'href="/login.css"' in page
+            assert 'src="/login.js?v=' in page and 'href="/login.css?v=' in page
             assert "<style" not in page and "<script>" not in page
             assert "first person" not in page.lower()
             assert "Content-Security-Policy" in response.headers
@@ -192,3 +215,75 @@ def test_login_rate_limiter_blocks_after_five_incorrect_attempts(tmp_path, monke
         assert "too many failed attempts" in locked["error"].lower()
     finally:
         stop_server(server, thread)
+
+
+def test_auth_recovery_never_automatically_navigates_or_reloads():
+    web = Path(__file__).resolve().parents[1] / "web"
+    app_js = (web / "app.js").read_text(encoding="utf-8")
+    login_js = (web / "login.js").read_text(encoding="utf-8")
+    recovery_start = app_js.index("async function handleUnauthorizedResponse()")
+    recovery_end = app_js.index("function humanSize(", recovery_start)
+    recovery_source = app_js[recovery_start:recovery_end]
+    boot_start = app_js.index("async function boot()")
+    boot_end = app_js.index("document.addEventListener('DOMContentLoaded', boot)", boot_start)
+    boot_source = app_js[boot_start:boot_end]
+    assert "clearInterval(pollTimer)" in recovery_source
+    assert "fetch('/api/auth/me'" in recovery_source
+    assert "location.replace" not in recovery_source
+    notice_start = app_js.index("function showAuthRecoveryNotice(")
+    notice_end = app_js.index("async function handleUnauthorizedResponse()", notice_start)
+    notice_source = app_js[notice_start:notice_end]
+    assert "window.location.href = '/login'" in notice_source  # only from an explicit button click
+    assert "location.replace" not in boot_source
+    assert "fetchJsonWithDiagnostics('/api/auth/me')" in boot_source
+    assert "diagnoseAuthEndpointFailure(error)" in boot_source
+    assert "window.location.origin" in app_js
+    initialize_start = login_js.index("async function initialize()")
+    initialize_end = login_js.index("$('auth-form').addEventListener", initialize_start)
+    initialize_source = login_js[initialize_start:initialize_end]
+    assert "location.replace" not in initialize_source
+    assert "Continue to RULEOPS" in login_js
+
+
+def test_concurrent_auth_checks_remain_stable_with_status_polling(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    server, thread, base = start_server(monkeypatch, tmp_path / "auth.json")
+    try:
+        response, setup = request_json(base + "/api/auth/setup", {"password": "stable-session-concurrency-password"})
+        assert response.code == 200 and setup["ok"] is True
+        cookie = "rulest_session=" + SimpleCookie(response.headers["Set-Cookie"])["rulest_session"].value
+
+        def probe(_index):
+            response, data = request_json(base + "/api/auth/me", cookie=cookie)
+            if response.code != 200 or not data.get("authenticated") or not data.get("csrf_token"):
+                return response.code, data
+            status_response, status = request_json(base + "/api/status", cookie=cookie)
+            return status_response.code, status
+
+        with ThreadPoolExecutor(max_workers=12) as executor:
+            outcomes = list(executor.map(probe, range(60)))
+        assert all(code == 200 and "status" in data for code, data in outcomes), outcomes
+    finally:
+        stop_server(server, thread)
+
+
+def test_workspace_bootstrap_contains_depth_override_grid_and_distinguishes_ui_errors():
+    web = Path(__file__).resolve().parents[1] / "web"
+    index_html = (web / "index.html").read_text(encoding="utf-8")
+    app_js = (web / "app.js").read_text(encoding="utf-8")
+
+    # initializeApp() creates the per-depth controls dynamically. The host
+    # container must exist before authenticated workspace initialization.
+    assert 'id="depth-grid"' in index_html
+    init_start = app_js.index("function initDepthOverrides()")
+    init_end = app_js.index("function setDefaults()", init_start)
+    init_source = app_js[init_start:init_end]
+    assert "if (!grid)" in init_source
+
+    boot_start = app_js.index("async function boot()")
+    boot_end = app_js.index("document.addEventListener('DOMContentLoaded', boot)", boot_start)
+    boot_source = app_js[boot_start:boot_end]
+    assert "fetchJsonWithDiagnostics('/api/auth/me')" in boot_source
+    assert "Authentication succeeded, but the RULEOPS workspace could not initialize:" in boot_source
+    assert "diagnoseAuthEndpointFailure(error)" in boot_source

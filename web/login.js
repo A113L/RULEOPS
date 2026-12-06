@@ -10,7 +10,19 @@
     try {
       const response = await fetch('/api/auth/me', { cache: 'no-store' });
       const data = await response.json();
-      if (data.authenticated) { location.replace('/'); return; }
+      if (data.authenticated) {
+        $('title').textContent = 'Already signed in.';
+        $('intro').textContent = 'This browser already has a valid RULEOPS session. Continue to the workspace when ready.';
+        $('auth-form').hidden = true;
+        const continueButton = document.createElement('button');
+        continueButton.type = 'button';
+        continueButton.className = 'submit';
+        continueButton.textContent = 'Continue to RULEOPS →';
+        continueButton.addEventListener('click', () => { window.location.href = '/'; });
+        $('auth-form').insertAdjacentElement('afterend', continueButton);
+        $('notice').textContent = 'No automatic redirect was performed. If the workspace was repeatedly refreshing, this page will remain available for diagnosis.';
+        return;
+      }
       setup = !!data.setup_required;
       if (setup) {
         $('title').textContent = 'Create your password.';

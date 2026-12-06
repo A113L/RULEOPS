@@ -19,22 +19,15 @@ class MultiGPUEngine:
 
     Stage 1 splits base_words across GPUs (word-dominated).
     Stage S and Stage 2 split chains across GPUs (chain-dominated) — each GPU
-    tests its chain slice against all base_words. Stage 3 (genetic) also splits
-    chains (its per-generation population) across GPUs the same way — see
-    GeneticRuleEvolver.evaluate_population, which accepts a MultiGPUEngine
-    directly rather than being handed a single engine.
+    tests its chain slice against all base_words.
     """
 
     def __init__(self, params):
         self._params = params
         self.engines: List['GPUEngine'] = []
         # Adaptive load balancing: measured throughput per (engine, work-kind),
-        # smoothed with an EMA. Splits then default to equal shares until we
-        # have at least one real measurement, then shift toward proportional-
-        # to-speed shares. Kept on the MultiGPUEngine (not per-stage) so a slow
-        # card (e.g. an Intel iGPU alongside a discrete GPU) gets calibrated
-        # once and every later stage — including Stage 3's GA, which reuses
-        # this same instance — starts from a sane split instead of 50/50.
+        # smoothed with an EMA. Splits default to equal shares until we have at
+        # least one real measurement, then shift toward proportional-to-speed shares.
         self._speed_ema = {}      # (id(eng), kind) -> items/sec
         self._speed_alpha = 0.5   # EMA weight for the newest sample
         self._warned_slow = set() # kinds we've already logged a slow-card warning for
@@ -245,9 +238,8 @@ class MultiGPUEngine:
     def prepare_rule_pool(self, chains):
         """Broadcast a rule_index/gpu_rules rebuild (scoped to `chains`) to
         EVERY active engine — not just the primary. evaluate_population()
-        (see genetic.py) may shard a batch's chains across all engines, so
-        every engine needs the same complete token universe for that batch,
-        regardless of which slice it personally ends up evaluating. See
+        later chain batches may be split across all engines, so every engine
+        needs the same complete token universe for that batch. See
         GPUEngine.prepare_rule_pool() for why this needs to be an explicit,
         unconditional rebuild rather than an on-demand/cached one.
         """
@@ -447,8 +439,7 @@ class MultiGPUEngine:
         that full candidate list here would bypass Stage-1 batching and can
         exceed a device allocation limit. Chain kernels need only the atoms
         referenced by the bounded chain pool that will run on this engine.
-        Passing ``None`` prepares only Bloom/kernel state; GA uses this mode
-        and synchronizes a small rule pool per population slice.
+        Passing ``None`` prepares only Bloom/kernel state.
         """
         if eng.bloom_buf is None:
             eng.upload_bloom_filter(bloom_filter)

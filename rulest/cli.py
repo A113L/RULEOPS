@@ -1,5 +1,5 @@
 """
-Command-line entry point: argument parsing and the Stage 0/1/S/2/3 pipeline
+Command-line entry point: argument parsing and the Stage 0/1/S/2 pipeline
 summary/report printing that wraps GPUExtractor.extract_rules().
 """
 from __future__ import annotations
@@ -27,7 +27,6 @@ from .common import (
 )
 from .devices import list_devices
 from .extractor import GPUExtractor
-from .chain_pool import normalize_a_string_terminal
 from .a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES, MAX_STAGE_S_A_STRING_RULES
 from .token_strip import DEFAULT_TOKEN_STRIP_MAX_RULES
 from .multi_gpu import MultiGPUEngine
@@ -42,26 +41,13 @@ from utilities.hashcat_rule_validation import contains_a_string_operator
 
 
 def _apply_output_rule_policy(
-    rule: str, *, exclude_aggressive_truncation: bool, normalize_a_strings: bool,
+    rule: str, *, exclude_aggressive_truncation: bool,
 ) -> str | None:
-    """Apply the requested CLI policy to one complete output chain.
-
-    This intentionally does not rely only on mutable module-global flags: the
-    parsed CLI values are authoritative at the final candidate/selection and
-    file-writing boundaries as well as inside the GPU workers.
-    """
+    """Apply final export validation and the explicitly requested truncation filter."""
     if not isinstance(rule, str) or not rule:
         return None
     if rule == ':':
         return rule
-    if exclude_aggressive_truncation and is_aggressive_truncation_rule(rule):
-        return None
-    if normalize_a_strings:
-        parts = split_rule_chain(rule)
-        normalized = normalize_a_string_terminal(parts)
-        if normalized != parts:
-            rule = ' '.join(normalized)
-    # Re-check after normalization and validate the final serialized chain.
     if exclude_aggressive_truncation and is_aggressive_truncation_rule(rule):
         return None
     if not HashcatRuleValidator.validate_rule_for_gpu(rule):
@@ -69,26 +55,19 @@ def _apply_output_rule_policy(
     return rule
 
 
-def _apply_output_policy_to_counts(
-    counts, *, exclude_aggressive_truncation: bool, normalize_a_strings: bool,
-):
-    """Return policy-compliant counts plus rejected/normalized counters."""
+def _apply_output_policy_to_counts(counts, *, exclude_aggressive_truncation: bool):
+    """Return output counts and the number of rejected candidate chains."""
     output = Counter()
     removed = 0
-    normalized = 0
     for rule, count in counts.items():
         accepted = _apply_output_rule_policy(
-            rule,
-            exclude_aggressive_truncation=exclude_aggressive_truncation,
-            normalize_a_strings=normalize_a_strings,
+            rule, exclude_aggressive_truncation=exclude_aggressive_truncation,
         )
         if accepted is None:
             removed += 1
             continue
-        if accepted != rule:
-            normalized += 1
         output[accepted] += count
-    return output, removed, normalized
+    return output, removed
 
 
 def main():
@@ -164,11 +143,6 @@ def main():
                          '(exact for small bases, ~8 bits/item Bloom for large). '
                          'False positives only cost CPU; every hit is still '
                          'verified by the rule chain.')
-    ga = ap.add_argument_group('Genetic Algorithm')
-    ga.add_argument('-g', '--genetic', action='store_true')
-    ga.add_argument('-G', '--genetic-generations', type=int, default=50)
-    ga.add_argument('-P', '--genetic-pop', type=int, default=200)
-    ga.add_argument('-E', '--genetic-elite', type=float, default=0.15)
     sel = ap.add_argument_group('Rule Selection (post-processing)')
     sel.add_argument('-M', '--select-mode', choices=['frequency', 'greedy'], default='frequency',
                       help="frequency (default): sort by raw GPU hit count, as before. "
@@ -209,11 +183,6 @@ def main():
                          "atomic rule generation) and to --celf-seed-rules imports, so these "
                          "rules are never passed to CELF in the first place. [ and ] are left "
                          "unaffected. Off by default.")
-    ap.add_argument('--normalize-a-strings', action='store_true',
-                    help="Normalize A-string operations by moving them after ordinary "
-                         "operations in imported and generated Stage-2/GA chains. "
-                         "Off by default: preserve A-string positions exactly, including "
-                         "non-terminal positions; do not exclude those chains.")
     sel.add_argument('-e', '--exact-recovery', action='store_true',
                       help="Explicitly report exact distinct target-word recovery after greedy "
                            "selection. Greedy coverage is already exact: bloom-positive GPU "
@@ -222,7 +191,7 @@ def main():
     ap.add_argument('-S', '--seed', type=int, default=None, metavar='N',
                     help='RNG seed. With a fixed --seed, repeated runs on the same BASE/TARGET '
                          'wordlists and the same other flags produce identical output (same rules, '
-                         'same order): the genetic algorithm, chain sampling and any other '
+                         'same order): chain sampling and any other '
                          'randomized step become deterministic, and so does Python\'s string-hash-'
                          'dependent set ordering (this flag re-execs the process once, early, with '
                          'PYTHONHASHSEED fixed accordingly). Default: unset = a different, random '
@@ -231,7 +200,7 @@ def main():
     ap.add_argument('-D', '--debug', action='store_true')
     ap.add_argument('-p', '--profile', action='store_true',
                     help='Enable profiling: prints a per-stage wall-clock breakdown table '
-                         '(STAGE 0-3, bloom build, minimization, selection/CELF) at the end '
+                         '(STAGE 0-2, bloom build, minimization, selection/CELF) at the end '
                          'of the run, with GPU-level CELF detail folded into the Selection '
                          'row. Equivalent to setting RULEST_PROFILE=1 (and implies the finer '
                          'RULEST_CELF_PROFILE=1 GPU-event accounting); use for tuning, not '
@@ -262,10 +231,9 @@ def main():
     state.RNG_SEED = args.seed
     state.ALLOW_REJECT_RULES = args.allow_reject_rules
     state.set_exclude_aggressive_truncation(args.exclude_aggressive_truncation)
-    state.set_normalize_a_strings(args.normalize_a_strings)
     state.VERBOSE = args.debug
     # Single switch for every profiling signal in the pipeline: the always-cheap
-    # per-stage wall-clock table (STAGE 0-3, bloom build, minimize, selection) and
+    # per-stage wall-clock table (STAGE 0-2, bloom build, minimize, selection) and
     # the heavier per-call GPU-event CELF accounting inside gpu_engine.py, which is
     # itself gated on this same env var so it stays off unless asked for. Either the
     # flag (-p/--profile) or the env var (for scripted/GUI launches that don't go
@@ -280,10 +248,6 @@ def main():
     log_info(
         "[CONFIG] Aggressive truncation filter: "
         + ("ON (x/O/' chains excluded)" if state.EXCLUDE_AGGRESSIVE_TRUNCATION else "OFF (x/O/' chains allowed)")
-    )
-    log_info(
-        "[CONFIG] A-string chain normalization: "
-        + ("ON (A operations moved to chain end)" if state.NORMALIZE_A_STRINGS else "OFF (A operations may occur at any chain position)")
     )
     _print_controls()
     if args.list_devices: list_devices(); sys.exit(0)
@@ -319,7 +283,6 @@ def main():
                 if (accepted := _apply_output_rule_policy(
                     rule,
                     exclude_aggressive_truncation=bool(args.exclude_aggressive_truncation),
-                    normalize_a_strings=bool(args.normalize_a_strings),
                 )) is not None
             ))
         except (OSError, ValueError) as exc:
@@ -386,12 +349,6 @@ def main():
 
     log_info(f"  {bold(cyan('STAGE 2'))}  : {green('enabled')} — rule-chain GPU search  depth 2-{args.max_depth}  {_INCL}")
 
-    if args.genetic:
-        if not 0.0<args.genetic_elite<1.0: log_error("--genetic-elite must be between 0 and 1"); sys.exit(1)
-        log_info(f"  {bold(cyan('STAGE 3'))}  : {green('enabled')} — genetic algorithm  pop={args.genetic_pop}  gen={args.genetic_generations}  elite={args.genetic_elite:.0%}  {_INCL}")
-    else:
-        log_info(f"  {bold(dim('STAGE 3'))}  : {red('disabled')}  (--genetic to enable)")
-
     if args.select_mode == 'greedy':
         budget_note = 'unbounded (saturation)' if args.select_budget <= 0 else f'{args.select_budget:,}'
         log_info(f"  {bold(cyan('SELECT'))}  : {green('greedy')} — CELF marginal-coverage over real TARGET  "
@@ -450,9 +407,8 @@ def main():
         len(base_words), len(target_words), args.max_depth, args.device,
         args.target_hours, args.max_chains, args.seed_rules, args.bloom_mb,
         builtin_seeds=not args.no_builtin_seeds,
-        bloom_no_shard=args.bloom_no_shard, genetic=args.genetic,
-        genetic_generations=args.genetic_generations, genetic_pop=args.genetic_pop,
-        genetic_elite=args.genetic_elite, token_strip=args.token_strip,
+        bloom_no_shard=args.bloom_no_shard,
+        token_strip=args.token_strip,
         token_strip_min_stem=args.token_strip_min_stem,
         token_strip_max_prefix=args.token_strip_max_prefix,
         token_strip_max_suffix=args.token_strip_max_suffix,
@@ -463,7 +419,6 @@ def main():
         token_strip_max_rules=args.token_strip_max_rules,
         stage_s_a_string_max_rules=args.stage_s_a_string_max_rules,
         stage_s_a_string_enabled=not args.disable_stage_s_a_strings,
-        normalize_a_strings=args.normalize_a_strings,
         rng_seed=args.seed,
         topn_seeds=args.topn_seeds,
         topn_n=args.topn_n,
@@ -491,7 +446,7 @@ def main():
         if isinstance(extractor.gpu_engine, MultiGPUEngine) and (args.select_mode != 'greedy' or _kb.quit_requested):
             extractor.gpu_engine.shutdown()
     # Keep keyboard listener alive through minimize + coverage + CELF +
-    # local-search so [p]/[r]/[q] work on every stage, not only STAGE 0–3.
+    # local-search so [p]/[r]/[q] work on every stage, not only STAGE 0–2.
 
     if args.select_mode != 'greedy' or _kb.quit_requested:
         # Frequency mode / an early-quit greedy run no longer touches either corpus after extraction/minimize
@@ -535,17 +490,14 @@ def main():
         with stage_profiler.track("Minimization (dedup)", unit="rule") as _mint:
             final_counts = minimize_by_signature(raw_counts, BUILTIN_PROBES)
             _mint.set_count(raw_candidate_count)
-    final_counts, policy_removed, policy_mapped = _apply_output_policy_to_counts(
+    final_counts, policy_removed = _apply_output_policy_to_counts(
         final_counts,
         exclude_aggressive_truncation=bool(args.exclude_aggressive_truncation),
-        normalize_a_strings=bool(args.normalize_a_strings),
     )
-    if policy_removed or policy_mapped:
+    if policy_removed:
         log_info(
-            f"[POLICY] Final candidate policy: removed={policy_removed:,}, "
-            f"A-chains normalized={policy_mapped:,}; "
-            f"aggressive_truncation={'excluded' if args.exclude_aggressive_truncation else 'allowed'}, "
-            f"A_string_normalization={'ON' if args.normalize_a_strings else 'OFF'}"
+            f"[POLICY] Final candidate policy: removed={policy_removed:,}; "
+            f"aggressive_truncation={'excluded' if args.exclude_aggressive_truncation else 'allowed'}"
         )
     if ':' not in final_counts: final_counts[':'] = 0
     final_a_candidates = sum(1 for rule in final_counts if contains_a_string_operator(rule))
@@ -619,7 +571,6 @@ def main():
             if (accepted := _apply_output_rule_policy(
                 rule,
                 exclude_aggressive_truncation=bool(args.exclude_aggressive_truncation),
-                normalize_a_strings=bool(args.normalize_a_strings),
             )) is not None
         ))
         dropped_at_export = before_export_validation - len(ordered_rules)
@@ -640,18 +591,12 @@ def main():
                 "# Aggressive truncation: "
                 + ("excluded (x/O/')\n" if args.exclude_aggressive_truncation else "allowed (x/O/')\n")
             )
-            f.write(
-                "# A-string normalization: "
-                + ("enabled (A operations at chain end)\n" if args.normalize_a_strings else "disabled (A operations may be anywhere)\n")
-            )
             if raw_a_candidates or final_a_candidates:
                 f.write('# A-string support: Hashcat 8.1.0+ required (AN"STR" rule function)\n')
                 f.write('# A-string positions are UTF-8-byte based; each inserted byte must end at position <= 35, or use append z.\n')
             bloom_mb = args.bloom_mb if args.bloom_mb>0 else "auto"
             f.write(f"# Bloom          : {bloom_mb} MB  (sharding: {'disabled' if args.bloom_no_shard else 'auto'})\n")
             f.write(f"# STAGE 0        : core + insert mode  GPU-verified candidates\n")
-            if args.genetic:
-                f.write(f"# STAGE 3 GA     : pop={args.genetic_pop}  gen={args.genetic_generations}  elite={args.genetic_elite:.0%}\n")
             f.write("#\n")
             f.write(f"# GPU raw candidates      : {raw_candidate_count:,}\n")
             f.write(f"# A-containing raw rules  : {raw_a_candidates:,}\n")
@@ -901,7 +846,7 @@ def main():
     print()
 
     # Explicitly release GPU-side NumPy views before closing the shared
-    # wordlist mappings. Stage 2/3 and CELF can cache a zero-copy flattened
+    # wordlist mappings. Stage 2 and CELF can cache a zero-copy flattened
     # BASE view in GPUEngine._base_words_precomputed.
     gpu_engine = getattr(extractor, "gpu_engine", None)
     if isinstance(gpu_engine, MultiGPUEngine):

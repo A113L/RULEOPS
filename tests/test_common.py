@@ -103,9 +103,12 @@ class TestValidateRuleForGpu:
         state.apply_worker_params({
             "ALLOW_REJECT_RULES": True,
             "EXCLUDE_AGGRESSIVE_TRUNCATION": True,
+            "NORMALIZE_A_STRINGS": True,
         })
         assert state.ALLOW_REJECT_RULES is True
         assert state.EXCLUDE_AGGRESSIVE_TRUNCATION is True
+        assert state.NORMALIZE_A_STRINGS is True
+        assert __import__("os").environ["RULEST_NORMALIZE_A_STRINGS"] == "1"
         assert HashcatRuleValidator.validate_rule_for_gpu("x01") is False
         assert HashcatRuleValidator.validate_rule_for_gpu("[") is True
 

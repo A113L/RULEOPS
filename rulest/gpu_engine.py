@@ -1261,20 +1261,20 @@ class GPUEngine:
                     pass
 
     @staticmethod
-    def _build_chain_generation_data(valid, hot, activity=None):
-        """Precompute ordinary and terminal-A cost buckets once per Stage 2.
+    def _build_chain_generation_data(valid, hot, activity=None, *, normalize_a_strings=False):
+        """Precompute atom-cost buckets once per Stage 2.
 
-        A-string insertion is intentionally modelled as a terminal atom:
-        generated chains may contain ordinary operations followed by one A
-        insertion, but never operations after that insertion.  Separate
-        weighted pickers preserve the existing O(log B) atom sampling path.
-        An atomic pool member whose A is not already terminal is normalized
-        (A moved after the ordinary operations) rather than dropped; it is
-        skipped only if the normalized form fails GPU validation.
+        With A-string normalization enabled, A operations are normalized to
+        the end and sampled as terminal atoms.  With it disabled (the
+        default), A-containing atoms stay in their original form and share
+        the ordinary sampler, so an A operation can occur at any position in
+        a generated chain.  The combined buckets are prepared in either mode
+        to keep both sampling paths O(log B).
         """
         cost_by_rule = {}
         valid_buckets = defaultdict(list)
         a_string_buckets = defaultdict(list)
+        all_atom_buckets = defaultdict(list)
         for position, rule in enumerate(valid):
             if position % 4096 == 0:
                 if _kb.poll():
@@ -1290,23 +1290,26 @@ class GPUEngine:
                 operations = split_rule_chain(rule)
                 normalized = normalize_a_string_terminal(operations)
                 if normalized != operations:
-                    normalized_rule = ' '.join(normalized)
-                    if not HashcatRuleValidator.validate_rule_for_gpu(normalized_rule):
-                        continue
-                    rule = normalized_rule
+                    if normalize_a_strings:
+                        normalized_rule = ' '.join(normalized)
+                        if HashcatRuleValidator.validate_rule_for_gpu(normalized_rule):
+                            rule = normalized_rule
                 a_string_buckets[cost].append(rule)
             else:
                 valid_buckets[cost].append(rule)
+            all_atom_buckets[cost].append(rule)
             cost_by_rule[rule] = cost
 
         hot_buckets = defaultdict(list)
         hot_a_string_buckets = defaultdict(list)
+        hot_all_atom_buckets = defaultdict(list)
         for rule in hot:
             cost = cost_by_rule.get(rule)
             if cost is None:
                 continue
             target = hot_a_string_buckets if contains_a_string_operator(rule) else hot_buckets
             target[cost].append(rule)
+            hot_all_atom_buckets[cost].append(rule)
 
         def _weighted_picker(buckets):
             costs = sorted(buckets)
@@ -1322,6 +1325,8 @@ class GPUEngine:
         hot_costs, hot_ordered, hot_prefix = _weighted_picker(hot_buckets)
         a_costs, a_ordered, a_prefix = _weighted_picker(a_string_buckets)
         hot_a_costs, hot_a_ordered, hot_a_prefix = _weighted_picker(hot_a_string_buckets)
+        all_costs, all_ordered, all_prefix = _weighted_picker(all_atom_buckets)
+        hot_all_costs, hot_all_ordered, hot_all_prefix = _weighted_picker(hot_all_atom_buckets)
         ordinary_count = sum(len(bucket) for bucket in valid_buckets.values())
         a_string_count = sum(len(bucket) for bucket in a_string_buckets.values())
         return {
@@ -1338,6 +1343,13 @@ class GPUEngine:
             "hot_a_string_costs": hot_a_costs,
             "hot_a_string_buckets": hot_a_ordered,
             "hot_a_string_prefix": hot_a_prefix,
+            "all_costs": all_costs,
+            "all_buckets": all_ordered,
+            "all_prefix": all_prefix,
+            "hot_all_costs": hot_all_costs,
+            "hot_all_buckets": hot_all_ordered,
+            "hot_all_prefix": hot_all_prefix,
+            "normalize_a_strings": bool(normalize_a_strings),
             "ordinary_count": ordinary_count,
             "a_string_count": a_string_count,
             "min_cost": valid_costs[0] if valid_costs else 32,
@@ -1346,12 +1358,11 @@ class GPUEngine:
 
     def _gen_random_chains(self, depth, count, valid, hot, existing, new_set,
                            *, prepared=None, activity=None, stats=None):
-        """Generate bounded chains; any A-string atom is always the final atom.
+        """Generate bounded chains under the active A-string placement policy.
 
-        The chance of an A-ending candidate approximates the chance that the
-        former unrestricted sampler would have drawn at least one A atom at
-        this depth.  Ordinary atoms fill the prefix; a single A atom is then
-        appended as the terminal operation.
+        When normalization is off, A-containing and ordinary atoms share the
+        same positional sampler. When it is on, ordinary atoms fill the
+        prefix and an A-containing atom is appended at the end.
         """
         started = time.perf_counter()
         if count <= 0 or depth <= 0 or not valid:
@@ -1361,7 +1372,10 @@ class GPUEngine:
             return set()
 
         if prepared is None:
-            prepared = self._build_chain_generation_data(valid, hot, activity=activity)
+            prepared = self._build_chain_generation_data(
+                valid, hot, activity=activity,
+                normalize_a_strings=bool(getattr(self, 'params', {}).get('NORMALIZE_A_STRINGS', False)),
+            )
         if not prepared:
             return set()
 
@@ -1378,6 +1392,12 @@ class GPUEngine:
         hot_a_costs = prepared["hot_a_string_costs"]
         hot_a_buckets = prepared["hot_a_string_buckets"]
         hot_a_prefix = prepared["hot_a_string_prefix"]
+        all_costs = prepared["all_costs"]
+        all_buckets = prepared["all_buckets"]
+        all_prefix = prepared["all_prefix"]
+        hot_all_costs = prepared["hot_all_costs"]
+        hot_all_buckets = prepared["hot_all_buckets"]
+        hot_all_prefix = prepared["hot_all_prefix"]
         ordinary_count = prepared["ordinary_count"]
         a_string_count = prepared["a_string_count"]
         min_cost = prepared["min_cost"]
@@ -1399,9 +1419,9 @@ class GPUEngine:
             bucket = buckets[bucket_index]
             return bucket[draw - previous_total]
 
-        # Match the old probability of seeing >=1 A atom in a chain, while
-        # moving that atom to the final operation rather than sampling it at
-        # an arbitrary position.
+        # Match the former unrestricted sampler when normalization is off.
+        # When it is on, preserve the terminal-A sampling policy after
+        # imported/non-terminal A atoms have been normalized.
         if a_string_count and ordinary_count:
             a_chain_probability = 1.0 - (ordinary_count / (ordinary_count + a_string_count)) ** int(depth)
         elif a_string_count:
@@ -1410,6 +1430,36 @@ class GPUEngine:
             a_chain_probability = 0.0
 
         def _draw_chain(use_hot):
+            if not bool(prepared.get(
+                'normalize_a_strings',
+                getattr(self, 'params', {}).get('NORMALIZE_A_STRINGS', False),
+            )):
+                if not all_costs:
+                    return None
+                min_all_cost = all_costs[0]
+                if int(depth) * min_all_cost > 31:
+                    return None
+                hot_position = random.randrange(int(depth)) if use_hot and hot_all_costs else -1
+                parts = []
+                remaining = 31
+                for index in range(int(depth)):
+                    reserve = (int(depth) - index - 1) * min_all_cost
+                    max_cost = remaining - reserve
+                    if index == hot_position:
+                        token = _pick(hot_all_costs, hot_all_buckets, hot_all_prefix, max_cost)
+                        if token is None:
+                            token = _pick(all_costs, all_buckets, all_prefix, max_cost)
+                    else:
+                        token = _pick(all_costs, all_buckets, all_prefix, max_cost)
+                    if token is None:
+                        return None
+                    parts.append(token)
+                    remaining -= cost_by_rule[token]
+                candidate = ' '.join(parts)
+                if len(candidate.encode('utf-8', errors='surrogateescape')) > MAX_CHAIN_STRING_LEN - 1:
+                    return None
+                return candidate
+
             use_terminal_a = bool(a_costs) and random.random() < a_chain_probability
             parts = []
             remaining = 31
@@ -1468,8 +1518,9 @@ class GPUEngine:
                     parts.append(token)
                     remaining -= cost_by_rule[token]
 
-            # A-string is now structurally terminal, before any downstream
-            # minimization/selection. Keep the serialized source line bounded.
+            # Keep the serialized source line bounded. In normalization mode
+            # this is already ordinary-prefix + terminal-A; otherwise A may
+            # appear in any sampled position.
             candidate = ' '.join(parts)
             if len(candidate.encode('utf-8', errors='surrogateescape')) > MAX_CHAIN_STRING_LEN - 1:
                 return None
@@ -1848,8 +1899,9 @@ class GPUEngine:
         line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
         generation_stats = []
         phase_started = time.perf_counter()
+        normalize_a_strings = bool(self.params.get('NORMALIZE_A_STRINGS', False))
         normalized_nonterminal_a_atoms = 0
-        rejected_nonterminal_a_atoms = 0
+        preserved_nonterminal_a_atoms = 0
 
         with ActivityHeartbeat("[STAGE 2] Validating atomic rule pool", interval=1.0, line_mode=line_mode) as activity:
             for position, rule in enumerate(rules):
@@ -1860,20 +1912,21 @@ class GPUEngine:
                         f"[STAGE 2] Validating atomic rule pool | checked={position:,}/{len(rules):,}"
                     )
                 # Stage S contributes only Bloom-positive A-string rules.
-                # An imported multi-operation rule containing A is normalized
-                # (A moved after the ordinary operations) instead of being
-                # discarded when A is not already its final operation.
+                # Normalization is opt-in. With the default-off setting,
+                # preserve non-terminal A placements and keep them eligible
+                # in both imported and generated chains.
                 if HashcatRuleValidator.validate_rule_for_gpu(rule):
                     if contains_a_string_operator(rule):
                         operations = split_rule_chain(rule)
                         normalized = normalize_a_string_terminal(operations)
                         if normalized != operations:
-                            normalized_rule = ' '.join(normalized)
-                            if not HashcatRuleValidator.validate_rule_for_gpu(normalized_rule):
-                                rejected_nonterminal_a_atoms += 1
-                                continue
-                            rule = normalized_rule
-                            normalized_nonterminal_a_atoms += 1
+                            if normalize_a_strings:
+                                normalized_rule = ' '.join(normalized)
+                                if HashcatRuleValidator.validate_rule_for_gpu(normalized_rule):
+                                    rule = normalized_rule
+                                    normalized_nonterminal_a_atoms += 1
+                            else:
+                                preserved_nonterminal_a_atoms += 1
                     valid.append(rule)
 
             if normalized_nonterminal_a_atoms:
@@ -1881,10 +1934,10 @@ class GPUEngine:
                     f"[S2]    Normalized {normalized_nonterminal_a_atoms:,} imported atom(s) "
                     "by moving non-terminal A-string operations to the end"
                 )
-            if rejected_nonterminal_a_atoms:
+            if preserved_nonterminal_a_atoms:
                 log_info(
-                    f"[S2]    Excluded {rejected_nonterminal_a_atoms:,} imported atom(s) "
-                    "whose normalized A-string form still failed GPU validation"
+                    f"[S2]    Preserved {preserved_nonterminal_a_atoms:,} non-terminal "
+                    "A-string atom(s) in their original order (normalization is disabled)"
                 )
             if not valid or _kb.poll():
                 return []
@@ -1904,9 +1957,10 @@ class GPUEngine:
                 f"explicit chain seeds={len(seed_chains):,} (A-containing={a_seed_chains:,})"
             )
             log_info(
-                "[S2]    A-string policy: generated chains use A only as the terminal atom; "
-                "non-terminal A pool atoms/seed chains are normalized (A moved to the end), "
-                "not discarded, before import"
+                "[S2]    A-string policy: "
+                + ("A-string operations are normalized to the end of each chain"
+                   if normalize_a_strings else
+                   "A-string operations keep their original positions and may appear anywhere")
             )
 
             chains = set(valid)
@@ -1924,14 +1978,14 @@ class GPUEngine:
                         f"accepted={seed_added:,}"
                     )
                 parts = split_rule_chain(sc)
-                # Normalize instead of rejecting: an A atom interleaved with
-                # ordinary operations is moved after them (ordinary order and
-                # A order among themselves are both preserved) rather than
-                # discarding the whole seed chain.
+                # Reorder only under the explicit normalization policy.
+                # With normalization disabled, accept the original sequence,
+                # including non-terminal A placements, without dropping it.
                 normalized_parts = normalize_a_string_terminal(parts)
-                normalized_sc = ' '.join(normalized_parts) if normalized_parts != parts else sc
-                if (len(normalized_parts) >= 2
-                        and all(part in valid_set for part in normalized_parts)
+                accepted_parts = normalized_parts if normalize_a_strings else parts
+                normalized_sc = ' '.join(accepted_parts)
+                if (len(accepted_parts) >= 2
+                        and all(part in valid_set for part in accepted_parts)
                         and HashcatRuleValidator.validate_rule_for_gpu(normalized_sc)):
                     before = len(chains)
                     chains.add(normalized_sc)
@@ -1939,7 +1993,7 @@ class GPUEngine:
                         seed_added += 1
                         if normalized_sc != sc:
                             seed_normalized += 1
-                    for part in normalized_parts:
+                    for part in accepted_parts:
                         if part in valid_set and part not in found_s:
                             # Keep hot compact; A-string atoms supplied in a
                             # seed chain remain eligible as building blocks.
@@ -1954,7 +2008,9 @@ class GPUEngine:
             )
 
             bucket_started = time.perf_counter()
-            prepared = self._build_chain_generation_data(valid, hot, activity=activity)
+            prepared = self._build_chain_generation_data(
+                valid, hot, activity=activity, normalize_a_strings=normalize_a_strings,
+            )
             if prepared is None or _kb.poll():
                 return list(chains)
             log_info(

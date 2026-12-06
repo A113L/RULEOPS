@@ -83,19 +83,20 @@ class GeneticRuleEvolver:
                  pop_size=200, elite_frac=0.15, tournament_k=4, crossover_p=0.80,
                  mut_replace_p=0.60, mut_insert_p=0.20, mut_delete_p=0.20,
                  seed_hits=None, known_rules=None,
-                 parsimony_alpha=0.05, sharing_sigma=0.5):
+                 parsimony_alpha=0.05, sharing_sigma=0.5,
+                 normalize_a_strings=False):
         self.gpu_engine = gpu_engine
         self.base_words = base_words
+        self.normalize_a_strings = bool(normalize_a_strings)
         self.rule_pool = []
         for rule in rule_pool:
             if contains_a_string_operator(rule):
                 operations = split_rule_chain(rule)
                 normalized = normalize_a_string_terminal(operations)
-                if normalized != operations:
+                if normalized != operations and self.normalize_a_strings:
                     normalized_rule = ' '.join(normalized)
-                    if not HashcatRuleValidator.validate_rule_for_gpu(normalized_rule):
-                        continue
-                    rule = normalized_rule
+                    if HashcatRuleValidator.validate_rule_for_gpu(normalized_rule):
+                        rule = normalized_rule
             self.rule_pool.append(rule)
         # Keep Stage-S A atoms in the evolution/mutation universe, but use an
         # ordinary-only pool for generation-zero construction. This removes
@@ -266,11 +267,12 @@ class GeneticRuleEvolver:
         return pop[:self.pop_size]
 
     def _pool_cost_buckets(self, pool):
-        """Return cached weighted atom buckets, plus a cached terminal-A split.
+        """Return cached weighted atom buckets, plus an ordinary/A split.
 
         The original four-item tuple is retained for compatibility with the
-        existing helper/tests.  The side cache lets the hot random-chain path
-        sample ordinary prefixes and A-string terminal atoms independently.
+        existing helper/tests. The side cache lets normalization mode sample
+        ordinary prefixes and terminal A atoms independently. Default mode
+        uses the combined buckets and allows A atoms at arbitrary positions.
         """
         cache_key = id(pool)
         cached = self._pool_cost_buckets_cache.get(cache_key)
@@ -344,17 +346,43 @@ class GeneticRuleEvolver:
         return bucket[draw - previous_total]
 
     def _random_chain(self, depth=0, pool=None):
-        """Generate ordinary chains or ordinary-prefix + terminal-A chains."""
+        """Generate chains using the selected A-string placement policy.
+
+        Without normalization, choose from the full atom pool at every
+        position so A operations can occur anywhere. With normalization,
+        preserve the terminal-A sampling strategy and place A atoms last.
+        """
         if depth <= 0:
             depth = random.randint(2, self.max_depth)
         depth = max(1, min(int(depth), self.max_depth, 31))
         source = self.rule_pool if pool is None else pool
-        self._pool_cost_buckets(source)
+        all_data = self._pool_cost_buckets(source)
         ordinary_data, a_string_data, ordinary_count, a_string_count = self._pool_terminal_split_cache[id(source)]
         ordinary_buckets, ordinary_costs, ordinary_ordered, ordinary_prefix = ordinary_data
         a_buckets, a_costs, a_ordered, a_prefix = a_string_data
         if not ordinary_costs and not a_costs:
             return []
+
+        if not self.normalize_a_strings:
+            _all_buckets, all_costs, all_ordered, all_prefix = all_data
+            if not all_costs:
+                return []
+            min_cost = all_costs[0]
+            if depth * min_cost > 31:
+                depth = max(1, 31 // min_cost)
+            tokens = []
+            remaining = 31
+            for index in range(depth):
+                reserve = (depth - index - 1) * min_cost
+                token = self._pick_budgeted_atom(
+                    _all_buckets, all_costs, remaining - reserve,
+                    all_ordered, all_prefix,
+                )
+                if token is None:
+                    break
+                tokens.append(token)
+                remaining -= self._operation_cost_cache[token]
+            return tokens
 
         if a_string_count and ordinary_count:
             use_terminal_a = random.random() < (
@@ -458,24 +486,23 @@ class GeneticRuleEvolver:
         return self._random_chain(self._random_depth_biased())
 
     def _clamp(self, tokens):
-        """Clamp depth/operation count and move every A-string to the end.
+        """Clamp chain depth/operation count and optionally normalize A atoms.
 
-        Crossover and mutation can interleave A-string atoms with ordinary
-        operations. Rather than discarding everything after the first A
-        (which throws away ordinary operations the individual still carries),
-        the whole chain is normalized: every A-string moves after the
-        ordinary operations, preserving the ordinary operations' relative
-        order and the A-strings' relative order among themselves.
+        With normalization disabled, A operations stay exactly where mutation
+        or crossover put them; they are not a reason to truncate the chain.
         """
         tokens = list(tokens[:self.max_depth])
-        tokens = normalize_a_string_terminal(tokens)
+        if self.normalize_a_strings:
+            tokens = normalize_a_string_terminal(tokens)
 
         while tokens and not HashcatRuleValidator.validate_rule_for_gpu(' '.join(tokens)):
             tokens.pop()
 
         if len(tokens) == 1 and contains_a_string_operator(tokens[0]) and self.ordinary_rule_pool:
-            # Keep A terminal while restoring a two-atom GA individual where
-            # possible: add an ordinary operation before the insertion.
+            # A standalone A atom is still valid as a one-operation rule.
+            # When a two-atom individual is needed, place an ordinary atom
+            # before it; this does not rewrite a non-terminal A-containing
+            # composite atom when normalization is disabled.
             prefix = random.choice(self.ordinary_rule_pool)
             candidate = [prefix, tokens[0]]
             if HashcatRuleValidator.validate_rule_for_gpu(' '.join(candidate)):
@@ -558,9 +585,9 @@ class GeneticRuleEvolver:
             return self._random_chain(self._random_depth_biased())
 
         # Replace/insert may place an A-string anywhere, including in front
-        # of ordinary operations or alongside an existing A-string; _clamp
-        # below normalizes the result (every A-string moved to the end)
-        # instead of truncating the chain at the first A encountered.
+        # of ordinary operations or alongside an existing A-string. _clamp
+        # preserves that order by default and moves A atoms to the end only
+        # when explicit normalization is enabled.
         op = random.choices(['replace','insert','delete'], weights=self._mut_weights)[0]
         if op == 'replace':
             idx = random.randrange(len(tokens))

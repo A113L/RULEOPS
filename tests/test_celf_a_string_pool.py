@@ -115,7 +115,7 @@ def test_stage2_chain_generator_accepts_and_prioritizes_a_string_atoms(monkeypat
     assert a_rule in seen['prepared']['cost_by_rule']
 
 
-def test_stage2_normalizes_nonterminal_a_seed_instead_of_rejecting_it(monkeypatch):
+def test_stage2_preserves_nonterminal_a_seed_when_normalization_is_disabled(monkeypatch):
     a_rule = 'A2"xy"'
     nonterminal_chain = f'{a_rule} x01 O01'
     normalized_chain = f'x01 O01 {a_rule}'
@@ -134,13 +134,13 @@ def test_stage2_normalizes_nonterminal_a_seed_instead_of_rejecting_it(monkeypatc
         seed_chains=[nonterminal_chain],
     )
 
-    # The seed chain is imported in its normalized (A moved to the end) form,
-    # not discarded, and never under its original interleaved order.
-    assert normalized_chain in seen['existing']
-    assert nonterminal_chain not in seen['existing']
+    # Default-off means preserve the original operation order and keep the
+    # non-terminal A-containing seed in the Stage-2 candidate pool.
+    assert nonterminal_chain in seen['existing']
+    assert normalized_chain not in seen['existing']
 
 
-def test_stage2_normalizes_nonterminal_a_pool_atom_instead_of_rejecting_it(monkeypatch):
+def test_stage2_preserves_nonterminal_a_pool_atom_when_normalization_is_disabled(monkeypatch):
     a_rule = 'A2"xy"'
     interleaved_atom = f'u {a_rule} x01'
     normalized_atom = f'u x01 {a_rule}'
@@ -158,8 +158,31 @@ def test_stage2_normalizes_nonterminal_a_pool_atom_instead_of_rejecting_it(monke
         [interleaved_atom], Counter({interleaved_atom: 4}), 2,
     )
 
-    assert normalized_atom in seen['valid']
-    assert interleaved_atom not in seen['valid']
+    assert interleaved_atom in seen['valid']
+    assert normalized_atom not in seen['valid']
+
+
+def test_stage2_normalizes_nonterminal_a_seed_when_enabled(monkeypatch):
+    a_rule = 'A2"xy"'
+    nonterminal_chain = f'{a_rule} x01 O01'
+    normalized_chain = f'x01 O01 {a_rule}'
+    eng = GPUEngine.__new__(GPUEngine)
+    eng.params = {'CHAIN_GEN_LIMIT_2': 1, 'NORMALIZE_A_STRINGS': True}
+    seen = {}
+
+    def fake_gen(depth, budget, valid, hot, existing, _unused, **kwargs):
+        seen['existing'] = set(existing)
+        return set()
+
+    eng._gen_random_chains = fake_gen
+    monkeypatch.setattr('rulest.gpu_engine._kb.poll', lambda: False)
+    eng.generate_informed_chains(
+        [a_rule, 'u', 'x01', 'O01'], Counter({a_rule: 4}), 2,
+        seed_chains=[nonterminal_chain],
+    )
+
+    assert normalized_chain in seen['existing']
+    assert nonterminal_chain not in seen['existing']
 
 
 class _FakeGAEngine:
@@ -192,7 +215,7 @@ def test_ga_prepares_a_string_tokens_for_each_population_slice():
     assert counts == {chain: 2}
 
 
-def test_stage2_and_ga_normalize_composite_atoms_with_nonterminal_a():
+def test_stage2_and_ga_preserve_composite_atoms_with_nonterminal_a_by_default():
     a_then_x = 'A2"xy" x01'
     x_then_a = 'x01 A2"xy"'  # the normalized form of a_then_x
     safe_terminal_a = 'u A2"xy"'
@@ -200,18 +223,67 @@ def test_stage2_and_ga_normalize_composite_atoms_with_nonterminal_a():
     prepared = eng._build_chain_generation_data(
         [a_then_x, safe_terminal_a, 'u'], [],
     )
-    # a_then_x is normalized to x_then_a rather than dropped.
-    assert a_then_x not in prepared['cost_by_rule']
-    assert x_then_a in prepared['cost_by_rule']
+    # Normalization is off by default, so the composite atom is retained as-is.
+    assert a_then_x in prepared['cost_by_rule']
+    assert x_then_a not in prepared['cost_by_rule']
     assert safe_terminal_a in prepared['cost_by_rule']
 
     evolver = GeneticRuleEvolver(
         gpu_engine=None, base_words=[],
         rule_pool=[a_then_x, safe_terminal_a, 'u'], max_depth=4,
     )
+    assert a_then_x in evolver.rule_pool
+    assert x_then_a not in evolver.rule_pool
+    assert safe_terminal_a in evolver.rule_pool
+
+
+def test_stage2_and_ga_normalize_composite_atoms_with_nonterminal_a_when_enabled():
+    a_then_x = 'A2"xy" x01'
+    x_then_a = 'x01 A2"xy"'
+    eng = GPUEngine.__new__(GPUEngine)
+    eng.params = {'NORMALIZE_A_STRINGS': True}
+    prepared = eng._build_chain_generation_data(
+        [a_then_x, 'u'], [], normalize_a_strings=True,
+    )
+    assert a_then_x not in prepared['cost_by_rule']
+    assert x_then_a in prepared['cost_by_rule']
+
+    evolver = GeneticRuleEvolver(
+        gpu_engine=None, base_words=[], rule_pool=[a_then_x, 'u'], max_depth=4,
+        normalize_a_strings=True,
+    )
     assert a_then_x not in evolver.rule_pool
     assert x_then_a in evolver.rule_pool
-    assert safe_terminal_a in evolver.rule_pool
+
+
+def test_ga_clamp_preserves_nonterminal_a_by_default_and_normalizes_when_enabled():
+    a_rule = 'A2"xy"'
+    original = [a_rule, 'u']
+    normalized = ['u', a_rule]
+
+    preserve = GeneticRuleEvolver(
+        gpu_engine=None, base_words=[], rule_pool=[a_rule, 'u'], max_depth=4,
+    )
+    normalize = GeneticRuleEvolver(
+        gpu_engine=None, base_words=[], rule_pool=[a_rule, 'u'], max_depth=4,
+        normalize_a_strings=True,
+    )
+
+    assert preserve._clamp(original) == original
+    assert normalize._clamp(original) == normalized
+
+
+def test_ga_random_chain_can_place_a_string_before_ordinary_atom_by_default(monkeypatch):
+    a_rule = 'A2"xy"'
+    evolver = GeneticRuleEvolver(
+        gpu_engine=None, base_words=[], rule_pool=[a_rule, 'u'], max_depth=2,
+    )
+    # A-string payloads cost two byte-operations here, so their cost bucket
+    # follows the one-operation ordinary atom in the weighted picker.
+    draws = iter([1, 0])
+    monkeypatch.setattr('rulest.genetic.random.randrange', lambda _n: next(draws))
+
+    assert evolver._random_chain(2) == [a_rule, 'u']
 
 
 def test_ga_hot_seed_list_excludes_a_strings_but_keeps_them_in_the_full_pool():
@@ -260,7 +332,7 @@ def test_ga_mutation_can_still_select_a_string_atoms_after_initial_seeding(monke
     )
 
     mutated = evolver._mutate(['u', 'l'])
-    assert mutated[-1] == a_rule
+    assert mutated[0] == a_rule
 
 
 
@@ -269,6 +341,7 @@ def test_stage2_random_chain_generation_respects_total_hashcat_operation_budget(
 
     long_a = 'A0"abcdefghijklmnopqrstuvwx"'  # 24 byte-operations
     eng = GPUEngine.__new__(GPUEngine)
+    eng.params = {}  # Default-off: the A atom may be sampled at any position.
     monkeypatch.setattr('rulest.gpu_engine._kb.poll', lambda: False)
     generated = eng._gen_random_chains(
         3, 64, [long_a, 'u', 'l'], [long_a], set(), set(),
@@ -278,8 +351,7 @@ def test_stage2_random_chain_generation_respects_total_hashcat_operation_budget(
     assert all(hashcat_rule_operation_count(chain) <= 31 for chain in generated)
     a_chains = [chain for chain in generated if 'A' in chain]
     assert a_chains
-    assert all(chain.split()[-1].startswith('A') for chain in a_chains)
-    assert all(not any(token.startswith('A') for token in chain.split()[:-1]) for chain in a_chains)
+    assert any(any(token.startswith('A') for token in chain.split()[:-1]) for chain in a_chains)
 
 
 def test_stage2_and_ga_keep_a_terminal_chain_when_payload_uses_most_of_budget(monkeypatch):
@@ -288,6 +360,7 @@ def test_stage2_and_ga_keep_a_terminal_chain_when_payload_uses_most_of_budget(mo
     # 29 inserted bytes leave room for only two ordinary one-operation atoms.
     large_a = 'A0"' + ('p' * 29) + '"'
     eng = GPUEngine.__new__(GPUEngine)
+    eng.params = {'NORMALIZE_A_STRINGS': True}
     monkeypatch.setattr('rulest.gpu_engine._kb.poll', lambda: False)
     generated = eng._gen_random_chains(
         8, 24, [large_a, 'u', 'l'], [], set(), set(),
@@ -300,6 +373,7 @@ def test_stage2_and_ga_keep_a_terminal_chain_when_payload_uses_most_of_budget(mo
 
     evolver = GeneticRuleEvolver(
         gpu_engine=None, base_words=[], rule_pool=[large_a, 'u', 'l'], max_depth=8,
+        normalize_a_strings=True,
     )
     for _ in range(40):
         chain = evolver._random_chain(8)
@@ -320,8 +394,8 @@ def test_ga_random_mutation_pool_keeps_a_strings_but_never_exceeds_31_operations
     samples = [evolver._random_chain(3) for _ in range(80)]
     assert any(any(token.startswith('A') for token in chain) for chain in samples)
     assert all(1 <= len(chain) <= 4 for chain in samples)
-    assert all(
-        not any(token.startswith('A') for token in chain[:-1])
+    assert any(
+        any(token.startswith('A') for token in chain[:-1])
         for chain in samples if any(token.startswith('A') for token in chain)
     )
     assert all(hashcat_rule_operation_count(' '.join(chain)) <= 31 for chain in samples)
@@ -343,6 +417,7 @@ def test_ga_clamp_normalizes_a_string_to_the_end_without_discarding_operations()
     a_rule = 'A0"payload"'
     evolver = GeneticRuleEvolver(
         gpu_engine=None, base_words=[], rule_pool=[a_rule, 'u', 'x01'], max_depth=5,
+        normalize_a_strings=True,
     )
 
     # Move A behind x01 and O01 instead of discarding them: ordinary
@@ -358,7 +433,7 @@ def test_ga_mutation_and_crossover_normalize_rather_than_truncate_after_a_string
     a_rule = 'A0"payload"'
     evolver = GeneticRuleEvolver(
         gpu_engine=None, base_words=[], rule_pool=[a_rule, 'u', 'x01', 'O01'], max_depth=5,
-        crossover_p=1.0,
+        crossover_p=1.0, normalize_a_strings=True,
     )
 
     # Force A replacement into an interior position: the ordinary operations

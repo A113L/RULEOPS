@@ -155,6 +155,11 @@ def main():
                          "atomic rule generation) and to --celf-seed-rules imports, so these "
                          "rules are never passed to CELF in the first place. [ and ] are left "
                          "unaffected. Off by default.")
+    ap.add_argument('--normalize-a-strings', action='store_true',
+                    help="Normalize A-string operations by moving them after ordinary "
+                         "operations in imported and generated Stage-2/GA chains. "
+                         "Off by default: preserve A-string positions exactly, including "
+                         "non-terminal positions; do not exclude those chains.")
     sel.add_argument('-e', '--exact-recovery', action='store_true',
                       help="Explicitly report exact distinct target-word recovery after greedy "
                            "selection. Greedy coverage is already exact: bloom-positive GPU "
@@ -203,6 +208,7 @@ def main():
     state.RNG_SEED = args.seed
     state.ALLOW_REJECT_RULES = args.allow_reject_rules
     state.set_exclude_aggressive_truncation(args.exclude_aggressive_truncation)
+    state.set_normalize_a_strings(args.normalize_a_strings)
     state.VERBOSE = args.debug
     # Single switch for every profiling signal in the pipeline: the always-cheap
     # per-stage wall-clock table (STAGE 0-3, bloom build, minimize, selection) and
@@ -386,6 +392,7 @@ def main():
         token_strip_max_rules=args.token_strip_max_rules,
         stage_s_a_string_max_rules=args.stage_s_a_string_max_rules,
         stage_s_a_string_enabled=not args.disable_stage_s_a_strings,
+        normalize_a_strings=args.normalize_a_strings,
         rng_seed=args.seed,
         topn_seeds=args.topn_seeds,
         topn_n=args.topn_n,

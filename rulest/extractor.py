@@ -44,7 +44,7 @@ class GPUExtractor:
                  token_strip_workers=0, token_strip_chunk_size=0,
                  token_strip_bloom_mb=0, token_strip_max_rules=0,
                  stage_s_a_string_max_rules=DEFAULT_STAGE_S_A_STRING_MAX_RULES,
-                 stage_s_a_string_enabled=True, rng_seed=None,
+                 stage_s_a_string_enabled=True, normalize_a_strings=False, rng_seed=None,
                  topn_seeds=False, topn_n=400000, topn_max_seeds=150000, topn_complementary=False,
                  topn_adaptive=True, topn_profile=None, topn_inject_cap=100000):
         self.base_count = base_count
@@ -71,6 +71,7 @@ class GPUExtractor:
         self.token_strip_max_rules = max(0, int(token_strip_max_rules))
         self.stage_s_a_string_max_rules = max(0, int(stage_s_a_string_max_rules))
         self.stage_s_a_string_enabled = bool(stage_s_a_string_enabled)
+        self.normalize_a_strings = bool(normalize_a_strings)
         self.topn_seeds = bool(topn_seeds)
         # NOTE: 0 (or a negative number) is the documented "unlimited" value
         # for both of these (Web UI fields, CLI --topn-n/--topn-max-seeds,
@@ -95,6 +96,7 @@ class GPUExtractor:
         self.params['EXCLUDE_AGGRESSIVE_TRUNCATION'] = bool(
             state.EXCLUDE_AGGRESSIVE_TRUNCATION
         )
+        self.params['NORMALIZE_A_STRINGS'] = self.normalize_a_strings
         self.rules_gen = GPUCompatibleRulesGenerator()
         self.gpu_engine = None
         self.validator = HashcatRuleValidator()
@@ -782,7 +784,8 @@ class GPUExtractor:
                 self.gpu_engine._prune_disabled()
             evolver = GeneticRuleEvolver(self.gpu_engine, base_words, rule_pool, self.user_max_depth,
                                          pop_size=self.genetic_pop, elite_frac=self.genetic_elite,
-                                         seed_hits=seed_hits, known_rules=known_set)
+                                         seed_hits=seed_hits, known_rules=known_set,
+                                         normalize_a_strings=self.normalize_a_strings)
             with stage_profiler.track("STAGE 3 — Genetic Algorithm", unit="gen") as _s3t:
                 ga_hits = evolver.evolve(hot_rules, self.genetic_generations, ga_budget)
                 _s3t.set_count(self.genetic_generations)

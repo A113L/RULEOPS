@@ -25,6 +25,7 @@ from .common import (
 )
 from .minimize import compute_rule_signature_hash
 from .multi_gpu import MultiGPUEngine
+from .chain_pool import normalize_a_string_terminal
 from .gpu_worker import ProcessEngineProxy
 from .profiling import GpuPhaseProfile
 from utilities.hashcat_rule_validation import (
@@ -89,10 +90,12 @@ class GeneticRuleEvolver:
         for rule in rule_pool:
             if contains_a_string_operator(rule):
                 operations = split_rule_chain(rule)
-                a_positions = [idx for idx, operation in enumerate(operations)
-                               if contains_a_string_operator(operation)]
-                if a_positions != [len(operations) - 1]:
-                    continue
+                normalized = normalize_a_string_terminal(operations)
+                if normalized != operations:
+                    normalized_rule = ' '.join(normalized)
+                    if not HashcatRuleValidator.validate_rule_for_gpu(normalized_rule):
+                        continue
+                    rule = normalized_rule
             self.rule_pool.append(rule)
         # Keep Stage-S A atoms in the evolution/mutation universe, but use an
         # ordinary-only pool for generation-zero construction. This removes
@@ -455,17 +458,17 @@ class GeneticRuleEvolver:
         return self._random_chain(self._random_depth_biased())
 
     def _clamp(self, tokens):
-        """Clamp depth/operation count and preserve A-string as a terminal op.
+        """Clamp depth/operation count and move every A-string to the end.
 
-        If crossover or mutation places ordinary operations after A, discard
-        that suffix. Moving A to the end would change the operation order and
-        therefore the meaning of the candidate.
+        Crossover and mutation can interleave A-string atoms with ordinary
+        operations. Rather than discarding everything after the first A
+        (which throws away ordinary operations the individual still carries),
+        the whole chain is normalized: every A-string moves after the
+        ordinary operations, preserving the ordinary operations' relative
+        order and the A-strings' relative order among themselves.
         """
         tokens = list(tokens[:self.max_depth])
-        for index, token in enumerate(tokens):
-            if contains_a_string_operator(token):
-                tokens = tokens[:index + 1]
-                break
+        tokens = normalize_a_string_terminal(tokens)
 
         while tokens and not HashcatRuleValidator.validate_rule_for_gpu(' '.join(tokens)):
             tokens.pop()
@@ -554,41 +557,23 @@ class GeneticRuleEvolver:
         if not tokens:
             return self._random_chain(self._random_depth_biased())
 
+        # Replace/insert may place an A-string anywhere, including in front
+        # of ordinary operations or alongside an existing A-string; _clamp
+        # below normalizes the result (every A-string moved to the end)
+        # instead of truncating the chain at the first A encountered.
         op = random.choices(['replace','insert','delete'], weights=self._mut_weights)[0]
         if op == 'replace':
             idx = random.randrange(len(tokens))
-            replacement = random.choice(self.rule_pool)
-            if contains_a_string_operator(replacement):
-                # An inserted A atom terminates the chain at this point; later
-                # operations are discarded by construction, not reordered.
-                tokens = tokens[:idx] + [replacement]
-            else:
-                tokens[idx] = replacement
+            tokens[idx] = random.choice(self.rule_pool)
         elif op == 'insert' and len(tokens) < self.max_depth:
-            replacement = random.choice(self.rule_pool)
-            if contains_a_string_operator(replacement):
-                existing_a = next(
-                    (idx for idx, token in enumerate(tokens) if contains_a_string_operator(token)),
-                    None,
-                )
-                if existing_a is None:
-                    tokens.append(replacement)
-                else:
-                    tokens = tokens[:existing_a] + [replacement]
-            else:
-                insert_limit = len(tokens) - 1 if contains_a_string_operator(tokens[-1]) else len(tokens)
-                idx = random.randint(0, max(0, insert_limit))
-                tokens.insert(idx, replacement)
+            idx = random.randint(0, len(tokens))
+            tokens.insert(idx, random.choice(self.rule_pool))
         elif op == 'delete' and len(tokens) > 2:
             idx = random.randrange(len(tokens))
             tokens.pop(idx)
         else:
             idx = random.randrange(len(tokens))
-            replacement = random.choice(self.rule_pool)
-            if contains_a_string_operator(replacement):
-                tokens = tokens[:idx] + [replacement]
-            else:
-                tokens[idx] = replacement
+            tokens[idx] = random.choice(self.rule_pool)
         return self._clamp(tokens)
 
     def _eval_on_engine(self, eng, chains, hit_words):

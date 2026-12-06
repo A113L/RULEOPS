@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — A-string chain normalization and Hashcat rule validation
+## v2.8.5 — 2026-12-06
 
 ### Optional aggressive truncation rule filter
 
@@ -13,17 +13,12 @@
 
 ### A-string chain handling
 
-- Enforced terminal A-string semantics for newly generated Stage-2 chains. Generated A-containing chains consist of ordinary rule atoms followed by exactly one terminal A-string insertion. No ordinary operation is generated after the insertion.
-- Preserved the previous unrestricted sampler's probability of generating an A-containing chain at a given depth. The new sampler calculates the probability as `1 - (ordinary_count / (ordinary_count + a_string_count)) ** depth`, while constructing A-containing chains with a terminal insertion.
-- Changed imported A-containing atomic pool entries and seed chains from rejection to normalization. Non-terminal A-string operations are moved after ordinary operations instead of discarding the entire entry.
-- Preserved the relative order of ordinary operations and the relative order of A-string operations during normalization. Only the positions of A-string operations relative to ordinary operations change.
-- Applied the same normalization policy to Stage-2 atomic pools, imported composite seed chains and the GA evolution pool. Entries are rejected only when their normalized form fails Hashcat GPU validation or cannot be resolved against the available atomic pool.
-- Updated GA mutation and crossover to normalize A-containing individuals instead of discarding the suffix following an A-string operation. Ordinary operations retain their relative order, and A-string operations are moved to the end of the resulting chain.
-- Applied Hashcat validation and the aggregate 31-operation limit after GA normalization. Invalid chains are shortened from the end until a valid form is obtained.
-- Kept Bloom-positive A-string atoms available in the Stage-2 and GA evolution pools, including mutation and crossover.
-- Kept A-string atoms out of GA generation-zero hot seeds and initial population construction. They remain available to subsequent evolutionary operations.
-- Preserved support for standalone A-string candidates in Stage 2 when no ordinary atoms are available.
-- Added regression coverage for A-string normalization, imported seed chains, Stage-2 generation, GA random-chain construction, mutation, crossover, operation-budget enforcement and preservation of operation order within ordinary and A-string groups.
+- Added the `--normalize-a-strings` CLI option and matching RULEST web UI toggle; normalization is **off by default**.
+- With normalization disabled, A-string operations remain at their original positions and may appear before, between or after ordinary operations. Non-terminal A-string operations are not rejected or moved solely because of their position.
+- With normalization enabled, A-string operations are moved after ordinary operations. The relative order of ordinary operations and the relative order of A-string operations are preserved.
+- Applied the selected policy consistently to imported atomic pools, composite seed chains, Stage-2 chain construction and GA mutation/crossover. Spawned GPU workers receive the same setting.
+- Kept eligible Bloom-positive A-string atoms available to later Stage-2 and GA evolution paths; retained the existing separation from GA generation-zero hot seeds.
+- Applied Hashcat validation and the aggregate 31-operation limit to resulting candidate chains, and added regression coverage for both normalization modes and operation-order preservation.
 
 ### Unified Hashcat rule limits
 
@@ -35,7 +30,7 @@
 - Added regression coverage for byte-expanded operation limits, including rejection of rules exceeding 31 operations even when their source lines remain below 255 bytes.
 - Added frontend Rule Helper byte validation and updated the corresponding validation, user, minimizer, Aether and project README documentation.
 
-## 2026-12-06 — RULEST profiling and performance documentation refresh
+### RULEST profiling and performance documentation refresh
 
 - Documented the RULEST `--profile` switch, the unified per-stage wall-clock
   table and the OpenCL event fields (host allocation/enqueue, kernel, H2D, D2H
@@ -64,6 +59,11 @@
 - Marked the 2026-12-02 timings as pre-acceleration history, not the current
   baseline. Added CELF CPU/OpenCL accounting, GA phase timings, minimizer phase
   timings and explicit RSS measurement limitations from the 2026-12-05 log.
+
+### Python 3.9 CLI compatibility
+
+- Postponed CLI type-annotation evaluation in `rulest/cli.py` so PEP 604 annotations such as `str | None` do not raise a runtime `TypeError` on the Python 3.9 baseline.
+- Added a regression test that checks all PEP 604 annotations are protected by `from __future__ import annotations`.
 
 ## v2.8.0 — 2026-12-06
 

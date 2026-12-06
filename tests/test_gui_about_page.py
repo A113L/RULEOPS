@@ -47,7 +47,7 @@ def test_about_page_uses_shared_card_spacing_and_stacked_tool_headings():
     assert ".donation-row{\n  display:grid;" in css
     assert ".contact-row{\n  display:grid;" in css
     assert "@media(max-width:650px)" in css
-    assert "build=2.8.0-aether-integration" in html
+    assert "build=2.8.5-aether-integration" in html
 
 
 def test_celf_comparison_fills_primary_about_column_below_tool_cards():

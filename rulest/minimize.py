@@ -237,8 +237,17 @@ def _probe_chunk_signature_raw(
     # transformation sequence.  Keep that behavior here while still rejecting
     # malformed syntax and -j/-k-only commands; the 31-operation Hashcat file
     # limit is enforced by rule-file/backend validators, not this analysis API.
-    parse_limit = max(31, len(rule))
-    parsed = parse_hashcat_rule(rule, max_operations=parse_limit)
+    # UTF-8 expansion can be up to four bytes per Python code point; keep
+    # the internal parser ceiling above the possible A-string byte-operation
+    # count without encoding/copying the complete rule.
+    parse_limit = max(31, len(rule) * 4)
+    # This is an internal semantic-analysis API, not a rule-file ingestion
+    # boundary.  Composite candidate chains may exceed the 255-byte source
+    # line cap while being compared; production import/export paths still
+    # enforce 255 bytes and 31 operations before emitting Hashcat -r files.
+    parsed = parse_hashcat_rule(
+        rule, max_operations=parse_limit, max_line_bytes=None
+    )
     if not parsed.valid or parsed.cli_only:
         result = (_unsupported_rule_signature(rule), _UNSUPPORTED_KIND)
         return result + (0,) if include_depth else result

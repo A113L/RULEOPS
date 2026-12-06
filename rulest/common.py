@@ -752,8 +752,16 @@ def py_apply_chain(chain, word):
     cur = word
     if not isinstance(chain, str):
         return None
-    parse_limit = max(HASHCAT_MAX_RULE_OPERATIONS, len(chain.encode("utf-8", errors="surrogatepass")))
-    parsed = parse_hashcat_rule(chain, max_operations=parse_limit)
+    # This interpreter is also used to compare synthetic composite chains;
+    # file-ingestion limits (255 source bytes / 31 operations) are enforced at
+    # the rule-file and GPU export boundaries, not in this analysis helper.
+    # Four bytes per code point is a safe upper bound on A-string byte
+    # operations; this avoids materializing a full UTF-8 copy just to set the
+    # parser ceiling.
+    parse_limit = max(HASHCAT_MAX_RULE_OPERATIONS, len(chain) * 4)
+    parsed = parse_hashcat_rule(
+        chain, max_operations=parse_limit, max_line_bytes=None
+    )
     if not parsed.valid or parsed.cli_only:
         return None
     for operator, args in parsed.signatures:

@@ -28,6 +28,11 @@ def hashcat_rule_line_length_bytes(rule: str) -> int | None:
     """
     if not isinstance(rule, str):
         return None
+    # ASCII is overwhelmingly common for Hashcat rule files.  Its UTF-8
+    # length is exactly its Python string length, so avoid allocating a full
+    # temporary encoded copy on this hot validation path.
+    if rule.isascii():
+        return len(rule)
     try:
         return len(rule.encode("utf-8", errors="surrogateescape"))
     except UnicodeEncodeError:
@@ -136,14 +141,15 @@ def parse_hashcat_rule(
         return RuleParse(False, "Rule must be a string.")
     if "\n" in rule or "\r" in rule:
         return RuleParse(False, "A rule must contain exactly one line.")
-    line_bytes = hashcat_rule_line_length_bytes(rule)
-    if line_bytes is None:
-        return RuleParse(False, "Rule contains characters that cannot be encoded as UTF-8.")
-    if max_line_bytes is not None and line_bytes > int(max_line_bytes):
-        return RuleParse(
-            False,
-            f"Rule source line is {line_bytes} UTF-8 bytes; maximum is {int(max_line_bytes)} bytes.",
-        )
+    if max_line_bytes is not None:
+        line_bytes = hashcat_rule_line_length_bytes(rule)
+        if line_bytes is None:
+            return RuleParse(False, "Rule contains characters that cannot be encoded as UTF-8.")
+        if line_bytes > int(max_line_bytes):
+            return RuleParse(
+                False,
+                f"Rule source line is {line_bytes} UTF-8 bytes; maximum is {int(max_line_bytes)} bytes.",
+            )
 
     pos = 0
     op_count = 0

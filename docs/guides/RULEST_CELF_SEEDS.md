@@ -29,6 +29,18 @@ for larger seed libraries. The current CLI requires a value of at least 1.
 existing `--seed-rules` option, which continues to feed RULEST's Stage S seed
 path rather than the CELF candidate pool.
 
+### Optional: excluding aggressive truncation rules
+
+Pass `--exclude-aggressive-truncation` (off by default) to drop any candidate
+whose chain contains `x` (extract, `xNM`), `O` (omit, `ONM`) or `'`
+(truncate-at-position, `'N`) before it is counted toward
+`--celf-seed-max-rules` or passed to CELF at all. These three commands take
+numeric position arguments and expand combinatorially, so they can otherwise
+dominate a candidate pool without raising its quality. `[` and `]` are not
+affected. The same flag also applies from Stage 0/1 atomic rule generation
+onward, so it filters the whole RULEST pipeline, not just imported seed
+files. See the Web UI's "Exclude aggressive truncation rules" toggle.
+
 ## Import validation
 
 The loader reads text as Latin-1 and processes rules in file order. It excludes

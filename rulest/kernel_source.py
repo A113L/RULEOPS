@@ -8,7 +8,11 @@ mirrors what the kernel below is able to execute.
 """
 import string
 
-from .common import log_info, HashcatRuleValidator, POSITION_CHARS, MAX_RULE_LEN
+from . import state
+from .common import (
+    log_info, HashcatRuleValidator, POSITION_CHARS, MAX_RULE_LEN,
+    is_aggressive_truncation_rule,
+)
 from utilities.hashcat_rule_validation import HASHCAT_MAX_RULE_LINE_BYTES
 
 class GPUCompatibleRulesGenerator:
@@ -46,6 +50,16 @@ class GPUCompatibleRulesGenerator:
         chars2 = string.ascii_letters+string.digits+'!@#$%^&*()_+-=[]{}|;:,.<>?/~'
         for n in digits:
             for sep in chars2: rules.add(f'3{n}{sep}')
+        if state.EXCLUDE_AGGRESSIVE_TRUNCATION:
+            # HashcatRuleValidator.validate_rule_for_gpu() is the actual choke
+            # point that drops x/O/' rules below (it checks the same flag),
+            # so every stage downstream of this static atomic pool -- Stage S,
+            # Stage 2/3, genetic, token_strip, CELF -- already never sees
+            # them. This count is just for an accurate log line here, at the
+            # earliest point in the pipeline.
+            excluded = sum(1 for r in rules if is_aggressive_truncation_rule(r))
+            if excluded:
+                log_info(f"Excluding {excluded:,} aggressive truncation rules (x/O/') from the atomic pool")
         valid = [r for r in rules if self.validator.validate_rule_for_gpu(r) and 1 <= len(r.encode("utf-8", errors="surrogateescape")) <= HASHCAT_MAX_RULE_LINE_BYTES]
         log_info(f"Generated {len(valid):,} atomic rules")
         return valid

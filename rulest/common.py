@@ -510,8 +510,35 @@ BUILTIN_PROBES = [
 ]
 BUILTIN_PROBES = list(dict.fromkeys(BUILTIN_PROBES))
 
+# Commands considered "aggressive truncation" for the optional
+# --exclude-aggressive-truncation / UI toggle: x (extract, xNM), O (omit,
+# ONM) and ' (truncate-at-position, 'N). All three take numeric position
+# arguments and expand combinatorially (position x position), so once
+# enabled they tend to dominate a generated or imported candidate pool
+# without raising per-rule quality. [ and ] (shift buffer left/right by
+# exactly one character, no position argument) are deliberately NOT in this
+# set -- they don't combinatorially expand and the user asked to keep them.
+AGGRESSIVE_TRUNCATION_COMMANDS = frozenset(("x", "O", "'"))
+
+
+def is_aggressive_truncation_rule(rule):
+    """True if any command in ``rule`` is x / O / ' (see AGGRESSIVE_TRUNCATION_COMMANDS).
+
+    Checked per chain token so a multi-command chain (e.g. ``'5x02``) is
+    caught even when the aggressive command isn't first.
+    """
+    if not rule:
+        return False
+    for token in split_rule_chain(rule):
+        if token and token[0] in AGGRESSIVE_TRUNCATION_COMMANDS:
+            return True
+    return False
+
+
 def should_exclude_rule(rule):
     """Return True when a rule is invalid or outside RULEST's transform subset."""
+    if state.EXCLUDE_AGGRESSIVE_TRUNCATION and is_aggressive_truncation_rule(rule):
+        return True
     if state.ALLOW_REJECT_RULES:
         # Preserve the legacy query-level switch for callers that inspect the
         # filter independently.  The actual GPU validator still enforces the
@@ -544,6 +571,15 @@ class HashcatRuleValidator:
 
     @staticmethod
     def validate_rule_for_gpu(rule_str):
+        # Single choke point used by every stage (Stage 0/1 atomic generation,
+        # token_strip, genetic, rulestripper, topn_seedgen, celf_seed_rules).
+        # Checked here, outside the lru_cache'd impl below, so the optional
+        # --exclude-aggressive-truncation toggle takes effect everywhere a
+        # rule is validated, with no per-call-site changes needed, and
+        # without caching stale results against the flag (the flag itself is
+        # only set once, at process start, from CLI args / GUI launch).
+        if state.EXCLUDE_AGGRESSIVE_TRUNCATION and is_aggressive_truncation_rule(rule_str):
+            return False
         return _validate_rule_for_gpu_impl(rule_str)
 
     @staticmethod
@@ -553,7 +589,7 @@ class HashcatRuleValidator:
             if not isinstance(rule, str):
                 continue
             normalized = rule.strip('\n\r')
-            if normalized and _validate_rule_for_gpu_impl(normalized):
+            if normalized and HashcatRuleValidator.validate_rule_for_gpu(normalized):
                 valid.append(normalized)
         return valid
 

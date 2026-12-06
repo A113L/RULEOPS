@@ -2,6 +2,14 @@
 
 ## Unreleased — A-string chain normalization and Hashcat rule validation
 
+### Optional aggressive truncation rule filter
+
+- Added an optional, off-by-default filter that drops any rule whose chain contains `x` (extract, `xNM`), `O` (omit, `ONM`) or `'` (truncate-at-position, `'N`). These three commands take numeric position arguments and expand combinatorially, so once a run includes them they tend to dominate a generated or imported candidate pool. `[` and `]` (shift buffer left/right by one character, no position argument) are left unaffected.
+- Enforced the filter at `HashcatRuleValidator.validate_rule_for_gpu()`, the single choke point already used by Stage 0/1 atomic rule generation, Stage S, Stage 2/3 chain search, the genetic algorithm, Token-Strip, Top-N seed generation and RULEST Rulestripper, so enabling it keeps these rules out of every stage with no per-call-site changes.
+- Applied the same filter to `--celf-seed-rules` import (`load_celf_seed_rules`), so an imported curated rule file is also filtered before its candidates are counted toward `--celf-seed-max-rules` or handed to CELF; added a dedicated `aggressive_truncation` stat, reported as `aggressive_truncation_excluded=N` in the CELF seed status log when nonzero.
+- Added the `--exclude-aggressive-truncation` CLI flag (off by default) and a matching "Exclude aggressive truncation rules" toggle in the web UI, next to "Allow reject rules".
+- Scope: this release covers the RULEST pipeline (`programs/cli/run_rulest.py`) only. Concentrator and Rule Minimizer are separate tools with their own CLIs and are not affected.
+
 ### A-string chain handling
 
 - Enforced terminal A-string semantics for newly generated Stage-2 chains. Generated A-containing chains consist of ordinary rule atoms followed by exactly one terminal A-string insertion. No ordinary operation is generated after the insertion.

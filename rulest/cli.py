@@ -147,6 +147,14 @@ def main():
                           'May be repeated; imported rules are validated and exact-scored, not preselected.')
     sel.add_argument('--celf-seed-max-rules', type=int, default=1000, metavar='N',
                      help='Maximum unique external CELF seed candidates across all files (any positive integer; default 1000).')
+    ap.add_argument('--exclude-aggressive-truncation', action='store_true',
+                    help="Optional filter: never generate or import rules whose chain contains "
+                         "x (extract), O (omit) or ' (truncate-at-position) -- the three "
+                         "position-parametrized commands that expand combinatorially and tend "
+                         "to dominate a candidate pool. Applied at the earliest point (Stage 0/1 "
+                         "atomic rule generation) and to --celf-seed-rules imports, so these "
+                         "rules are never passed to CELF in the first place. [ and ] are left "
+                         "unaffected. Off by default.")
     sel.add_argument('-e', '--exact-recovery', action='store_true',
                       help="Explicitly report exact distinct target-word recovery after greedy "
                            "selection. Greedy coverage is already exact: bloom-positive GPU "
@@ -194,6 +202,7 @@ def main():
 
     state.RNG_SEED = args.seed
     state.ALLOW_REJECT_RULES = args.allow_reject_rules
+    state.EXCLUDE_AGGRESSIVE_TRUNCATION = args.exclude_aggressive_truncation
     state.VERBOSE = args.debug
     # Single switch for every profiling signal in the pipeline: the always-cheap
     # per-stage wall-clock table (STAGE 0-3, bloom build, minimize, selection) and
@@ -234,6 +243,7 @@ def main():
                 args.celf_seed_rules,
                 max_rules=args.celf_seed_max_rules,
                 max_depth=args.max_depth,
+                exclude_aggressive_truncation=args.exclude_aggressive_truncation,
             )
         except (OSError, ValueError) as exc:
             log_error(f'[CELF SEED] {exc}')

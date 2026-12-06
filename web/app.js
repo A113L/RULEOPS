@@ -70,6 +70,7 @@ try { completionSoundEnabled = localStorage.getItem('ruleops-completion-sound') 
 const defaults = {
   max_depth: 2, target_hours: 0.5, max_chains: 0, rng_seed: '', bloom_mb: 0, device: '', output_name: 'rulest_output.txt',
   bloom_no_shard: false, allow_reject_rules: false, no_builtin_seeds: false,
+  exclude_aggressive_truncation: false,
   minimize_rules: true,
   topn_seeds: false, topn_complementary: true, topn_adaptive: true, topn_n: 400000, topn_max_seeds: 150000, topn_inject_cap: 100000, stage_s_a_string_enabled: true, stage_s_a_string_max_rules: 196810,
   token_strip: false, token_strip_min_stem: 4, token_strip_max_prefix: 4,

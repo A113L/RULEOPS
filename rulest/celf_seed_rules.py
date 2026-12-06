@@ -10,7 +10,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from .common import HashcatRuleValidator, MAX_CHAIN_STRING_LEN, MAX_HASHCAT_CHAIN, _kb, split_rule_chain, count_rule_chain_depth
+from .common import (
+    HashcatRuleValidator, MAX_CHAIN_STRING_LEN, MAX_HASHCAT_CHAIN, _kb,
+    split_rule_chain, count_rule_chain_depth, is_aggressive_truncation_rule,
+)
 
 
 @dataclass
@@ -22,6 +25,7 @@ class CelfSeedLoadStats:
     duplicates: int = 0
     already_present: int = 0
     over_depth: int = 0
+    aggressive_truncation: int = 0
     capped: bool = False
 
 
@@ -55,13 +59,17 @@ def format_celf_seed_status_messages(
         ]
 
     cap_note = " | limit_reached=yes" if stats.capped else " | limit_reached=no"
+    aggr_note = (
+        f" | aggressive_truncation_excluded={stats.aggressive_truncation:,}"
+        if stats.aggressive_truncation else ""
+    )
     return [
         f"[CELF SEED] Enabled | files={len(paths)} ({names}) | "
         f"max_rules={int(max_rules):,} | max_depth={int(max_depth)}",
         f"[CELF SEED] File scan complete | accepted={accepted:,} | "
         f"files_read={stats.files:,} | lines_scanned={stats.lines:,} | "
         f"invalid={stats.invalid:,} | duplicates={stats.duplicates:,} | "
-        f"over_depth={stats.over_depth:,}{cap_note}",
+        f"over_depth={stats.over_depth:,}{aggr_note}{cap_note}",
     ]
 
 
@@ -71,6 +79,7 @@ def load_celf_seed_rules(
     max_rules: int = 1000,
     max_depth: int = MAX_HASHCAT_CHAIN,
     existing_rules: Iterable[str] = (),
+    exclude_aggressive_truncation: bool = False,
 ) -> tuple[list[str], CelfSeedLoadStats]:
     """Read up to ``max_rules`` unique, valid rules from one or more files.
 
@@ -78,6 +87,11 @@ def load_celf_seed_rules(
     ``existing_rules`` prevents a file candidate from duplicating a rule that
     the normal extraction pipeline has already produced.  A value of zero for
     ``max_rules`` disables the import and negative limits are rejected.
+
+    ``exclude_aggressive_truncation``, when True, drops any imported candidate
+    whose chain contains x / O / ' (see common.AGGRESSIVE_TRUNCATION_COMMANDS)
+    before it is counted toward ``max_rules`` or handed to CELF -- i.e. these
+    rules are simply never passed to CELF in the first place. Off by default.
     """
     limit = int(max_rules)
     if limit < 0:
@@ -106,7 +120,18 @@ def load_celf_seed_rules(
                 rule = line.rstrip("\r\n")
                 if not rule or rule.startswith("#"):
                     continue
-                if rule == ":" or not HashcatRuleValidator.validate_rule_for_gpu(rule):
+                if rule == ":":
+                    stats.invalid += 1
+                    continue
+                # Checked before validate_rule_for_gpu(): that validator also
+                # honors the global EXCLUDE_AGGRESSIVE_TRUNCATION flag (it's
+                # the shared choke point for every stage), so checking here
+                # first keeps these rules counted under their own stat
+                # instead of folding into "invalid".
+                if exclude_aggressive_truncation and is_aggressive_truncation_rule(rule):
+                    stats.aggressive_truncation += 1
+                    continue
+                if not HashcatRuleValidator.validate_rule_for_gpu(rule):
                     stats.invalid += 1
                     continue
                 tokens = split_rule_chain(rule)

@@ -162,6 +162,7 @@ STORAGE_WATCH_INTERVAL_SECONDS = 5
 BOOL_OPTIONS = {
     "bloom_no_shard": "--bloom-no-shard",
     "allow_reject_rules": "--allow-reject-rules",
+    "exclude_aggressive_truncation": "--exclude-aggressive-truncation",
     "no_builtin_seeds": "--no-builtin-seeds",
     "topn_seeds": "--topn-seeds",
     "topn_complementary": "--topn-complementary",

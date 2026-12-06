@@ -33,7 +33,10 @@ from .a_string_family import (
     DEFAULT_STAGE_S_A_STRING_MAX_RULES,
     pack_a_string_rule_batch,
 )
-from .chain_pool import collect_atomic_rule_tokens, build_chain_sequence_indices
+from .chain_pool import (
+    collect_atomic_rule_tokens, build_chain_sequence_indices,
+    normalize_a_string_terminal,
+)
 from .hashing import (
     fnv1a64_batch, build_indexed_open_addressing_table_from_packed_records,
     table_size_for_count,
@@ -1265,6 +1268,9 @@ class GPUEngine:
         generated chains may contain ordinary operations followed by one A
         insertion, but never operations after that insertion.  Separate
         weighted pickers preserve the existing O(log B) atom sampling path.
+        An atomic pool member whose A is not already terminal is normalized
+        (A moved after the ordinary operations) rather than dropped; it is
+        skipped only if the normalized form fails GPU validation.
         """
         cost_by_rule = {}
         valid_buckets = defaultdict(list)
@@ -1282,10 +1288,12 @@ class GPUEngine:
                 continue
             if contains_a_string_operator(rule):
                 operations = split_rule_chain(rule)
-                a_positions = [idx for idx, operation in enumerate(operations)
-                               if contains_a_string_operator(operation)]
-                if a_positions != [len(operations) - 1]:
-                    continue
+                normalized = normalize_a_string_terminal(operations)
+                if normalized != operations:
+                    normalized_rule = ' '.join(normalized)
+                    if not HashcatRuleValidator.validate_rule_for_gpu(normalized_rule):
+                        continue
+                    rule = normalized_rule
                 a_string_buckets[cost].append(rule)
             else:
                 valid_buckets[cost].append(rule)
@@ -1840,6 +1848,7 @@ class GPUEngine:
         line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
         generation_stats = []
         phase_started = time.perf_counter()
+        normalized_nonterminal_a_atoms = 0
         rejected_nonterminal_a_atoms = 0
 
         with ActivityHeartbeat("[STAGE 2] Validating atomic rule pool", interval=1.0, line_mode=line_mode) as activity:
@@ -1851,22 +1860,31 @@ class GPUEngine:
                         f"[STAGE 2] Validating atomic rule pool | checked={position:,}/{len(rules):,}"
                     )
                 # Stage S contributes only Bloom-positive A-string rules.
-                # Any imported multi-operation rule containing A is eligible
-                # only when A is already its final operation; never reorder it.
+                # An imported multi-operation rule containing A is normalized
+                # (A moved after the ordinary operations) instead of being
+                # discarded when A is not already its final operation.
                 if HashcatRuleValidator.validate_rule_for_gpu(rule):
                     if contains_a_string_operator(rule):
                         operations = split_rule_chain(rule)
-                        a_positions = [idx for idx, operation in enumerate(operations)
-                                       if contains_a_string_operator(operation)]
-                        if a_positions != [len(operations) - 1]:
-                            rejected_nonterminal_a_atoms += 1
-                            continue
+                        normalized = normalize_a_string_terminal(operations)
+                        if normalized != operations:
+                            normalized_rule = ' '.join(normalized)
+                            if not HashcatRuleValidator.validate_rule_for_gpu(normalized_rule):
+                                rejected_nonterminal_a_atoms += 1
+                                continue
+                            rule = normalized_rule
+                            normalized_nonterminal_a_atoms += 1
                     valid.append(rule)
 
+            if normalized_nonterminal_a_atoms:
+                log_info(
+                    f"[S2]    Normalized {normalized_nonterminal_a_atoms:,} imported atom(s) "
+                    "by moving non-terminal A-string operations to the end"
+                )
             if rejected_nonterminal_a_atoms:
                 log_info(
                     f"[S2]    Excluded {rejected_nonterminal_a_atoms:,} imported atom(s) "
-                    "with non-terminal A-string operations"
+                    "whose normalized A-string form still failed GPU validation"
                 )
             if not valid or _kb.poll():
                 return []
@@ -1887,13 +1905,15 @@ class GPUEngine:
             )
             log_info(
                 "[S2]    A-string policy: generated chains use A only as the terminal atom; "
-                "non-terminal A seed chains are not reordered or imported"
+                "non-terminal A pool atoms/seed chains are normalized (A moved to the end), "
+                "not discarded, before import"
             )
 
             chains = set(valid)
             valid_set = set(valid)
             seed_started = time.perf_counter()
             seed_added = 0
+            seed_normalized = 0
             seed_atoms_added = 0
             for position, sc in enumerate(seed_chains):
                 if position % 4096 == 0:
@@ -1904,19 +1924,22 @@ class GPUEngine:
                         f"accepted={seed_added:,}"
                     )
                 parts = split_rule_chain(sc)
-                a_positions = [idx for idx, part in enumerate(parts) if contains_a_string_operator(part)]
-                # Preserve original operation order: accept A-containing seed
-                # chains only when the one A atom is already terminal. Never
-                # move it across x/O/other operations, which would change the
-                # rule's semantics.
-                terminal_a_ok = not a_positions or a_positions == [len(parts) - 1]
-                if (len(parts) >= 2 and terminal_a_ok and all(part in valid_set for part in parts)
-                        and HashcatRuleValidator.validate_rule_for_gpu(sc)):
+                # Normalize instead of rejecting: an A atom interleaved with
+                # ordinary operations is moved after them (ordinary order and
+                # A order among themselves are both preserved) rather than
+                # discarding the whole seed chain.
+                normalized_parts = normalize_a_string_terminal(parts)
+                normalized_sc = ' '.join(normalized_parts) if normalized_parts != parts else sc
+                if (len(normalized_parts) >= 2
+                        and all(part in valid_set for part in normalized_parts)
+                        and HashcatRuleValidator.validate_rule_for_gpu(normalized_sc)):
                     before = len(chains)
-                    chains.add(sc)
+                    chains.add(normalized_sc)
                     if len(chains) != before:
                         seed_added += 1
-                    for part in parts:
+                        if normalized_sc != sc:
+                            seed_normalized += 1
+                    for part in normalized_parts:
                         if part in valid_set and part not in found_s:
                             # Keep hot compact; A-string atoms supplied in a
                             # seed chain remain eligible as building blocks.
@@ -1925,7 +1948,8 @@ class GPUEngine:
                                 seed_atoms_added += 1
 
             log_info(
-                f"[S2]    Seed-chain import: added={seed_added:,}, hot atoms added={seed_atoms_added:,}, "
+                f"[S2]    Seed-chain import: added={seed_added:,} (normalized={seed_normalized:,}), "
+                f"hot atoms added={seed_atoms_added:,}, "
                 f"elapsed={time.perf_counter() - seed_started:.2f}s"
             )
 

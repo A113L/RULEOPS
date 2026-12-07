@@ -19,6 +19,7 @@ repository [README](../README.md).
 | Understand CELF exact scoring in Rule Ranker | [Rule Ranker CELF internals](engineering/CELF_RANKER.md) |
 | Understand Concentrator's large-ruleset signature deduplication | [Concentrator deduplication](engineering/CONCENTRATOR_DEDUPLICATION.md) |
 | Profile RULEST pipeline stages and OpenCL events | [Performance diagnostics](engineering/PERFORMANCE_DIAGNOSTICS.md) |
+| Review a complete RULEST run on Ryzen 5 3600 and RTX 3060 Ti | [RULEST pipeline benchmark — 2026-12-07](engineering/RULEST_PIPELINE_BENCHMARK_2026-12-07.md) |
 | Profile Rule Ranker CELF runs | [CELF profiling](engineering/CELF_PROFILING.md) |
 | Compare published RULEOPS ruleset results with other benchmark entries | [Ruleset quality benchmark](engineering/RULESET_QUALITY_BENCHMARK.md) |
 | Understand Aether's GPU timing, throughput and optimization measurements | [Aether benchmarking methodology](engineering/AETHER_BENCHMARKING.md) |
@@ -49,6 +50,7 @@ repository [README](../README.md).
 | [Memory optimization](engineering/MEMORY_OPTIMIZATION.md) | Shared wordlists, Stage 0 membership, GPU host buffers, large-target processing behavior and measured loader reservations |
 | [PCFG-guided optimization](engineering/PCFG_GUIDED_OPTIMIZATION.md) | How aggregate corpus profiles affect Top-N seed budgets and CELF cost-aware ranking |
 | [Performance diagnostics](engineering/PERFORMANCE_DIAGNOSTICS.md) | RULEST `--profile`, OpenCL event metrics, run-log interpretation, measured stage timings and comparison caveats |
+| [RULEST pipeline benchmark — 2026-12-07](engineering/RULEST_PIPELINE_BENCHMARK_2026-12-07.md) | One complete run: per-stage timings, CPU/GPU profile, candidate counts and exact TARGET recovery |
 | [Ruleset quality benchmark](engineering/RULESET_QUALITY_BENCHMARK.md) | Published recovery and efficiency comparison by ruleset size and RULEOPS tool family |
 | [Aether benchmarking methodology](engineering/AETHER_BENCHMARKING.md) | GPU Kernel Time, End-to-End Time, throughput, statistical filtering, operator estimates and fastest-first selection |
 | [Rulestripper quick decomposition](engineering/RULESTRIPPER_QUICK_DECOMPOSITION.md) | BASE/TARGET decomposition model, extraction families, CLI options, performance design and output semantics |

@@ -88,9 +88,16 @@ payloads, `\xHH` byte escapes, custom delimiters, and embedded whitespace.
 
 RULEST does **not** generate A-string candidates in Stage 0 / Token-Strip or
 Stage 1. Hashcat 8.1.0+ `AN<delimiter>STR<delimiter>` candidates are generated
-exclusively by a dedicated **Stage-S A-String Insertion family**. Its separate
-`--stage-s-a-string-max-rules` budget defaults to the complete fixed inventory:
-**5,775 UTF-8 payloads / 196,810 Hashcat-valid positional rules** (the full inventory is enabled by default). The expanded inventory includes popular phrases, years, dates, broad emoji coverage, Unicode symbols and sampled characters from major writing systems. Each payload is emitted only at byte-length-valid positions (`0` through `36 − UTF-8 byte length`) plus append `z`. It is generated in bounded batches and does not scan TARGET.
+exclusively by a dedicated **Stage-S A-String Insertion family**. The built-in
+inventory contains **5,775 UTF-8 payloads / 196,810 Hashcat-valid positional
+rules**. The shared `--stage-s-a-string-max-rules` control defaults to `0`,
+meaning **unlimited** across the built-in inventory and any uploaded user
+payload file; a positive value sets an optional shared cap, with user-file
+payloads taking priority. The expanded built-in inventory includes popular
+phrases, years, dates, broad emoji coverage, Unicode symbols and sampled
+characters from major writing systems. Each payload is emitted only at
+byte-length-valid positions (`0` through `36 − UTF-8 byte length`) plus append
+`z`. Rules are streamed in bounded batches and the generator does not scan TARGET.
 
 It includes popular password phrases, keyboard patterns, years, common dates,
 emoji sequences, Unicode symbols and sampled characters from major writing

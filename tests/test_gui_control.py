@@ -21,7 +21,7 @@ def test_build_command_maps_all_cli_options(tmp_path, monkeypatch):
         "target_hours": 1.5, "max_chains": 200, "rng_seed": "123456789", "bloom_mb": 512,
         "bloom_no_shard": True, "allow_reject_rules": True, "no_builtin_seeds": True,
         "exclude_aggressive_truncation": True,
-        "stage_s_a_string_enabled": True, "stage_s_a_string_max_rules": 26233,
+        "disable_builtin_a_strings": False, "stage_s_a_string_max_rules": 26233,
         "token_strip": True, "token_strip_min_stem": 5, "token_strip_max_prefix": 2,
         "token_strip_max_suffix": 3, "token_strip_min_leet_amb": 4,
         "token_strip_workers": 6, "token_strip_chunk_size": 10000,
@@ -58,11 +58,32 @@ def test_build_command_can_disable_stage_s_a_strings_independently(tmp_path, mon
     })
     command, _ = app.build_command({
         "output_name": "rules.txt",
-        "stage_s_a_string_enabled": False,
+        "disable_builtin_a_strings": True,
         "stage_s_a_string_max_rules": 26233,
     }, tmp_path)
     assert "--disable-stage-s-a-strings" in command
     assert command[command.index("--stage-s-a-string-max-rules") + 1] == "26233"
+
+
+
+def test_build_command_passes_user_a_string_payload_file_independently(tmp_path, monkeypatch):
+    payload_path = tmp_path / "zxvnb"
+    payload_path.write_text("zxvnb\n", encoding="utf-8")
+    monkeypatch.setattr(app, "UPLOADS_META", {
+        "base": {"path": tmp_path / "base.txt", "name": "base.txt", "size": 1},
+        "target": {"path": tmp_path / "target.txt", "name": "target.txt", "size": 1},
+        "seed": None,
+        "a_string_payloads": {"path": payload_path, "name": "zxvnb", "size": payload_path.stat().st_size},
+    })
+    command, _ = app.build_command({
+        "output_name": "rules.txt",
+        "no_builtin_seeds": True,
+        "disable_builtin_a_strings": True,
+        "stage_s_a_string_max_rules": 0,
+    }, tmp_path)
+    assert command[command.index("--a-string-payload-file") + 1] == str(payload_path)
+    assert "--no-builtin-seeds" in command
+    assert "--disable-stage-s-a-strings" in command
 
 
 def test_output_control_filename_is_reserved(tmp_path, monkeypatch):
@@ -122,8 +143,12 @@ def test_optional_stage_switches_are_explicit_in_the_gui():
     assert 'id="token-state"' in html
     assert ".stage-enable-toggle input:checked" in css
     assert "state.dataset.enabled = String(enabled)" in js
-    assert 'id="stage_s_a_string_enabled"' in html
+    assert 'id="disable_builtin_a_strings"' in html
+    assert 'Disable built-in A-string generation' in html
+    assert 'id="builtin-a-string-status"' in html
     assert 'id="stage_s_a_string_max_rules"' in html
+    assert 'id="a_string_payloads-file"' in html
+    assert 'data-library-field="a_string_payloads"' in html
     assert 'id="exclude_aggressive_truncation"' in html
     assert 'exclude_aggressive_truncation: false' in js
     assert 'Object.keys(defaults).forEach((key) => {' in js
@@ -135,9 +160,13 @@ def test_optional_stage_switches_are_explicit_in_the_gui():
     assert "normalize_a_strings" not in js
     assert 'id="genetic"' not in html
     assert "genetic" not in js.lower()
-    assert 'stage_s_a_string_enabled: true' in js
-    assert 'stage_s_a_string_max_rules: 196810' in js
-    assert "--disable-stage-s-a-strings" in (app.ROOT / "rulest" / "cli.py").read_text(encoding="utf-8")
+    assert 'disable_builtin_a_strings: false' in js
+    assert "status.textContent = disabled ? 'DISABLED' : 'ENABLED'" in js
+    assert 'stage_s_a_string_max_rules: 0' in js
+    cli_source = (app.ROOT / "rulest" / "cli.py").read_text(encoding="utf-8")
+    assert "--disable-stage-s-a-strings" in cli_source
+    assert "--a-string-payload-file" in cli_source
+    assert "a_string_payloads" in js
 
 
 def test_build_command_omits_token_strip_when_disabled(tmp_path, monkeypatch):

@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0c0e13">
   <title>RULEOPS — Hashcat Rule Toolchain</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=ruleops-brand-1">
-  <link rel="stylesheet" href="/styles.css?v=2.8.6-release&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&auth-diagnostics=20261206c&workspace-init-fix=20261206a">
+  <link rel="stylesheet" href="/styles.css?v=2.8.7-a-string-unlimited-20261208&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&auth-diagnostics=20261206c&workspace-init-fix=20261206a">
 </head>
 <body>
   <div class="app-shell">
@@ -61,7 +61,7 @@
           <p>Runs on your machine</p>
           <small>OpenCL · GPU accelerated</small>
         </div>
-        <div class="side-foot"><span class="version-dot"></span> RULEOPS <b>v2.8.6</b><br><span>Password protected · LAN access</span></div>
+        <div class="side-foot"><span class="version-dot"></span> RULEOPS <b>v2.8.7</b><br><span>Password protected · LAN access</span></div>
       </div>
     </aside>
 
@@ -205,11 +205,20 @@
             <div class="toggle-row compact-toggle"><div><b>Disable Bloom sharding</b><small>Force one Bloom filter shard, even for large filters.</small></div><label class="switch"><input type="checkbox" id="bloom_no_shard"><span></span></label></div>
             <div class="toggle-row compact-toggle"><div><b>Allow reject rules</b><small>Allow rules which intentionally reject candidate words.</small></div><label class="switch"><input type="checkbox" id="allow_reject_rules"><span></span></label></div>
             <div class="toggle-row compact-toggle"><div><b>Exclude aggressive truncation rules</b><small>Never generate or import <code>x</code> (extract), <code>O</code> (omit) or <code>'</code> (truncate-at-position) rules — the three position-parametrized commands that expand combinatorially and tend to dominate a candidate pool. Applied from Stage 0/1 onward and to any custom CELF seed file, so these rules are never passed to CELF. <code>[</code> and <code>]</code> are unaffected. Optional, off by default.</small></div><label class="switch"><input type="checkbox" id="exclude_aggressive_truncation"><span></span></label></div>
-            <div class="toggle-row compact-toggle"><div><b>Disable built-in seeds</b><small>Skip all built-in Stage S seed families, including A-string insertion.</small></div><label class="switch"><input type="checkbox" id="no_builtin_seeds"><span></span></label></div>
+            <div class="toggle-row compact-toggle"><div><b>Disable built-in seeds</b><small>Skip all built-in Stage S seed families, including the built-in A-string inventory. A user A-string payload file is still processed.</small></div><label class="switch"><input type="checkbox" id="no_builtin_seeds"><span></span></label></div>
             <div class="subsection stage-s-a-string-settings">
-              <div class="subsection-title"><div><h3>Stage S · A-String Insertion</h3><p>Generate a fixed, UTF-8 inventory of popular strings, years, dates, emoji and characters from major Unicode blocks separately from Stage 0 and Stage 1.</p></div><span class="subtle-tag">HASHCAT 8.1</span></div>
-              <div class="toggle-row compact-toggle"><div><b>Enable A-string family</b><small>Use curated password phrases, years, dates, emoji, symbols and multilingual characters. Each UTF-8 payload is emitted only at Hashcat-valid byte positions plus append; TARGET is never scanned for arbitrary substrings.</small></div><label class="switch"><input type="checkbox" id="stage_s_a_string_enabled" checked><span></span></label></div>
-              <label class="field"><span>Maximum generated A-string rules</span><input type="number" min="0" max="196810" step="1" value="196810" id="stage_s_a_string_max_rules"><small>Default/maximum 196,810; set to 0 to disable this family while keeping other Stage-S seeds.</small></label>
+              <div class="subsection-title"><div><h3>Stage S · A-String Insertion</h3><p>Generate A-string insertion candidates from a curated UTF-8 inventory and/or a user-supplied payload file, separately from Stage 0 and Stage 1.</p></div><span class="subtle-tag">HASHCAT 8.1</span></div>
+              <div class="toggle-row compact-toggle a-string-generation-toggle"><div><b>Disable built-in A-string generation</b><small>Turn this on to stop only the curated built-in A-string inventory. Uploaded payload files are still expanded into A-string rules and Bloom-tested. UTF-8 byte lengths and every valid insertion position plus append are used.</small></div><div class="toggle-control"><span class="subtle-tag" id="builtin-a-string-status" aria-live="polite">ENABLED</span><label class="switch" aria-label="Disable built-in A-string generation"><input type="checkbox" id="disable_builtin_a_strings"><span></span></label></div></div>
+              <div class="optional-copy" style="margin-top:0.85rem">
+                <div><b>User A-string payload file <span>OPTIONAL</span></b><small>Upload a UTF-8 text file with one literal payload per line (an extensionless filename such as <code>zxvnb</code> is supported), or choose a saved file. Each payload is expanded across every valid A-string insertion position plus append, then checked against the BASE→TARGET Bloom filter. Lines are not treated as ready-made rules.</small></div>
+                <label class="secondary-upload" for="a_string_payloads-file">＋ Add payload file<input id="a_string_payloads-file" type="file"></label>
+              </div>
+              <div class="library-pick" style="margin-top:0.45rem">
+                <label for="a_string_payloads-library">Or use a saved payload file</label>
+                <select id="a_string_payloads-library" data-library-field="a_string_payloads"><option value="">Choose saved A-string payload file…</option></select>
+              </div>
+              <div class="seed-file-state" id="a_string_payloads-state" aria-live="polite">No user A-string payload file selected</div>
+              <label class="field"><span>Maximum total generated A-string rules</span><input type="number" min="0" step="1" value="0" id="stage_s_a_string_max_rules"><small>Shared cap for user-file and built-in A-string rules (file payloads have priority). 0 = unlimited (default); enter a positive number to limit the total generated rules. Generation itself can still stream to the GPU in bounded batches.</small></label>
           </section>
 
           <section class="panel stage-panel" id="token-stage-panel">
@@ -1241,7 +1250,7 @@
   </dialog>
   <div class="toast" id="toast" role="status"></div>
 
-      <script src="/app.js?v=2.8.6-release&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a&rulest-v286=20261206a&a-chain-pipeline=20261206b&auth-diagnostics=20261206c&workspace-init-fix=20261206a"></script>
+      <script src="/app.js?v=2.8.7-a-string-unlimited-20261208&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a&rulest-v286=20261206a&a-chain-pipeline=20261206b&auth-diagnostics=20261206c&workspace-init-fix=20261206a"></script>
   <script src="/rule-helper.js?v=20261202a&auth-diagnostics=20261206c" defer></script>
 </body>
 </html>

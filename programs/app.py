@@ -90,17 +90,18 @@ UPLOADS_META = {
     "concentrator_files": [],
     "rulestripper_base": None, "rulestripper_target": None,
     "minimizer_rules": None, "minimizer_probe": None,
-    "aether_files": [],
+    "aether_files": [], "a_string_payloads": None,
 }
 RANKER_UPLOAD_FIELDS = {
     "ranker_wordlist", "ranker_cracked", "ranker_rules",
     "ranker_source_csv", "ranker_source_rules", "ranker_analysis_csv",
 }
 CONCENTRATOR_UPLOAD_FIELDS = {"concentrator_files"}
-UTILITY_UPLOAD_FIELDS = {"rulestripper_base", "rulestripper_target", "minimizer_rules", "minimizer_probe"}
+UTILITY_UPLOAD_FIELDS = {"rulestripper_base", "rulestripper_target", "minimizer_rules", "minimizer_probe", "a_string_payloads"}
 AETHER_UPLOAD_FIELDS = {"aether_files"}
-# Wordlists and rule files are retained in a reusable library. CSV uploads remain
-# temporary because they are workflow-specific and can be re-created cheaply.
+# Wordlists, rule files and literal A-string payload files are retained in a
+# reusable library. CSV uploads remain temporary because they are workflow-
+# specific and can be re-created cheaply.
 LIBRARY_FIELD_CATEGORIES = {
     "base": "wordlists", "target": "wordlists",
     "ranker_wordlist": "wordlists", "ranker_cracked": "wordlists",
@@ -108,7 +109,7 @@ LIBRARY_FIELD_CATEGORIES = {
     "ranker_source_rules": "rules", "concentrator_files": "rules",
     "rulestripper_base": "wordlists", "rulestripper_target": "wordlists",
     "minimizer_rules": "rules", "minimizer_probe": "wordlists",
-    "aether_files": "rules",
+    "aether_files": "rules", "a_string_payloads": "a_string_payloads",
 }
 LIBRARY_ASSET_ID_RE = re.compile(r"^[a-f0-9]{32}_[A-Za-z0-9._ -]{1,180}$")
 MAX_CONCENTRATOR_FILES = 32
@@ -148,6 +149,7 @@ def _env_int(name: str, default: int, minimum: int = 1) -> int:
 # Defaults intentionally support large password wordlists while placing aggregate
 # bounds around the server's temporary and persistent data directories.
 MAX_UPLOAD_BYTES = _env_int("RULEOPS_MAX_UPLOAD_FILE_BYTES", 20 * 1024**3)
+MAX_A_STRING_PAYLOAD_FILE_BYTES = _env_int("RULEOPS_MAX_A_STRING_PAYLOAD_FILE_BYTES", 8 * 1024**2)
 MAX_TOTAL_UPLOAD_BYTES = _env_int("RULEOPS_MAX_UPLOAD_TOTAL_BYTES", 40 * 1024**3)
 MAX_DATA_STORAGE_BYTES = _env_int("RULEOPS_MAX_DATA_STORAGE_BYTES", 50 * 1024**3)
 MIN_FREE_DISK_BYTES = _env_int("RULEOPS_MIN_FREE_DISK_BYTES", 1 * 1024**3, minimum=0)
@@ -603,7 +605,7 @@ def safe_name(value: str, fallback="output.txt") -> str:
 
 def library_category_dir(category: str) -> Path:
     """Return a non-symlink persistent folder for a validated asset category."""
-    if category not in {"wordlists", "rules"}:
+    if category not in {"wordlists", "rules", "a_string_payloads"}:
         raise ValueError("Unsupported library category.")
     library_root = DATA / "library"
     folder = library_root / category
@@ -670,7 +672,7 @@ def _sha256_file(path: Path) -> str:
 
 def _library_asset_sha256(category: str, path: Path, metadata=None, known_digest: str | None = None) -> str:
     """Get a cached content digest, invalidating it whenever size/mtime changes."""
-    if category not in {"wordlists", "rules"}:
+    if category not in {"wordlists", "rules", "a_string_payloads"}:
         raise ValueError("Unsupported library category.")
     metadata = metadata or os.stat(str(path), follow_symlinks=False)
     size = int(metadata.st_size)
@@ -748,7 +750,7 @@ def list_library_assets() -> dict:
     menu refresh. Different content is always kept selectable and labelled with
     a short ID suffix so same-name variants remain distinguishable.
     """
-    result = {"wordlists": [], "rules": [], "working_rules": []}
+    result = {"wordlists": [], "rules": [], "a_string_payloads": [], "working_rules": []}
     # Rule artifacts produced by previous runs are reusable inputs too. Keep
     # them separate from the persistent library so selecting one never moves,
     # renames, or deletes the original work-folder output.
@@ -782,7 +784,7 @@ def list_library_assets() -> dict:
                 "label": f"{name} · {tool} · {run_id}",
             })
     result["working_rules"].sort(key=lambda item: (item["name"].casefold(), item["run_id"], item["relative_path"]))
-    for category in ("wordlists", "rules"):
+    for category in ("wordlists", "rules", "a_string_payloads"):
         folder = library_category_dir(category)
         try:
             entries = list(folder.iterdir())
@@ -850,7 +852,7 @@ def search_library_assets(query: str, limit: int = 300) -> dict:
         raise ValueError("Enter a filename search between 1 and 180 characters.")
     needle = query.casefold()
     results = []
-    for category in ("wordlists", "rules"):
+    for category in ("wordlists", "rules", "a_string_payloads"):
         folder = library_category_dir(category)
         try:
             root = folder.resolve(strict=True)
@@ -1150,7 +1152,7 @@ def _scan_library_duplicate_records() -> tuple[list[dict], list[dict]]:
     active_library_assets = _active_library_assets()
 
     # Reusable library files: hash/cache every eligible asset, as before.
-    for category in ("wordlists", "rules"):
+    for category in ("wordlists", "rules", "a_string_payloads"):
         folder = library_category_dir(category)
         try:
             library_root = folder.resolve(strict=True)
@@ -1388,7 +1390,7 @@ def _active_library_assets() -> set[tuple[str, str]]:
                 continue
             category = item.get("category")
             asset_id = item.get("asset_id")
-            if category in {"wordlists", "rules"} and isinstance(asset_id, str):
+            if category in {"wordlists", "rules", "a_string_payloads"} and isinstance(asset_id, str):
                 active.add((category, asset_id))
     return active
 
@@ -1438,7 +1440,7 @@ def delete_selected_library_assets(items: list[dict]) -> dict:
         if source == "library":
             category = item.get("category")
             asset_id = item.get("asset_id")
-            if category not in {"wordlists", "rules"} or not _safe_library_filename(asset_id):
+            if category not in {"wordlists", "rules", "a_string_payloads"} or not _safe_library_filename(asset_id):
                 raise ValueError("One of the selected library files is invalid.")
             key = ("library", category, asset_id)
         elif source == "run":
@@ -1573,7 +1575,7 @@ def delete_selected_library_assets(items: list[dict]) -> dict:
 def resolve_library_asset(category: str, asset_id: str) -> Path:
     """Resolve a library ID/name to a regular file strictly inside its folder."""
     if (
-        category not in {"wordlists", "rules"}
+        category not in {"wordlists", "rules", "a_string_payloads"}
         or not _safe_library_filename(asset_id)
         or _is_library_derived_cache(asset_id)
     ):
@@ -2049,7 +2051,7 @@ def _stable_run_input_record(meta: dict, slot: int) -> dict:
     digest = meta.get("sha256")
     cached_signature = meta.get("file_signature")
     if not digest or tuple(cached_signature or ()) != before_signature:
-        if meta.get("library") and meta.get("category") in {"wordlists", "rules"}:
+        if meta.get("library") and meta.get("category") in {"wordlists", "rules", "a_string_payloads"}:
             digest = _library_asset_sha256(str(meta["category"]), path, before)
         else:
             digest = _sha256_file(path)
@@ -2229,7 +2231,7 @@ def _legacy_run_dataset_manifest(directory: Path) -> dict | None:
     command = command_lines[-1]
 
     candidates = []
-    for category in ("wordlists", "rules"):
+    for category in ("wordlists", "rules", "a_string_payloads"):
         try:
             folder = library_category_dir(category)
             if folder.is_symlink() or not folder.is_dir():
@@ -2675,7 +2677,7 @@ def storage_intelligence_summary() -> dict:
         "uploads": {"key": "uploads", "label": "Temporary uploads", "files": 0, "bytes": 0},
         "internal": {"key": "internal", "label": "Internal metadata", "files": 0, "bytes": 0},
     }
-    library_stats = {"wordlist_files": 0, "wordlist_bytes": 0, "rule_files": 0, "rule_bytes": 0}
+    library_stats = {"wordlist_files": 0, "wordlist_bytes": 0, "rule_files": 0, "rule_bytes": 0, "a_string_payload_files": 0, "a_string_payload_bytes": 0}
     run_directories = 0
     total_files = 0
     total_bytes = 0
@@ -2820,7 +2822,7 @@ def storage_intelligence_summary() -> dict:
                         continue
                 except OSError:
                     continue
-                if library_entry.name in {"wordlists", "rules"}:
+                if library_entry.name in {"wordlists", "rules", "a_string_payloads"}:
                     count, size = scan_tree(library_entry, "library", library_entry.name)
                     bucket_values["library"]["files"] += count
                     bucket_values["library"]["bytes"] += size
@@ -2829,9 +2831,12 @@ def storage_intelligence_summary() -> dict:
                     if library_entry.name == "wordlists":
                         library_stats["wordlist_files"] += count
                         library_stats["wordlist_bytes"] += size
-                    else:
+                    elif library_entry.name == "rules":
                         library_stats["rule_files"] += count
                         library_stats["rule_bytes"] += size
+                    else:
+                        library_stats["a_string_payload_files"] += count
+                        library_stats["a_string_payload_bytes"] += size
                     folders.append({"name": library_entry.name, "path": str(library_entry), "source": "library", "files": count, "bytes": size})
                 else:
                     count, size = scan_tree(library_entry, "internal")
@@ -3225,9 +3230,13 @@ def build_command(options: dict, run_dir: Path):
     for key, flag in BOOL_OPTIONS.items():
         if options.get(key):
             cmd.append(flag)
-    # The A-string family is enabled by default; the UI exposes a positive
-    # switch while the CLI flag is deliberately negative.
-    if options.get("stage_s_a_string_enabled", True) is False:
+    # The UI exposes an explicit negative switch: checked means stop only
+    # the curated built-in A-string inventory. User payload files are still
+    # passed to the engine and expanded into A-string candidates. Keep support
+    # for the previous positive API field for clients upgrading from 2.8.7.
+    disable_builtin_a_strings = options.get("disable_builtin_a_strings", False)
+    legacy_a_string_enabled = options.get("stage_s_a_string_enabled", True)
+    if disable_builtin_a_strings is True or legacy_a_string_enabled is False:
         cmd.append("--disable-stage-s-a-strings")
     # Minimization remains enabled by default for backwards compatibility.
     # The UI exposes a positive toggle, while the CLI uses --no-minimize.
@@ -3299,6 +3308,9 @@ def build_command(options: dict, run_dir: Path):
         if rng_seed > 0xFFFFFFFF:
             raise ValueError("RNG seed must be between 0 and 4294967295.")
         cmd.extend(["--seed", str(rng_seed)])
+    a_string_payload_file = UPLOADS_META.get("a_string_payloads")
+    if a_string_payload_file:
+        cmd.extend(["--a-string-payload-file", str(a_string_payload_file["path"])])
     seed = UPLOADS_META.get("seed")
     if seed:
         cmd.extend(["--seed-rules", str(seed["path"])])
@@ -4521,7 +4533,7 @@ class Handler(BaseHTTPRequestHandler):
         # the browser can distinguish a dead/unrouted backend from an auth/session
         # endpoint problem.
         if path in ("/api/health", "/healthz"):
-            self.send_json({"ok": True, "service": "RULEOPS", "version": "2.8.6"})
+            self.send_json({"ok": True, "service": "RULEOPS", "version": "2.8.7"})
             return
 
         # Login/setup endpoints and the branded favicon are intentionally public.
@@ -5280,7 +5292,12 @@ class Handler(BaseHTTPRequestHandler):
             if extension not in {".rule", ".rules", ".hr", ".hashcat", ".txt"}:
                 self.send_json({"error": "Aether accepts .rule, .rules, .hr, .hashcat and .txt files."}, 415)
                 return
-        if tools and field not in {"rulestripper_base", "rulestripper_target"}:
+        if tools and field == "a_string_payloads":
+            extension = Path(requested_filename).suffix.lower()
+            if extension not in {"", ".txt", ".lst"}:
+                self.send_json({"error": "A-string payload files must be extensionless, .txt or .lst UTF-8 text files."}, 415)
+                return
+        if tools and field not in {"rulestripper_base", "rulestripper_target", "a_string_payloads"}:
             # Rulestripper wordlists are validated by their contents after the
             # upload is streamed to disk. Do not infer text/binary type from the
             # filename: users commonly create wordlists with names such as
@@ -5300,6 +5317,9 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self.close_connection = True
             self.send_json({"error": str(exc)}, 400)
+            return
+        if field == "a_string_payloads" and length > MAX_A_STRING_PAYLOAD_FILE_BYTES:
+            self.send_json({"error": f"A-string payload files are limited to {MAX_A_STRING_PAYLOAD_FILE_BYTES:,} bytes."}, 413)
             return
 
         # Reserve quota before accepting any body bytes, preventing concurrent
@@ -5377,6 +5397,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 raise
             _validate_rulestripper_upload(field, filename, stored)
+            if field == "a_string_payloads":
+                # Import the curated inventory lazily: the web server does not
+                # need to build it until an A-string payload upload is received.
+                from rulest.a_string_family import load_a_string_payload_file
+                load_a_string_payload_file(stored)
 
             category = LIBRARY_FIELD_CATEGORIES.get(field)
             asset_id = None
@@ -5464,7 +5489,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
 
     def handle_library_duplicate_scan(self):
-        """Scan reusable wordlists/rules for same-name or checksum duplicates."""
+        """Scan reusable wordlists/rules/payload files for duplicates."""
         data = self.read_json_body(16 * 1024)
         if data is None:
             return
@@ -5515,6 +5540,9 @@ class Handler(BaseHTTPRequestHandler):
                 meta = upload_meta_for_library_asset(category, data.get("asset_id"))
             if field == "aether_files":
                 meta["rule_count"] = count_aether_rules(meta["path"])
+            if field == "a_string_payloads":
+                from rulest.a_string_family import load_a_string_payload_file
+                load_a_string_payload_file(meta["path"])
         except ValueError as exc:
             self.send_json({"error": str(exc)}, 404)
             return
@@ -6293,7 +6321,7 @@ def main():
     server = RulestHTTPServer((args.host, args.port), Handler)
     actual_port = server.server_address[1]
     print()
-    print("  RULEOPS v2.8.6  /  HASHCAT RULE TOOLCHAIN")
+    print("  RULEOPS v2.8.7  /  HASHCAT RULE TOOLCHAIN")
     print(f"  Listening on: {args.host}:{actual_port}")
     print(f"  Connection limit: {MAX_CONCURRENT_CONNECTIONS} concurrent clients")
     print(f"  Upload limits: {MAX_UPLOAD_BYTES / 1024**3:.1f} GiB/file, {MAX_TOTAL_UPLOAD_BYTES / 1024**3:.1f} GiB total")

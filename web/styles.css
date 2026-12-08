@@ -2660,3 +2660,7 @@ body{
 .auth-recovery-copy{margin:0;line-height:1.45;font-size:13px;color:#e5e7eb}
 .auth-recovery-action{flex:0 0 auto;border:1px solid rgba(190,235,120,.5);border-radius:9px;padding:10px 14px;background:#29351f;color:#d9f6ad;font:inherit;font-weight:650;cursor:pointer}
 .auth-recovery-action:disabled{opacity:.55;cursor:wait}
+
+/* Keep the explicit A-string off switch and its state badge aligned as one control. */
+.toggle-control{display:flex;align-items:center;gap:10px;flex:none}
+.toggle-control .subtle-tag{min-width:72px;text-align:center}

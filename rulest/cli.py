@@ -27,7 +27,10 @@ from .common import (
 )
 from .devices import list_devices
 from .extractor import GPUExtractor
-from .a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES, MAX_STAGE_S_A_STRING_RULES
+from .a_string_family import (
+    DEFAULT_STAGE_S_A_STRING_MAX_RULES,
+    load_a_string_payload_file,
+)
 from .token_strip import DEFAULT_TOKEN_STRIP_MAX_RULES
 from .multi_gpu import MultiGPUEngine
 from .minimize import minimize_by_signature
@@ -99,7 +102,8 @@ def main():
     for i in range(2,11):
         ap.add_argument(f'--depth{i}-chains', type=int, default=None, dest=f'depth{i}_chains')
     ap.add_argument('--allow-reject-rules', action='store_true')
-    ap.add_argument('-n', '--no-builtin-seeds', action='store_true')
+    ap.add_argument('-n', '--no-builtin-seeds', action='store_true',
+                    help='Skip built-in Stage-S numeric/pattern seed families. A supplied --a-string-payload-file is still processed.')
     ap.add_argument('--no-minimize', action='store_true',
                     help='Skip signature-based functional minimization and keep the extracted rule set as-is.')
     topn = ap.add_argument_group('Top-N Seed Injection (in-memory)')
@@ -124,9 +128,11 @@ def main():
                            '(atomic seeds are always kept). 0 = no cap. Default 100000.')
     stage_s = ap.add_argument_group('STAGE S — Built-in seed families')
     stage_s.add_argument('--stage-s-a-string-max-rules', type=int, default=DEFAULT_STAGE_S_A_STRING_MAX_RULES, metavar='N',
-                         help=f'Maximum Stage-S Hashcat 8.1.0+ A-string insertion rules from the fixed curated inventory (default {DEFAULT_STAGE_S_A_STRING_MAX_RULES}; max {MAX_STAGE_S_A_STRING_RULES}; 0 disables). Positions are UTF-8-byte-length aware; includes popular phrases, years, dates, emoji and sampled Unicode blocks; no TARGET substring scan.')
+                         help='Maximum total Stage-S A-string rules across user-file and built-in payloads; 0 = unlimited (default). Positive values cap the shared total. User payloads have priority; positions use UTF-8 byte lengths and every valid insertion position plus append.')
     stage_s.add_argument('--disable-stage-s-a-strings', action='store_true',
-                         help='Disable only the Stage-S A-string insertion family; keep other built-in seed families enabled.')
+                         help='Disable only the curated built-in A-string inventory; a supplied --a-string-payload-file is still processed.')
+    stage_s.add_argument('--a-string-payload-file', default=None, metavar='PATH',
+                         help='UTF-8 text file with one literal payload per line. Each payload is expanded across every Hashcat-valid A-string position and append, then checked against the BASE→TARGET Bloom filter. This input is independent of built-in seed switches.')
     pt = ap.add_argument_group('STAGE 0 — Token-Strip')
     pt.add_argument('-T', '--token-strip', action='store_true')
     pt.add_argument('--token-strip-min-stem', type=int, default=4)
@@ -253,9 +259,23 @@ def main():
     if args.list_devices: list_devices(); sys.exit(0)
     if not args.base_wordlist or not args.target_wordlist:
         ap.print_help(); print(); log_error("Both BASE and TARGET wordlists required"); sys.exit(1)
-    if not 0 <= args.stage_s_a_string_max_rules <= MAX_STAGE_S_A_STRING_RULES:
-        log_error(f'--stage-s-a-string-max-rules must be between 0 and {MAX_STAGE_S_A_STRING_RULES}')
+    if args.stage_s_a_string_max_rules < 0:
+        log_error('--stage-s-a-string-max-rules must be 0 (unlimited) or a positive integer')
         sys.exit(1)
+    a_string_payloads = []
+    if args.a_string_payload_file:
+        try:
+            # Parse and validate the complete user inventory. The optional run-time
+            # cap is applied later in Stage S, where file order defines priority.
+            # Zero is unlimited, including for large user-supplied payload files.
+            a_string_payloads = load_a_string_payload_file(args.a_string_payload_file)
+            log_info(
+                f"[A-STRING] Loaded {len(a_string_payloads):,} user UTF-8 payload(s) "
+                f"from {args.a_string_payload_file}"
+            )
+        except (OSError, ValueError) as exc:
+            log_error(f"Could not load A-string payload file: {exc}")
+            sys.exit(1)
     if args.celf_seed_max_rules < 1:
         log_error('--celf-seed-max-rules must be at least 1')
         sys.exit(1)
@@ -340,10 +360,14 @@ def main():
     if not args.no_builtin_seeds:
         a_string_status = (
             'A-string insertion'
-            if not args.disable_stage_s_a_strings and args.stage_s_a_string_max_rules > 0
-            else 'A-string disabled'
+            if not args.disable_stage_s_a_strings
+            else 'built-in A-string inventory disabled'
         )
-        log_info(f"  {bold(cyan('STAGE S'))}  : {green('enabled')} — numeric/pattern seed families A-Q + {a_string_status} (curated cap {args.stage_s_a_string_max_rules:,})  {_EXCL}")
+        a_string_limit = (
+            'unlimited' if args.stage_s_a_string_max_rules == 0
+            else f'{args.stage_s_a_string_max_rules:,} rules'
+        )
+        log_info(f"  {bold(cyan('STAGE S'))}  : {green('enabled')} — numeric/pattern seed families A-Q + {a_string_status} (A-string limit {a_string_limit})  {_EXCL}")
     else:
         log_info(f"  {bold(dim('STAGE S'))}  : {red('disabled')}  (--no-builtin-seeds)")
 
@@ -419,6 +443,7 @@ def main():
         token_strip_max_rules=args.token_strip_max_rules,
         stage_s_a_string_max_rules=args.stage_s_a_string_max_rules,
         stage_s_a_string_enabled=not args.disable_stage_s_a_strings,
+        a_string_payloads=a_string_payloads,
         rng_seed=args.seed,
         topn_seeds=args.topn_seeds,
         topn_n=args.topn_n,

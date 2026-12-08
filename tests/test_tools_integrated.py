@@ -100,12 +100,14 @@ def test_minimizer_builder_forwards_probe_options(tmp_path, monkeypatch):
 
 def test_utility_upload_fields_are_reusable_library_assets():
     assert app_module.UTILITY_UPLOAD_FIELDS == {
-        "rulestripper_base", "rulestripper_target", "minimizer_rules", "minimizer_probe"
+        "rulestripper_base", "rulestripper_target", "minimizer_rules", "minimizer_probe",
+        "a_string_payloads",
     }
     assert app_module.LIBRARY_FIELD_CATEGORIES["rulestripper_base"] == "wordlists"
     assert app_module.LIBRARY_FIELD_CATEGORIES["rulestripper_target"] == "wordlists"
     assert app_module.LIBRARY_FIELD_CATEGORIES["minimizer_rules"] == "rules"
     assert app_module.LIBRARY_FIELD_CATEGORIES["minimizer_probe"] == "wordlists"
+    assert app_module.LIBRARY_FIELD_CATEGORIES["a_string_payloads"] == "a_string_payloads"
 
 
 

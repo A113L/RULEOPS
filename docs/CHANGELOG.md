@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.8.7 — 2026-12-08
+
+- Add reusable user A-string payload files to RULEST Stage S. Files are stored in their own library category, accept UTF-8 text with one literal payload per line (including extensionless filenames), preserve payload whitespace, and validate the 1–31 UTF-8 byte boundary.
+- Expand user payloads across every Hashcat-valid A-string insertion position plus append, then evaluate them against the BASE→TARGET Bloom filter. User payloads continue to run when built-in seeds or the curated built-in A-string inventory are disabled.
+- Add an independent Control Center upload/saved-file selector. The explicit “Disable built-in A-string generation” switch disables only the curated built-in inventory, while uploaded payload files continue to be expanded and Bloom-tested; the UI also displays the ENABLED/DISABLED state.
+- Remove the fixed global ceiling on generated Stage-S A-string rules. The Control Center and CLI now use `0` (default) for unlimited generation, while a positive value provides an optional shared cap across uploaded payloads and the built-in inventory; user payloads retain priority.
+- Keep A-string candidate expansion streamed in bounded GPU batches, so unlimited mode does not materialize the full expanded rule set in memory.
+- Validate uploaded UTF-8 payload files without restricting their total expanded rule count to the built-in inventory size.
+
 ## v2.8.6 — 2026-12-06
 
 - Removed the RULEST Genetic Algorithm stage and its CLI, Web UI, GPU bitmap-evaluation path and tests after observed degradation in generated ruleset quality. The supported extraction pipeline now ends after Stage 2 before minimization/selection.

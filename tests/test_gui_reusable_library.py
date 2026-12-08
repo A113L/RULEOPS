@@ -19,7 +19,7 @@ def _setup_server(tmp_path, monkeypatch):
         "base": None, "target": None, "seed": None,
         "ranker_wordlist": None, "ranker_cracked": None, "ranker_rules": None,
         "ranker_source_csv": None, "ranker_source_rules": None, "ranker_analysis_csv": None,
-        "concentrator_files": [],
+        "concentrator_files": [], "a_string_payloads": None,
     })
     monkeypatch.setattr(app, "UPLOADS_ACTIVE", set())
     monkeypatch.setattr(app, "UPLOAD_RESERVATIONS", {})
@@ -252,6 +252,36 @@ def test_concentrator_can_select_multiple_saved_rule_files_and_deduplicates(tmp_
         )
         assert status == 200 and duplicate["already_selected"] is True
         assert len(app.UPLOADS_META["concentrator_files"]) == 2
+    finally:
+        _stop_server(server, thread)
+
+
+def test_a_string_payload_upload_is_saved_selectable_and_utf8_validated(tmp_path, monkeypatch):
+    server, thread, base, headers, data_dir, uploads_dir = _setup_server(tmp_path, monkeypatch)
+    content = "zxvnb\nżółw\n😀\n".encode("utf-8")
+    try:
+        status, result = _request_json(
+            base + "/api/tools/upload/a_string_payloads?filename=zxvnb",
+            headers, raw=content, method="POST",
+        )
+        assert status == 200 and result["ok"] is True, result
+        assert result["library"] is True
+        assert result["category"] == "a_string_payloads"
+        asset = data_dir / "library" / "a_string_payloads" / result["asset_id"]
+        assert asset.read_bytes() == content
+        assert app.UPLOADS_META["a_string_payloads"]["path"] == asset
+        assert list(uploads_dir.iterdir()) == []
+
+        status, listed = _request_json(base + "/api/library", headers, method="GET")
+        assert status == 200
+        assert result["asset_id"] in {item["id"] for item in listed["a_string_payloads"]}
+
+        status, selected = _request_json(
+            base + "/api/library/select", headers,
+            payload={"field": "a_string_payloads", "asset_id": result["asset_id"]}, method="POST",
+        )
+        assert status == 200 and selected["ok"] is True
+        assert app.UPLOADS_META["a_string_payloads"]["path"] == asset
     finally:
         _stop_server(server, thread)
 

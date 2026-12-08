@@ -106,13 +106,16 @@ Hashcat's 31-operation rule limit.
 
 RULEST generates A-string candidates only in its dedicated Stage-S family;
 Stage 0 / Token-Strip and Stage 1 do not generate or receive automatic A atoms.
-The independent `--stage-s-a-string-max-rules` cap defaults to the complete inventory of 5,775 curated UTF-8 payloads / 196,810 Hashcat-valid positional rules. The
-inventory covers popular password phrases, years, common dates, emoji and
-Unicode symbols; it never mines arbitrary TARGET fragments. `0` disables this
-Stage-S family. `--token-strip-max-rules` applies only to ordinary Stage-0
-rules and defaults to `0` (unlimited); positive values are optional early-stop
-caps. `--disable-stage-s-a-strings` disables only the A-string family; the
-Control Center exposes the enable switch and numeric cap. Stage S expands each payload across positions `0` through `36 − UTF-8 byte length`
+The built-in A-string inventory contains 5,775 curated UTF-8 payloads / 196,810
+Hashcat-valid positional rules. The independent `--stage-s-a-string-max-rules`
+control defaults to `0` (unlimited) across that inventory plus any user payload
+file; positive values impose an optional shared cap, with user-file payloads
+prioritized. `0` never disables generation. The inventory covers popular
+password phrases, years, common dates, emoji and Unicode symbols; it never mines
+arbitrary TARGET fragments. `--token-strip-max-rules` applies only to ordinary
+Stage-0 rules and defaults to `0` (unlimited); positive values are optional
+early-stop caps. `--disable-stage-s-a-strings` disables only the built-in
+A-string inventory; the Control Center exposes the source switch and numeric cap. Stage S expands each payload across positions `0` through `36 − UTF-8 byte length`
 plus append `z`, and streams rule batches to OpenCL. Positions are byte-oriented
 and conform to Hashcat 8.1's maximum insertion-position boundary of 35. Multi-GPU execution shards payloads among devices and reuses BASE/Bloom
 buffers. Only Stage-S A atoms that produce Bloom hits are promoted into

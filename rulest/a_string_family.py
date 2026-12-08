@@ -258,10 +258,71 @@ def count_a_string_rules(payloads: Iterable[bytes]) -> int:
     return sum(a_string_rule_count(payload) for payload in payloads)
 
 
+def load_a_string_payload_file(
+    path, *, max_rules: Optional[int] = None,
+) -> list[bytes]:
+    """Load one UTF-8 payload per line, preserving payload whitespace.
+
+    Empty lines are ignored and duplicate UTF-8 byte sequences are collapsed.
+    The file is deliberately *not* interpreted as a Hashcat rule file: each
+    accepted line is a literal payload that Stage S expands across all valid
+    A-string positions plus append. A payload is limited to 31 UTF-8 bytes so
+    at least one valid insertion position exists.
+    """
+    # None/0 means unlimited. The file is already bounded by the application's
+    # upload/storage quota; do not cap user payloads to the built-in inventory.
+    requested_budget = None if max_rules is None else int(max_rules)
+    if requested_budget is not None and requested_budget < 0:
+        raise ValueError("A-string rule limit must be 0 (unlimited) or a positive integer.")
+    rule_budget = None if requested_budget in (None, 0) else requested_budget
+    payloads: list[bytes] = []
+    seen: set[bytes] = set()
+    used_rules = 0
+    try:
+        stream = open(path, "r", encoding="utf-8-sig", errors="strict", newline="")
+    except OSError:
+        raise
+    try:
+        with stream:
+            for line_number, line in enumerate(stream, 1):
+                # Strip only line terminators. Leading/trailing spaces are data.
+                text = line.rstrip("\r\n")
+                if not text:
+                    continue
+                payload = text.encode("utf-8", errors="strict")
+                if b"\x00" in payload:
+                    raise ValueError(f"A-string payload file line {line_number} contains a NUL byte.")
+                if not 1 <= len(payload) <= A_STRING_MAX_PAYLOAD_BYTES:
+                    raise ValueError(
+                        f"A-string payload file line {line_number} is {len(payload)} UTF-8 bytes; "
+                        f"each non-empty line must be 1-{A_STRING_MAX_PAYLOAD_BYTES} bytes."
+                    )
+                if payload in seen:
+                    continue
+                cost = a_string_rule_count(payload)
+                if rule_budget is not None and used_rules + cost > rule_budget:
+                    raise ValueError(
+                        f"A-string payload file exceeds the configured {rule_budget:,}-rule limit "
+                        f"at line {line_number}. Reduce the number of unique lines or raise "
+                        "the A-string rule limit (0 = unlimited)."
+                    )
+                seen.add(payload)
+                payloads.append(payload)
+                used_rules += cost
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"A-string payload file is not valid UTF-8 near byte {exc.start}. "
+            "Save it as UTF-8 and try again."
+        ) from exc
+    if not payloads:
+        raise ValueError("A-string payload file contains no non-empty payload lines.")
+    return payloads
+
+
 MAX_STAGE_S_A_STRING_RULES = count_a_string_rules(CURATED_A_STRING_PAYLOADS)
-# Use the complete Hashcat-valid curated inventory by default. Positional rule
-# counts vary with UTF-8 byte length; payloads are always kept as whole groups.
-DEFAULT_STAGE_S_A_STRING_MAX_RULES = MAX_STAGE_S_A_STRING_RULES
+# 0 means unlimited. This applies to the combined user-file + built-in pool;
+# the currently curated built-in inventory remains finite on its own.
+DEFAULT_STAGE_S_A_STRING_MAX_RULES = 0
 
 
 def limit_a_string_payloads(
@@ -272,17 +333,21 @@ def limit_a_string_payloads(
     A payload is atomic for budgeting: all Hashcat-valid insertion positions
     for that payload (including append) are retained, or none are retained.
     """
-    remaining = max(0, int(max_rules))
+    remaining = int(max_rules)
+    if remaining < 0:
+        raise ValueError("A-string rule limit must be 0 (unlimited) or a positive integer.")
+    unlimited = remaining == 0
     selected: list[bytes] = []
     for value in payloads:
         payload = bytes(value)
         cost = a_string_rule_count(payload)
         if cost <= 0:
             continue
-        if cost > remaining:
+        if not unlimited and cost > remaining:
             break
         selected.append(payload)
-        remaining -= cost
+        if not unlimited:
+            remaining -= cost
     return selected
 
 
@@ -301,10 +366,15 @@ def select_top_a_string_payloads(
     always UTF-8 encoded even when a loaded TARGET wordlist uses another codec.
     """
     del target_words, encoding
-    max_rules = max(0, int(max_rules))
+    max_rules = int(max_rules)
+    if max_rules < 0:
+        raise ValueError("A-string rule limit must be 0 (unlimited) or a positive integer.")
     fraction = min(1.0, max(0.0, float(rule_fraction)))
-    a_budget = int(max_rules * fraction)
-    if a_budget <= 0:
+    if fraction <= 0:
+        return []
+    # A configured 0 means no upper bound, not a disabled family.
+    a_budget = 0 if max_rules == 0 else int(max_rules * fraction)
+    if max_rules > 0 and a_budget <= 0:
         return []
     payload_budget = len(CURATED_A_STRING_PAYLOADS)
     if max_payloads is not None:
@@ -323,7 +393,10 @@ def iter_a_string_rule_batches(
     """Yield bounded batches of canonical A-string rules without materializing
     the expanded family. This keeps VRAM, IPC and OpenCL buffers bounded.
     """
-    rule_limit = max(0, int(max_rules))
+    # Zero means unlimited. Rule emission remains streamed in bounded batches.
+    rule_limit = int(max_rules)
+    if rule_limit < 0:
+        raise ValueError("A-string rule limit must be 0 (unlimited) or a positive integer.")
     batch_size = max(1, int(batch_size))
     batch: list[str] = []
     emitted = 0
@@ -334,7 +407,7 @@ def iter_a_string_rule_batches(
             continue
         # Never emit a partial position set for a payload when the caller's
         # rule cap cannot fit the complete, Hashcat-valid set.
-        if emitted + payload_rule_count > rule_limit:
+        if rule_limit > 0 and emitted + payload_rule_count > rule_limit:
             break
         max_position = 36 - len(payload)
         for position in range(max_position + 1):

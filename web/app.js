@@ -7,7 +7,7 @@ const uploadState = {
   concentrator_files: [],
   rulestripper_base: null, rulestripper_target: null,
   minimizer_rules: null, minimizer_probe: null,
-  aether_files: [],
+  aether_files: [], a_string_payloads: null,
 };
 // Multi-file upload fields (vs. single-file ones): one small table drives
 // every branch below (endpoint, limits, list rendering, removal, library-add,
@@ -64,7 +64,7 @@ const LIBRARY_FIELD_CATEGORIES = {
   seed: 'rules', ranker_rules: 'rules', ranker_source_rules: 'rules', concentrator_files: 'rules',
   rulestripper_base: 'wordlists', rulestripper_target: 'wordlists',
   minimizer_rules: 'rules', minimizer_probe: 'wordlists',
-  aether_files: 'rules',
+  aether_files: 'rules', a_string_payloads: 'a_string_payloads',
 };
 try { completionSoundEnabled = localStorage.getItem('ruleops-completion-sound') !== 'off'; } catch {}
 
@@ -73,7 +73,7 @@ const defaults = {
   bloom_no_shard: false, allow_reject_rules: false, no_builtin_seeds: false,
   exclude_aggressive_truncation: false,
   minimize_rules: true,
-  topn_seeds: false, topn_complementary: true, topn_adaptive: true, topn_n: 400000, topn_max_seeds: 150000, topn_inject_cap: 100000, stage_s_a_string_enabled: true, stage_s_a_string_max_rules: 196810,
+  topn_seeds: false, topn_complementary: true, topn_adaptive: true, topn_n: 400000, topn_max_seeds: 150000, topn_inject_cap: 100000, disable_builtin_a_strings: false, stage_s_a_string_max_rules: 0,
   token_strip: false, token_strip_min_stem: 4, token_strip_max_prefix: 4,
   token_strip_max_suffix: 4, token_strip_min_leet_amb: 3, token_strip_workers: 0, token_strip_chunk_size: 0, token_strip_max_rules: 0,
   token_strip_bloom_mb: 0,
@@ -237,6 +237,7 @@ function handleTaskCompletionSound(data) {
 }
 
 function libraryPlaceholder(field) {
+  if (field === 'a_string_payloads') return 'Choose saved A-string payload file…';
   if (field in MULTI_FILE_FIELDS) return 'Add saved rule file…';
   return LIBRARY_FIELD_CATEGORIES[field] === 'wordlists' ? 'Choose saved wordlist…' : 'Choose saved rule file…';
 }
@@ -259,7 +260,7 @@ async function refreshLibraryMenus(showToast = false) {
         const workingRules = category === 'rules' && Array.isArray(library.working_rules) ? library.working_rules : [];
         const placeholder = document.createElement('option');
         placeholder.value = '';
-        placeholder.textContent = items.length || workingRules.length ? libraryPlaceholder(field) : `No saved ${category === 'wordlists' ? 'wordlists' : 'rule files'}`;
+        placeholder.textContent = items.length || workingRules.length ? libraryPlaceholder(field) : `No saved ${category === 'wordlists' ? 'wordlists' : category === 'a_string_payloads' ? 'A-string payload files' : 'rule files'}`;
         select.replaceChildren(placeholder);
         if (items.length) {
           const group = document.createElement('optgroup'); group.label = 'Saved library';
@@ -324,7 +325,7 @@ async function selectLibraryAsset(field, assetId, select) {
       if (field === 'seed') setSeedFileStatus(`✓ ${result.name} · ${humanSize(result.size)} · saved`);
       else setUploadCard(field, meta);
     }
-    toast(`Loaded saved ${result.category === 'wordlists' ? 'wordlist' : 'rules'}: ${result.name}`);
+    toast(`Loaded saved ${result.category === 'wordlists' ? 'wordlist' : result.category === 'a_string_payloads' ? 'A-string payload file' : 'rules'}: ${result.name}`);
     await pollStatus();
   } catch (error) {
     toast(error.message, true);
@@ -343,7 +344,7 @@ function configureLibrarySelectors() {
       refresh.className = 'library-refresh';
       refresh.textContent = '↻';
       refresh.title = 'Refresh saved files';
-      refresh.setAttribute('aria-label', 'Refresh saved wordlists and rules');
+      refresh.setAttribute('aria-label', 'Refresh saved input files');
       refresh.addEventListener('click', () => refreshLibraryMenus(true));
       wrapper.append(refresh);
     }
@@ -417,6 +418,15 @@ function initDepthOverrides() {
     wrap.append(label, input); grid.append(wrap);
   }
 }
+function updateBuiltinAStringToggleStatus() {
+  const toggle = $('disable_builtin_a_strings');
+  const status = $('builtin-a-string-status');
+  if (!toggle || !status) return;
+  const disabled = toggle.checked;
+  status.textContent = disabled ? 'DISABLED' : 'ENABLED';
+  status.dataset.enabled = String(!disabled);
+}
+
 function setDefaults() {
   Object.entries(defaults).forEach(([key, value]) => {
     const el = $(key);
@@ -429,9 +439,7 @@ function setDefaults() {
     if (depthInput) depthInput.value = '';
   }
   toggleStage('token', false);
-  const stageSAEnabled = $('stage_s_a_string_enabled');
-  const stageSAMaxRules = $('stage_s_a_string_max_rules');
-  if (stageSAEnabled && stageSAMaxRules) stageSAMaxRules.disabled = !stageSAEnabled.checked;
+  updateBuiltinAStringToggleStatus();
 }
 function collectConfig() {
   const config = {};
@@ -528,7 +536,7 @@ function uploadFile(field, file) {
   } else setSeedFileStatus(`Uploading ${file.name}…`);
   if (progress) progress.style.width = '0%';
   const xhr = new XMLHttpRequest();
-  const uploadEndpoint = field.startsWith('ranker_') ? `/api/ranker/upload/${field}` : ['rulestripper_base','rulestripper_target','minimizer_rules','minimizer_probe'].includes(field) ? `/api/tools/upload/${field}` : MULTI_FILE_FIELDS[field] ? `${MULTI_FILE_FIELDS[field].endpointBase}/${field}` : `/api/upload/${field}`;
+  const uploadEndpoint = field.startsWith('ranker_') ? `/api/ranker/upload/${field}` : ['rulestripper_base','rulestripper_target','minimizer_rules','minimizer_probe','a_string_payloads'].includes(field) ? `/api/tools/upload/${field}` : MULTI_FILE_FIELDS[field] ? `${MULTI_FILE_FIELDS[field].endpointBase}/${field}` : `/api/upload/${field}`;
   xhr.open('POST', `${uploadEndpoint}?filename=${encodeURIComponent(file.name)}`);
   xhr.setRequestHeader('Content-Type', 'application/octet-stream');
   xhr.setRequestHeader('X-CSRF-Token', csrfToken);
@@ -548,7 +556,7 @@ function uploadFile(field, file) {
       } else setUploadCard(field, file);
       if (field === 'target') updateTopNFromTargetSize(result.size);
       if (progress) progress.style.width = '100%';
-      const uploadLabels = { base: 'BASE', target: 'TARGET', seed: 'Seed rules', ranker_wordlist: 'Base wordlist', ranker_cracked: 'Cracked-password list', ranker_rules: 'Candidate rules', ranker_source_csv: 'Ranking CSV', ranker_source_rules: 'Optimization ruleset', ranker_analysis_csv: 'Analysis CSV', rulestripper_base: 'Rulestripper BASE', rulestripper_target: 'Rulestripper TARGET', minimizer_rules: 'Minimizer rules', minimizer_probe: 'Minimizer probe wordlist' };
+      const uploadLabels = { base: 'BASE', target: 'TARGET', seed: 'Seed rules', ranker_wordlist: 'Base wordlist', ranker_cracked: 'Cracked-password list', ranker_rules: 'Candidate rules', ranker_source_csv: 'Ranking CSV', ranker_source_rules: 'Optimization ruleset', ranker_analysis_csv: 'Analysis CSV', rulestripper_base: 'Rulestripper BASE', rulestripper_target: 'Rulestripper TARGET', minimizer_rules: 'Minimizer rules', minimizer_probe: 'Minimizer probe wordlist', a_string_payloads: 'A-string payload file' };
       toast(`${uploadLabels[field] || field} uploaded successfully.`);
       if (result.library) await refreshLibraryMenus();
     } else {
@@ -1408,6 +1416,7 @@ function renderStorageIntelligence(data) {
   [
     ['Wordlists', library.wordlist_files, library.wordlist_bytes],
     ['Rule files', library.rule_files, library.rule_bytes],
+    ['A-string payload files', library.a_string_payload_files, library.a_string_payload_bytes],
   ].forEach(([label, count, bytes]) => {
     const card = storageIntelElement('div', 'storage-intel-library-card');
     card.appendChild(storageIntelElement('b', '', Number(count || 0).toLocaleString()));
@@ -2237,9 +2246,10 @@ async function startRun() {
     ['token_strip_workers', 0, Infinity, 'Worker processes cannot be negative.'],
     ['token_strip_chunk_size', 0, Infinity, 'Chunk size cannot be negative.'],
     ['token_strip_bloom_mb', -1, Infinity, 'Base Bloom size must be −1 (auto), 0 (exact set), or a positive MB value.'],
-    ['stage_s_a_string_max_rules', 0, 196810, 'Stage S curated A-string limit must be between 0 and 196,810.'],
+    ['stage_s_a_string_max_rules', 0, Infinity, 'Total A-string rule limit must be 0 (unlimited) or a positive integer.'],
   ];
   if (Number(config.max_depth) < 1 || Number(config.max_depth) > 31) { toast('Maximum depth must be between 1 and 31.', true); return; }
+  if (!Number.isSafeInteger(Number(config.stage_s_a_string_max_rules))) { toast('A-string rule limit must be a whole number (0 = unlimited).', true); return; }
   if (config.celf_seed_into_celf && !uploadState.seed) { toast('Upload a custom seed rules file before enabling CELF seed injection.', true); return; }
   if (config.celf_seed_into_celf && config.select_mode !== 'greedy') { toast('CELF seed injection requires Greedy selection mode.', true); return; }
   for (const [key, min, max, message] of numericRanges) {
@@ -2839,10 +2849,6 @@ function initializeApp() {
     });
   }
   $('token_strip').addEventListener('change', e => toggleStage('token', e.target.checked));
-  const stageSAEnabled = $('stage_s_a_string_enabled');
-  const stageSAMaxRules = $('stage_s_a_string_max_rules');
-  const updateStageSAControls = () => { if (stageSAMaxRules) stageSAMaxRules.disabled = !stageSAEnabled.checked; };
-  if (stageSAEnabled) { stageSAEnabled.addEventListener('change', updateStageSAControls); updateStageSAControls(); }
   $('reset-defaults').addEventListener('click', () => { setDefaults(); updateAetherCorpusModeHint(); toast('All configuration values reset to defaults.'); });
   $('advanced-trigger').addEventListener('click', () => {
     const btn = $('advanced-trigger'), open = btn.getAttribute('aria-expanded') !== 'true';
@@ -3365,3 +3371,6 @@ function wireAboutAccessControls() {
 }
 
 document.addEventListener('DOMContentLoaded', wireAboutAccessControls);
+
+const builtinAStringToggle = $('disable_builtin_a_strings');
+if (builtinAStringToggle) builtinAStringToggle.addEventListener('change', updateBuiltinAStringToggleStatus);

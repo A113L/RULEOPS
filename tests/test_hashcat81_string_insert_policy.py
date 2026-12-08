@@ -74,7 +74,7 @@ def test_a_string_curated_inventory_is_bounded_and_utf8_even_for_legacy_codec() 
     assert MAX_STAGE_S_A_STRING_RULES >= 120_000
     assert any("😀".encode("utf-8") in payload for payload in selected)
     assert len(selected) >= 3_244
-    assert DEFAULT_STAGE_S_A_STRING_MAX_RULES == MAX_STAGE_S_A_STRING_RULES
+    assert DEFAULT_STAGE_S_A_STRING_MAX_RULES == 0  # 0 = unlimited
 
 
 def test_a_string_inventory_covers_multilingual_unicode_and_composed_emoji() -> None:
@@ -182,7 +182,7 @@ def test_global_gpu_rule_generator_does_not_duplicate_dynamic_a_family() -> None
     assert not any(rule.startswith('A') for rule in generated)
 
 
-def test_stage_s_a_string_family_is_bounded_separately_from_unlimited_token_strip() -> None:
+def test_stage_s_a_string_family_is_unlimited_by_default_and_has_optional_cap() -> None:
     from pathlib import Path
     from rulest.a_string_family import (
         DEFAULT_STAGE_S_A_STRING_MAX_RULES, MAX_STAGE_S_A_STRING_RULES,
@@ -192,15 +192,18 @@ def test_stage_s_a_string_family_is_bounded_separately_from_unlimited_token_stri
     root = Path(__file__).resolve().parents[1]
     cli = (root / "rulest" / "cli.py").read_text(encoding="utf-8")
     web = (root / "web" / "index.html").read_text(encoding="utf-8")
-    assert DEFAULT_STAGE_S_A_STRING_MAX_RULES == MAX_STAGE_S_A_STRING_RULES
+    assert DEFAULT_STAGE_S_A_STRING_MAX_RULES == 0
+    assert MAX_STAGE_S_A_STRING_RULES == 196_810  # built-in inventory size, not a global cap
     assert DEFAULT_TOKEN_STRIP_MAX_RULES == 0
     assert "default=DEFAULT_STAGE_S_A_STRING_MAX_RULES" in cli
+    assert "0 = unlimited (default)" in cli
     assert "--stage-s-a-string-max-rules" in cli
     assert "--disable-stage-s-a-strings" in cli
-    assert 'max="196810" step="1" value="196810" id="stage_s_a_string_max_rules"' in web
+    assert 'min="0" step="1" value="0" id="stage_s_a_string_max_rules"' in web
+    assert "0 = unlimited (default)" in web
     assert 'min="0" step="10000" value="0" id="token_strip_max_rules"' in web
     assert "0 = unlimited" in web
-    assert 'id="stage_s_a_string_enabled"' in web
+    assert 'id="disable_builtin_a_strings"' in web
 
 
 def test_a_string_batches_stream_all_positions_without_expanding_full_pool() -> None:

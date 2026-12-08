@@ -74,7 +74,7 @@ def test_public_health_endpoint_does_not_depend_on_auth_or_sqlite(tmp_path, monk
         with urllib.request.urlopen(base + "/api/health", timeout=3) as response:
             payload = json.loads(response.read().decode("utf-8"))
             assert response.status == 200
-            assert payload == {"ok": True, "service": "RULEOPS", "version": "2.8.6"}
+            assert payload == {"ok": True, "service": "RULEOPS", "version": "2.8.7"}
     finally:
         _stop_server(server, thread)
 

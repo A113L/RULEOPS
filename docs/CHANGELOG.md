@@ -2,6 +2,12 @@
 
 ## 2026-12-09
 
+### Stage-S custom seed atom-pool completeness
+
+- Include valid custom/seed-file chain tokens when preparing the compact Stage-S GPU atom pool, alongside Stage-1 source atoms.
+- Pass the custom seed-chain source to single-GPU and multi-GPU workers once, avoiding a full scan/rebuild of the approximately 1.8M Stage-S chain set when a custom-only token is encountered.
+- Preserve the strict missing-token fallback for unexpected inputs not represented by either source pool.
+
 ### CELF selection defaults and diagnostics
 
 - Set RULEST CLI and web UI default selection mode to greedy CELF; frequency sorting remains available as an explicit alternative.

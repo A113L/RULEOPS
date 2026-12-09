@@ -1827,7 +1827,7 @@ class GPUEngine:
 
 
     def run_seed_extraction_pass(self, base_words, sbd, bloom_filter, phase1_rules, _silent=False,
-                                  _position=None, _label=None):
+                                  _position=None, _label=None, extra_seed_chains=None):
         if self.bloom_buf is None: self.upload_bloom_filter(bloom_filter)
         if not self.program:
             if not self.compile_kernel(): return Counter()
@@ -1840,15 +1840,22 @@ class GPUEngine:
             return Counter()
         # Stage-S A-string candidates are evaluated by their own bounded family
         # pass and promoted later only when Bloom-positive. Numeric multi-depth
-        # chains are assembled from the already validated Stage-1 atomic rule
-        # universe. Index that compact source pool once instead of retokenizing
-        # every chain. The count-only runner remains strict: if a custom seed
-        # contains an atom absent from phase1_rules, it rebuilds the exact pool
-        # from `multi` and retries rather than silently skipping that chain.
-        self.prepare_rule_pool(phase1_rules)
+        # chains primarily use Stage-1 atoms, but user seed-file chains can add
+        # valid operators that do not exist in phase1_rules. Include those
+        # source chains now, once, so the compact pool is complete before GPU
+        # dispatch and the expensive full-chain fallback is not triggered.
+        extra_seed_chains = tuple(extra_seed_chains or ())
+        phase1_atomic_pool = collect_atomic_rule_tokens(
+            itertools.chain(phase1_rules or (), extra_seed_chains)
+        )
+        self.prepare_atomic_rule_pool(phase1_atomic_pool)
+        custom_note = (
+            f" (including {len(extra_seed_chains):,} custom seed-file chain(s))"
+            if extra_seed_chains else ""
+        )
         log_info(
             f"[SEED]    Prepared {len(self.gpu_rules):,} source atom(s) "
-            f"for {len(multi):,} seed chains"
+            f"for {len(multi):,} seed chains{custom_note}"
         )
         total = sum(len(v) for d,v in sbd.items() if d>=2)
         d_levels = sorted(d for d in sbd if d>=2)

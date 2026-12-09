@@ -650,7 +650,14 @@ class GPUExtractor:
                             log_info(f"[SEED]    Custom/seed-file injected {bold(cyan(str(n_file_injected)))} chain(s) into STAGE S sbd{dupe_str2}")
 
                     if not _kb.quit_requested:
-                        seed_hits = self.gpu_engine.run_seed_extraction_pass(base_words, sbd, bloom_filter, rules_phase1)
+                        custom_seed_chains = [
+                            chain for chain in self._custom_seeds_snapshot
+                            if 1 < len(split_rule_chain(chain)) <= seed_pass_depth
+                        ]
+                        seed_hits = self.gpu_engine.run_seed_extraction_pass(
+                            base_words, sbd, bloom_filter, rules_phase1,
+                            extra_seed_chains=custom_seed_chains,
+                        )
                         all_counts.update(seed_hits)
                 else:
                     sbd = {}

@@ -391,9 +391,12 @@ class ProcessEngineProxy:
         return result or Counter()
 
     def run_seed_extraction_pass(self, base_words, sbd, bloom_filter, phase1_rules, _silent=False,
-                                  _position=None, _label=None):
-        return self._call('run_seed_extraction_pass', base_words, sbd, bloom_filter,
-                           phase1_rules, _silent=_silent, _position=_position, _label=_label) or Counter()
+                                  _position=None, _label=None, extra_seed_chains=None):
+        return self._call(
+            'run_seed_extraction_pass', base_words, sbd, bloom_filter, phase1_rules,
+            _silent=_silent, _position=_position, _label=_label,
+            extra_seed_chains=extra_seed_chains,
+        ) or Counter()
 
     def process_all_words_chain_rules(self, base_words, rules, max_depth, bloom_filter,
                                        single_counter, seed_chains=None, prebuilt_sbd=None, _silent=False,

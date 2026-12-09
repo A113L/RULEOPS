@@ -143,7 +143,9 @@ class TestMultiGPUEnginePrepareRulePool:
 
 
 
-def test_stage_s_uses_validated_phase1_atoms_instead_of_scanning_all_seed_chains(monkeypatch):
+def test_stage_s_compact_pool_includes_custom_seed_file_tokens(monkeypatch):
+    """Custom-only seed tokens must be in the first compact pool, not trigger
+    a second full scan of the ~million-entry Stage-S chain collection."""
     from collections import Counter
 
     eng = GPUEngine.__new__(GPUEngine)
@@ -155,21 +157,29 @@ def test_stage_s_uses_validated_phase1_atoms_instead_of_scanning_all_seed_chains
     def capture_pool(pool):
         captured['pool'] = list(pool)
         eng._gpu_rules = list(pool)
+        eng.rule_index = {rule: i for i, rule in enumerate(pool)}
         return True
 
     def fake_scan(base_words, chains, desc, silent, **kwargs):
         captured['chains'] = list(chains)
         return Counter()
 
-    eng.prepare_rule_pool = capture_pool
+    eng.prepare_atomic_rule_pool = capture_pool
+    eng.prepare_rule_pool = lambda _chains: (_ for _ in ()).throw(
+        AssertionError('custom seed tokens should be included before GPU dispatch')
+    )
     eng._run_chains_count_only = fake_scan
     monkeypatch.setattr('rulest.gpu_engine._kb.poll', lambda: False)
 
     phase1_atoms = ['^0', '$1', 'u']
-    sbd = {1: {'^0'}, 2: {'^0 $1', 'u $1'}}
-    eng.run_seed_extraction_pass(['base'], sbd, object(), phase1_atoms, _silent=True)
+    custom_seed_chains = ['^X $Y', 'l c']
+    sbd = {1: {'^0'}, 2: {'^0 $1', 'u $1', '^X $Y', 'l c'}}
+    eng.run_seed_extraction_pass(
+        ['base'], sbd, object(), phase1_atoms,
+        _silent=True, extra_seed_chains=custom_seed_chains,
+    )
 
-    assert captured['pool'] == phase1_atoms
+    assert set(captured['pool']) == {'^0', '$1', 'u', '^X', '$Y', 'l', 'c'}
     assert set(captured['chains']) == sbd[2]
 
 
@@ -235,3 +245,43 @@ def test_stage2_uses_precomputed_atomic_pool_not_candidate_chain_rescan():
     eng.process_all_words_chain_rules([], [], 2, object(), Counter())
 
     assert captured['atoms'] == ['A2"xy"', 'u']
+
+
+def test_stage_s_multigpu_pool_includes_custom_seed_file_tokens(monkeypatch):
+    """Every GPU worker receives the same compact pool including custom-only atoms."""
+    from collections import Counter
+    from types import SimpleNamespace
+
+    class FakeSeedEngine:
+        def __init__(self, name):
+            self.device = SimpleNamespace(name=name)
+            self.disabled = False
+            self.queue = None
+            self.bloom_buf = object()
+            self.program = object()
+            self.rule_index = {}
+            self.received_pool = None
+
+        def prepare_atomic_rule_pool(self, atoms):
+            self.received_pool = list(atoms)
+            self.rule_index = {atom: i for i, atom in enumerate(atoms)}
+            return True
+
+        def _run_chains_count_only(self, base_words, chains, desc, *args, **kwargs):
+            return Counter()
+
+    monkeypatch.setattr('rulest.multi_gpu.time.sleep', lambda _seconds: None)
+    m = MultiGPUEngine({})
+    gpu = FakeSeedEngine('NVIDIA GeForce RTX')
+    igpu = FakeSeedEngine('Intel Graphics')
+    m.engines = [gpu, igpu]
+
+    sbd = {2: {'^0 $1', '^X $Y', 'l c'}}
+    m.run_seed_extraction_pass(
+        ['base'], sbd, object(), ['^0', '$1', 'u'],
+        extra_seed_chains=['^X $Y', 'l c'],
+    )
+
+    expected = {'^0', '$1', 'u', '^X', '$Y', 'l', 'c'}
+    assert set(gpu.received_pool) == expected
+    assert set(igpu.received_pool) == expected

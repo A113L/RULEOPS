@@ -4,6 +4,7 @@ once: one GPUEngine (in-process) or ProcessEngineProxy (isolated process)
 per device, work split across them, results merged.
 """
 import time
+import itertools
 import threading
 import concurrent.futures
 from collections import Counter
@@ -484,9 +485,13 @@ class MultiGPUEngine:
         self._prune_disabled()
         return merged
 
-    def run_seed_extraction_pass(self, base_words, sbd, bloom_filter, phase1_rules):
+    def run_seed_extraction_pass(self, base_words, sbd, bloom_filter, phase1_rules,
+                                 extra_seed_chains=None):
         if len(self.engines) == 1:
-            return self.engines[0].run_seed_extraction_pass(base_words, sbd, bloom_filter, phase1_rules)
+            return self.engines[0].run_seed_extraction_pass(
+                base_words, sbd, bloom_filter, phase1_rules,
+                extra_seed_chains=extra_seed_chains,
+            )
         # Pre-extract chains from sbd so we can split them across GPUs
         multi = []
         for depth, chains in sorted(sbd.items()):
@@ -505,12 +510,13 @@ class MultiGPUEngine:
                 if eng.queue is not None:
                     eng._safe_queue_finish()
             time.sleep(0.5)
-        # Stage-S chains are composed from the already-validated Stage-1
-        # rule universe. Tokenize that compact source once; preparing from
-        # `multi` retokenized ~1.8M chains independently on every worker.
-        # _run_chains_count_only falls back to exact chain-derived atoms if a
-        # custom seed contains an atom absent from this universe.
-        phase1_atomic_pool = collect_atomic_rule_tokens(phase1_rules)
+        # Build one compact atom pool from Stage-1 rules plus the relatively
+        # small user seed-file source. This includes custom-only operators,
+        # avoiding the expensive fallback that would otherwise retokenize the
+        # entire ~1.8M Stage-S chain set on each GPU worker.
+        phase1_atomic_pool = collect_atomic_rule_tokens(
+            itertools.chain(phase1_rules or (), extra_seed_chains or ())
+        )
         for eng in self.engines:
             self._ensure_engine_ready(eng, bloom_filter, phase1_atomic_pool, atomic_pool=True)
         self._prune_disabled()

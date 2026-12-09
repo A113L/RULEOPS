@@ -2,6 +2,13 @@
 
 ## 2026-12-09
 
+### Stage-2 A-string position coverage and final export headers
+
+- Distribute A-bearing Stage-2 chain attempts round-robin across every chain slot, including the first, intermediate and terminal positions. Advance the position cursor on each forced attempt so rejected or duplicate candidates do not pin sampling to one position.
+- Report A-string support in the final ruleset header only when the exported rules actually contain A-string operators; include the exported A-string rule count, the Hashcat 8.1.0+ `AN"STR"` requirement, the implemented CPU/OpenCL byte-oriented insertion backend, and the UTF-8-byte position semantics.
+- Remove candidate-stage A-string counters and CELF selection claims from the final header so it does not describe A-string candidates that were not exported.
+- Add regression tests for round-robin A-string placement at chain depths 2 and 3, plus final headers with and without exported A-string rules.
+
 ### Stage-2 A-string chain sampling balance
 
 - Added a configurable limit for A-string atoms used when composing random Stage-2 chains through `RULEST_STAGE2_A_CHAIN_ATOM_LIMIT` (default: `8192`; `0` selects all eligible A-string atoms).

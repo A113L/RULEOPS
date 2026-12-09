@@ -1458,28 +1458,29 @@ class GPUEngine:
         if not (a_string_count and ordinary_count):
             a_chain_probability = 0.0
 
+        # Cycle through every chain slot for A-bearing attempts. Advancing on
+        # attempts (rather than only accepted candidates) prevents duplicate
+        # or rejected candidates from pinning the sampler to one position.
+        a_position_cursor = 0
+
         def _draw_chain(use_hot):
+            nonlocal a_position_cursor
             if not all_costs:
                 return None
             min_all_cost = all_costs[0]
 
-            # A-string atoms used to enter this sampler only through the
-            # Bloom-positive terminal-hit subset. Even after adding the
-            # curated pool, purely uniform draws could leave every
-            # recovered A chain at the end. Reserve a bounded share of
-            # Stage-2 attempts for an A atom in a genuinely intermediate
-            # position. The other positions are sampled from ordinary
-            # atoms, and the A position is selected uniformly from the
-            # non-terminal slots. The remaining attempts retain the
-            # unrestricted combined-pool sampler below.
-            force_intermediate_a = (
+            # Reserve a bounded share of Stage-2 attempts for one A-string
+            # atom, but distribute it across *all* chain positions, including
+            # the terminal slot. Other positions remain ordinary atoms.
+            force_a_string = (
                 int(depth) >= 2
                 and bool(a_costs)
                 and bool(valid_costs)
                 and random.random() < min(0.5, a_chain_probability)
             )
-            if force_intermediate_a:
-                a_position = random.randrange(int(depth) - 1)
+            if force_a_string:
+                a_position = a_position_cursor % int(depth)
+                a_position_cursor += 1
                 hot_positions = [
                     index for index in range(int(depth))
                     if index != a_position

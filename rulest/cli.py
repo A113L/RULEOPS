@@ -73,6 +73,16 @@ def _apply_output_policy_to_counts(counts, *, exclude_aggressive_truncation: boo
     return output, removed
 
 
+def _write_a_string_output_header(stream, a_rule_count: int) -> None:
+    """Describe A-string support only when A-string rules are really exported."""
+    if a_rule_count <= 0:
+        return
+    stream.write(f'# A-string rules  : {a_rule_count:,} exported\n')
+    stream.write('# A-string support: Hashcat 8.1.0+ AN"STR" syntax required for execution\n')
+    stream.write('# A-string backend: RULEOPS CPU reference and OpenCL apply() implement byte-oriented insertion\n')
+    stream.write('# A-string positions: UTF-8-byte based; positions 0-35, or z to append\n')
+
+
 def main():
     ap = argparse.ArgumentParser(prog='rulest', description='GPU-Compatible Hashcat Rules Engine (optimized)',
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -619,6 +629,7 @@ def main():
                 f"[OUT] Final validator removed {dropped_at_export:,} rule(s) "
                 "that violate the active export policy"
             )
+        output_a_rule_count = sum(1 for rule in ordered_rules if contains_a_string_operator(rule))
         quit_at_write_start = _kb.quit_requested
         with open(path, 'w', encoding='utf-8') as f:
             f.write("# rulest — GPU-Compatible Hashcat Rules Engine (optimized)\n")
@@ -631,16 +642,12 @@ def main():
                 "# Aggressive truncation: "
                 + ("excluded (x/O/')\n" if args.exclude_aggressive_truncation else "allowed (x/O/')\n")
             )
-            if raw_a_candidates or final_a_candidates:
-                f.write('# A-string support: Hashcat 8.1.0+ required (AN"STR" rule function)\n')
-                f.write('# A-string positions are UTF-8-byte based; each inserted byte must end at position <= 35, or use append z.\n')
+            _write_a_string_output_header(f, output_a_rule_count)
             bloom_mb = args.bloom_mb if args.bloom_mb>0 else "auto"
             f.write(f"# Bloom          : {bloom_mb} MB  (sharding: {'disabled' if args.bloom_no_shard else 'auto'})\n")
             f.write(f"# STAGE 0        : core + insert mode  GPU-verified candidates\n")
             f.write("#\n")
             f.write(f"# GPU raw candidates      : {raw_candidate_count:,}\n")
-            f.write(f"# A-containing raw rules  : {raw_a_candidates:,}\n")
-            f.write(f"# A-containing after min. : {final_a_candidates:,}\n")
             if args.no_minimize:
                 f.write("# Minimization            : skipped (--no-minimize)\n")
                 f.write("#   Functional pruning    : disabled; extracted candidates retained\n")
@@ -745,12 +752,7 @@ def main():
             f"[CELF] Completed: selected={len(selected):,}/{celf_candidate_count:,} candidate(s) | "
             f"stop={celf_stop_reason} | exact TARGET coverage={n_covered:,}/{n_target:,} ({recovery_pct:.2%})"
         )
-        selected_a_candidates = sum(
-            1 for rule, _gain in selected if contains_a_string_operator(rule)
-        )
         extra_header = [
-            f"A-string CELF winners : {selected_a_candidates:,} selected from {final_a_candidates:,} post-minimization A-containing candidates",
-            "A-string selection   : greedy CELF keeps only rules adding exact uncovered TARGET coverage; Bloom-positive zero-gain/redundant rules are not exported",
             f"SELECT mode     : greedy (budget="
             f"{'unbounded/saturation' if budget is None else budget})",
             f"Target recovery : {n_covered:,}/{n_target:,} "

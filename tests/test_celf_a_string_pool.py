@@ -191,3 +191,40 @@ def test_a_string_chain_pool_sample_respects_small_limits():
     assert len(select_a_string_chain_atoms(payloads, max_rules=3)) == 3
 
 
+
+
+def test_stage2_generation_caches_exact_atomic_universe_from_valid_sources(monkeypatch):
+    a_rule = 'A2"xy"'
+    composite = 'c$1'
+    chain = f'{composite} {a_rule}'
+    eng = GPUEngine.__new__(GPUEngine)
+    eng.params = {'CHAIN_GEN_LIMIT_2': 1}
+
+    def fake_gen(depth, budget, valid, hot, existing, _unused, **kwargs):
+        return {chain}
+
+    eng._gen_random_chains = fake_gen
+    monkeypatch.setattr('rulest.gpu_engine._kb.poll', lambda: False)
+
+    generated = eng.generate_informed_chains(
+        [a_rule, composite, 'u'], Counter({a_rule: 4}), 2,
+        seed_chains=[chain],
+    )
+
+    assert chain in generated
+    # The compact pool must split composite rules and retain A atoms exactly
+    # as prepare_rule_pool(chain_set) would, without rescanning generated chains.
+    assert eng._last_generated_atomic_rules == collect_atomic_rule_tokens(
+        [a_rule, composite, 'u'],
+    )
+
+
+def test_prepare_atomic_rule_pool_matches_chain_derived_pool():
+    eng = GPUEngine({})
+    chains = ['A2"hello world" u', 'c$1 ^x', 'u']
+    expected = collect_atomic_rule_tokens(chains)
+
+    eng.prepare_atomic_rule_pool(expected)
+
+    assert eng.gpu_rules == expected
+    assert eng.rule_index == {rule: index for index, rule in enumerate(expected)}

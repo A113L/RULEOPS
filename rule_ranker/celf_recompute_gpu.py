@@ -913,14 +913,12 @@ class _ResidentWordlistMixin:
     self._host_fallback_words_g = None.
     """
 
-    # Fraction of device global memory we're willing to spend holding
-    # the whole encoded wordlist resident, leaving room for the
-    # cracked-hash table, active target bitset, rule batch buffers,
-    # and driver overhead.
-    # Conservative on purpose -- falling back to the host-resident path
-    # is still a large win over per-call disk streaming, so there's no
-    # need to cut this close.
-    _GPU_RESIDENT_WORDLIST_FRACTION = 0.78
+    # Global GPU memory budget is aligned with RULEST: at most 85% of the
+    # reported device memory may be planned for GPU residency, leaving 15%
+    # headroom for the driver, display workload and other GPU processes.
+    # Actual allocations still have to succeed; on failure the wordlist
+    # transparently falls back to the host-resident upload path.
+    _GPU_RESIDENT_WORDLIST_FRACTION = 0.85
 
     def _resident_chunk_words(self, total_words=None):
         """Choose a larger resident chunk without a preliminary wordlist pass.
@@ -987,7 +985,7 @@ class _ResidentWordlistMixin:
                     f"{cyan(f'{total_bytes / (1024**2):.0f} MB')} across "
                     f"{cyan(f'{len(gpu_chunks):,}')} chunk(s) of up to "
                     f"{cyan(f'{chunk_words:,}')} words each "
-                    f"{dim(f'({time.time() - t0:.1f}s, one-time parse+upload)')}")
+                    f"{dim(f'(VRAM budget {self._GPU_RESIDENT_WORDLIST_FRACTION:.0%}; {time.time() - t0:.1f}s, one-time parse+upload)')}")
                 return
             except cl.MemoryError:
                 log(f"{yellow('GPU allocation for resident wordlist failed')} -- "
@@ -1010,7 +1008,7 @@ class _ResidentWordlistMixin:
             f"{cyan(f'{total_bytes / (1024**2):.0f} MB')} across "
             f"{cyan(f'{len(host_chunks):,}')} chunk(s) of up to "
             f"{cyan(f'{chunk_words:,}')} words each "
-            f"{dim(f'({time.time() - t0:.1f}s, one-time parse; ' + ('too large for GPU residency, ' if device_mem else '') + 'reused via H2D copy each pass)')}")
+            f"{dim(f'(VRAM budget {self._GPU_RESIDENT_WORDLIST_FRACTION:.0%}; {time.time() - t0:.1f}s, one-time parse; ' + ('too large for GPU residency, ' if device_mem else '') + 'reused via H2D copy each pass)')}")
 
     def _iter_word_chunks(self, wordlist_path):
         """Yields (words_buffer_on_gpu, num_words) for every chunk of

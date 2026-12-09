@@ -445,7 +445,12 @@ def count_rule_chain_depth(rule: str) -> int:
                     masked[index] = "\x00"
         cursor = end
     return len("".join(masked).split())
-VRAM_USAGE_FACTOR = 0.55
+# Global RULEST planning ceiling: size dynamic GPU workspaces against 85% of
+# the OpenCL device's reported global memory and leave 15% headroom for the
+# driver, display workload and other GPU processes. This is a budget estimate,
+# not a promise that 85% is currently free; each large/resident allocation must
+# still pass per-allocation checks and retain its bounded-upload fallback.
+VRAM_USAGE_FACTOR = 0.85
 BLOOM_HASH_FUNCTIONS = 4
 BASELINE_COMBOS_PER_SEC = 120_000_000
 LOW_END_COMPUTE_UNITS_THRESHOLD = 20

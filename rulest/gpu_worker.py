@@ -539,6 +539,15 @@ class ProcessEngineProxy:
         return self._call('verify_pairs_exact', base_words, selected_chains, pairs,
                            batch_size=batch_size) or [None] * len(pairs)
 
+    def prepare_atomic_rule_pool(self, atoms):
+        ok = bool(self._call('prepare_atomic_rule_pool', atoms))
+        self._rules_ready = ok
+        return ok
+
+    def get_generated_atomic_rule_pool(self):
+        result = self._call('get_generated_atomic_rule_pool')
+        return list(result) if result is not None else None
+
     def prepare_rule_pool(self, chains):
         return bool(self._call('prepare_rule_pool', chains))
 

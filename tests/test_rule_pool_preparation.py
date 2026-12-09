@@ -141,3 +141,97 @@ class TestMultiGPUEnginePrepareRulePool:
             assert set(eng.rule_index.keys()) == full_universe
 
 
+
+
+def test_stage_s_uses_validated_phase1_atoms_instead_of_scanning_all_seed_chains(monkeypatch):
+    from collections import Counter
+
+    eng = GPUEngine.__new__(GPUEngine)
+    eng.bloom_buf = object()
+    eng.program = object()
+    eng._gpu_rules = []
+    captured = {}
+
+    def capture_pool(pool):
+        captured['pool'] = list(pool)
+        eng._gpu_rules = list(pool)
+        return True
+
+    def fake_scan(base_words, chains, desc, silent, **kwargs):
+        captured['chains'] = list(chains)
+        return Counter()
+
+    eng.prepare_rule_pool = capture_pool
+    eng._run_chains_count_only = fake_scan
+    monkeypatch.setattr('rulest.gpu_engine._kb.poll', lambda: False)
+
+    phase1_atoms = ['^0', '$1', 'u']
+    sbd = {1: {'^0'}, 2: {'^0 $1', 'u $1'}}
+    eng.run_seed_extraction_pass(['base'], sbd, object(), phase1_atoms, _silent=True)
+
+    assert captured['pool'] == phase1_atoms
+    assert set(captured['chains']) == sbd[2]
+
+
+def test_chain_count_runner_falls_back_to_complete_pool_on_missing_custom_token(monkeypatch):
+    import numpy as np
+    from collections import Counter
+
+    eng = GPUEngine.__new__(GPUEngine)
+    eng.context = object()
+    eng.queue = object()
+    eng.kernel_chain_count = object()
+    eng.params = {'CHAINS_PER_BATCH': 1, 'WORD_SUB_BATCH': 1, 'MAX_CHAIN_DEPTH': 2}
+    eng._base_words_precomputed = None
+    eng.set_base_words = lambda _words: setattr(
+        eng, '_base_words_precomputed',
+        (np.zeros(1, dtype=np.uint8), np.array([0], dtype=np.int32), np.array([1], dtype=np.int32)),
+    )
+    eng._ensure_base_word_device_buffers = lambda: True
+    eng._run_chain_count_sweep = lambda batch, _precomputed=None, _profile=None: {batch[0]: 1}
+
+    calls = {'sequences': 0, 'pool': 0}
+
+    def compute(_batch):
+        calls['sequences'] += 1
+        if calls['sequences'] == 1:
+            raise ValueError("GPU candidate sequence contains 1 token missing from the atomic rule pool")
+        return [0, -1], [1]
+
+    def rebuild(chains):
+        calls['pool'] += 1
+        assert list(chains) == ['^0 $1']
+        eng.rule_index = {'^0': 0, '$1': 1}
+        return True
+
+    eng._compute_chain_seqs = compute
+    eng.prepare_rule_pool = rebuild
+
+    result = eng._run_chains_count_only(['base'], ['^0 $1'], _silent=True)
+
+    assert result == Counter({'^0 $1': 1})
+    assert calls == {'sequences': 2, 'pool': 1}
+
+
+def test_stage2_uses_precomputed_atomic_pool_not_candidate_chain_rescan():
+    from collections import Counter
+
+    eng = GPUEngine.__new__(GPUEngine)
+    eng.bloom_buf = object()
+    eng.program = object()
+    eng._last_generated_atomic_rules = ['A2"xy"', 'u']
+    eng.rule_index = {'old': 0}
+    eng._gpu_rules = ['old']
+    eng._rules_version = 0
+    captured = {}
+
+    eng.generate_informed_chains = lambda *_args, **_kwargs: ['A2"xy" u']
+    eng.prepare_atomic_rule_pool = lambda atoms: captured.setdefault('atoms', list(atoms)) or True
+    eng.prepare_rule_pool = lambda _chains: (_ for _ in ()).throw(
+        AssertionError('large candidate chain pool should not be rescanned')
+    )
+    eng._run_chains_count_only = lambda *_args, **_kwargs: Counter()
+
+    eng.process_all_words_chain_rules([], [], 2, object(), Counter())
+
+    assert captured['atoms'] == ['A2"xy"', 'u']

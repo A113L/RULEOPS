@@ -45,7 +45,7 @@ from .progress import ActivityHeartbeat  # CELF_PROGRESS_DIAGNOSTICS_PATCH_V2
 from .celf_utils import target_ids_from_seen_words
 from .profiling import GpuPhaseProfile
 from utilities.hashcat_rule_validation import (
-    hashcat_rule_operation_count, contains_a_string_operator,
+    parse_hashcat_rule, contains_a_string_operator,
 )
 
 class _KernelBuildTimeout(Exception):
@@ -118,6 +118,7 @@ class GPUEngine:
         self._celf_candidate_index = {}
         self._celf_candidate_count = 0
         self._celf_last_exact_indices = None
+        self._last_generated_atomic_rules = None
         self._celf_last_exact_row = None
         self._celf_last_exact_generation = 0
         self._celf_winner_snapshot_valid = False
@@ -213,7 +214,7 @@ class GPUEngine:
             self._refresh_cached_limits()
             log_info(f"[GPU]  {bold(self.device.name.strip())}")
             vgb = self._cached_free_vram/1024**3
-            log_debug(f"       WGS={self.local_work_size}, VRAM~{vgb:.1f}GB, CU={self.device.get_info(cl.device_info.MAX_COMPUTE_UNITS)}")
+            log_debug(f"       WGS={self.local_work_size}, VRAM budget~{vgb:.1f}GB (85% of reported global memory), CU={self.device.get_info(cl.device_info.MAX_COMPUTE_UNITS)}")
             return True
         except Exception as e: log_error(f"GPU init failed: {e}"); return False
 
@@ -1258,6 +1259,7 @@ class GPUEngine:
         any position in a generated chain.
         """
         cost_by_rule = {}
+        a_string_rules = set()
         valid_buckets = defaultdict(list)
         a_string_buckets = defaultdict(list)
         all_atom_buckets = defaultdict(list)
@@ -1269,10 +1271,18 @@ class GPUEngine:
                     activity.set_desc(
                         f"[S2] Preparing atom-cost buckets | scanned={position:,}/{len(valid):,}"
                     )
-            cost = hashcat_rule_operation_count(rule)
-            if cost is None or cost < 1 or cost > 31:
+            # `valid` has already passed the GPU validator. Parse once here to
+            # obtain both Hashcat's byte-oriented operation cost and the A-op
+            # classification; the previous path parsed every atom twice.
+            parsed = parse_hashcat_rule(rule)
+            if not parsed.valid or parsed.cli_only:
                 continue
-            if contains_a_string_operator(rule):
+            cost = int(parsed.operation_count)
+            if cost < 1 or cost > 31:
+                continue
+            is_a_string = any(operator == "A" for operator, _args in parsed.signatures)
+            if is_a_string:
+                a_string_rules.add(rule)
                 a_string_buckets[cost].append(rule)
             else:
                 valid_buckets[cost].append(rule)
@@ -1286,7 +1296,7 @@ class GPUEngine:
             cost = cost_by_rule.get(rule)
             if cost is None:
                 continue
-            target = hot_a_string_buckets if contains_a_string_operator(rule) else hot_buckets
+            target = hot_a_string_buckets if rule in a_string_rules else hot_buckets
             target[cost].append(rule)
             hot_all_atom_buckets[cost].append(rule)
 
@@ -1821,9 +1831,6 @@ class GPUEngine:
         if self.bloom_buf is None: self.upload_bloom_filter(bloom_filter)
         if not self.program:
             if not self.compile_kernel(): return Counter()
-        # Do not lazily upload phase1_rules here: Stage 1 may contain up to
-        # 2.5M bounded Token-Strip candidates. Seed extraction uses its own
-        # small multi-rule pool below and must never inherit the Stage-1 atom set.
         multi = []
         for depth, chains in sorted(sbd.items()):
             if depth >= 2:
@@ -1832,10 +1839,17 @@ class GPUEngine:
             log_info("[SEED]    No multi-depth seeds")
             return Counter()
         # Stage-S A-string candidates are evaluated by their own bounded family
-        # pass and promoted later only when Bloom-positive. This numeric seed
-        # pass uses its own chain pool; upload only atoms referenced by these
-        # chains, never the full Stage-1 candidate pool.
-        self.prepare_rule_pool(multi)
+        # pass and promoted later only when Bloom-positive. Numeric multi-depth
+        # chains are assembled from the already validated Stage-1 atomic rule
+        # universe. Index that compact source pool once instead of retokenizing
+        # every chain. The count-only runner remains strict: if a custom seed
+        # contains an atom absent from phase1_rules, it rebuilds the exact pool
+        # from `multi` and retries rather than silently skipping that chain.
+        self.prepare_rule_pool(phase1_rules)
+        log_info(
+            f"[SEED]    Prepared {len(self.gpu_rules):,} source atom(s) "
+            f"for {len(multi):,} seed chains"
+        )
         total = sum(len(v) for d,v in sbd.items() if d>=2)
         d_levels = sorted(d for d in sbd if d>=2)
         depth_range_str = (f"d{d_levels[0]}–d{d_levels[-1]}" if len(d_levels) > 1
@@ -1850,6 +1864,10 @@ class GPUEngine:
 
     def generate_informed_chains(self, rules, single_found, max_depth, seed_chains=None, prebuilt_sbd=None):
         max_depth = min(max_depth, MAX_HASHCAT_CHAIN)
+        # Cached atom universe is derived from the validated source rules below.
+        # It is reused by Stage 2 and every GPU worker, avoiding a second scan
+        # over the much larger generated chain pool.
+        self._last_generated_atomic_rules = None
         valid = []
         seed_chains = seed_chains or ()
         line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
@@ -1870,6 +1888,11 @@ class GPUEngine:
 
             if not valid or _kb.poll():
                 return []
+            # Every generated chain is composed exclusively from entries in
+            # `valid`; seed-chain imports are also checked against valid_set.
+            # Flatten only this source pool (hundreds of thousands at most),
+            # not the 1M+ generated candidate chains.
+            self._last_generated_atomic_rules = collect_atomic_rule_tokens(valid)
             found_s = set(single_found.keys()) if single_found else set()
             hot = []
             for position, rule in enumerate(valid):
@@ -1974,14 +1997,20 @@ class GPUEngine:
             self.rule_index = {r:i for i,r in enumerate(self.gpu_rules)}
         chains = self.generate_informed_chains(rules, single_counter, max_depth, seed_chains, prebuilt_sbd)
         if not chains: return Counter()
-        # Stage-2's rule index is rebuilt from the actual chain atoms. This
-        # avoids retaining/uploading a multi-million-rule Stage-1 buffer.
+        # Stage 2 chains are generated only from the validated `valid` source
+        # atoms, and imported seeds are checked against that same source set.
+        # Reuse the compact atom universe instead of reparsing every generated
+        # chain (the previous 1.5M-chain scan took ~20s in the supplied run).
         line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
+        atomic_pool = getattr(self, "_last_generated_atomic_rules", None)
         with ActivityHeartbeat(
-            f"[STAGE 2] Preparing GPU rule/index buffers | chains={len(chains):,}",
+            f"[STAGE 2] Preparing GPU rule/index buffers | atoms={len(atomic_pool or []):,}",
             interval=1.0, line_mode=line_mode,
         ):
-            self.prepare_rule_pool(chains)
+            if atomic_pool is None:
+                self.prepare_rule_pool(chains)
+            else:
+                self.prepare_atomic_rule_pool(atomic_pool)
         log_info(
             f"[S2]    GPU pool ready: chains={len(chains):,}, atomic rules={len(self.gpu_rules):,}"
         )
@@ -1997,7 +2026,8 @@ class GPUEngine:
         return counter
 
     def _run_chains_count_only(self, base_words, chains, desc="  CHAINS  ", _silent=False,
-                               _position=None, _label=None, _profile=None):
+                               _position=None, _label=None, _profile=None,
+                               _pool_fallback_attempted=False):
         """Evaluate chains using per-chain GPU counters instead of hit records.
 
         The legacy chain kernel emits one text record plus a word index for
@@ -2054,7 +2084,22 @@ class GPUEngine:
                 if _kb.poll():
                     break
                 cb = unique_chains[ci:ci + cbs]
-                seqs, depths = self._compute_chain_seqs(cb)
+                try:
+                    seqs, depths = self._compute_chain_seqs(cb)
+                except ValueError as exc:
+                    if ("missing from the atomic rule pool" not in str(exc)
+                            or _pool_fallback_attempted):
+                        raise
+                    log_warn(
+                        "[GPU] Compact atom pool missed a custom seed token; "
+                        "rebuilding the exact pool from the complete chain set and retrying"
+                    )
+                    self.prepare_rule_pool(chains)
+                    return self._run_chains_count_only(
+                        base_words, chains, desc, _silent,
+                        _position=_position, _label=_label, _profile=_profile,
+                        _pool_fallback_attempted=True,
+                    )
                 precomputed = (seqs, depths)
                 if resident_base:
                     batch_counts = self._run_chain_count_sweep(
@@ -3638,26 +3683,42 @@ class GPUEngine:
                     except Exception: pass
         return results
 
+    def get_generated_atomic_rule_pool(self):
+        """Return the compact atom pool prepared by the latest Stage-2 generation."""
+        atoms = getattr(self, "_last_generated_atomic_rules", None)
+        return list(atoms) if atoms is not None else None
+
+    def prepare_atomic_rule_pool(self, atoms):
+        """Force-rebuild the GPU atom index from already-tokenized rule atoms.
+
+        Use this when a caller has maintained the exact atom universe during
+        generation or validation. Inputs are sorted/deduplicated here so the
+        resulting index is identical to prepare_rule_pool()'s output.
+        """
+        # collect_atomic_rule_tokens() already returns a sorted, unique list;
+        # keep that fast path rather than sorting and hashing it a second time.
+        if isinstance(atoms, list) and all(atoms[i - 1] < atoms[i] for i in range(1, len(atoms))):
+            atomic = atoms
+        else:
+            atomic = sorted(set(atoms or ()))
+        self.gpu_rules = atomic
+        self.rule_index = {rule: index for index, rule in enumerate(atomic)}
+        return True
+
     def prepare_rule_pool(self, chains, *, include_a_strings=True):
         """Force-rebuild gpu_rules/rule_index for the tokens used by chains.
 
         Stage-S A-string atoms are included by default. This is required
-        because Bloom-positive A candidates flow through Stage 2 and
-        CELF; otherwise they resolve to a missing index and the GPU can
-        silently stop before applying the actual insertion.
+        because Bloom-positive A candidates flow through Stage 2 and CELF;
+        otherwise they resolve to a missing index and the GPU can silently
+        stop before applying the actual insertion.
 
-        Unlike ensure_rules_ready(), this always rebuilds — it does not
-        early-return when rule_index is already non-empty. That matters
-        because exact-verification helpers may narrow rule_index to the
-        chains in the previous batch. Rebuilding before a new batch ensures
-        every token has an index and prevents a missing token from producing
-        a truncated, space-padded result string that no longer matches the
-        original Python-side chain key.
+        Unlike ensure_rules_ready(), this always rebuilds. When the caller
+        already owns the exact atom universe, use prepare_atomic_rule_pool()
+        to avoid retokenizing a large chain collection.
         """
         atomic = collect_atomic_rule_tokens(chains, include_a_strings=include_a_strings)
-        self.gpu_rules = atomic
-        self.rule_index = {r: i for i, r in enumerate(atomic)}
-        return True
+        return self.prepare_atomic_rule_pool(atomic)
 
     def ensure_rules_ready(self, phase1_rules):
         """Populate gpu_rules/rule_index on demand. Split out of the various

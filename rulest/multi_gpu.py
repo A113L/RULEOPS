@@ -12,6 +12,7 @@ from typing import List
 from .common import log_info, log_warn, log_error, bold, green
 from .gpu_engine import GPUEngine
 from .gpu_worker import ProcessEngineProxy
+from .chain_pool import collect_atomic_rule_tokens
 from .a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES, count_a_string_rules
 
 class MultiGPUEngine:
@@ -432,21 +433,23 @@ class MultiGPUEngine:
                 _position=self.engines.index(eng), _label=self._engine_label(self.engines.index(eng), eng)),
             slices, kind='words')
 
-    def _ensure_engine_ready(self, eng, bloom_filter, chain_pool):
-        """Prepare only the atomic rule pool required by this chain batch.
+    def _ensure_engine_ready(self, eng, bloom_filter, chain_pool,
+                             *, atomic_pool=False):
+        """Prepare Bloom/kernel state and a bounded atom index for one worker.
 
-        Stage 1 may contain millions of ordinary Token-Strip atoms. Uploading
-        that full candidate list here would bypass Stage-1 batching and can
-        exceed a device allocation limit. Chain kernels need only the atoms
-        referenced by the bounded chain pool that will run on this engine.
-        Passing ``None`` prepares only Bloom/kernel state.
+        `atomic_pool=True` means the input is already the exact token universe
+        and avoids scanning a potentially million-entry chain list on every
+        worker. The default retains the historical chain-derived behavior.
         """
         if eng.bloom_buf is None:
             eng.upload_bloom_filter(bloom_filter)
         if not eng.program:
             eng.compile_kernel()
         if chain_pool is not None:
-            eng.prepare_rule_pool(chain_pool)
+            if atomic_pool and callable(getattr(eng, "prepare_atomic_rule_pool", None)):
+                eng.prepare_atomic_rule_pool(chain_pool)
+            else:
+                eng.prepare_rule_pool(chain_pool)
 
     def process_a_string_family(self, base_words, payloads, bloom_filter, *,
                                 max_rules=DEFAULT_STAGE_S_A_STRING_MAX_RULES, batch_size=8_192):
@@ -502,10 +505,14 @@ class MultiGPUEngine:
                 if eng.queue is not None:
                     eng._safe_queue_finish()
             time.sleep(0.5)
-        # Seed extraction has its own compact chain list; never upload the
-        # Stage-1 atomic candidate pool (which can contain up to 2.5M rules).
+        # Stage-S chains are composed from the already-validated Stage-1
+        # rule universe. Tokenize that compact source once; preparing from
+        # `multi` retokenized ~1.8M chains independently on every worker.
+        # _run_chains_count_only falls back to exact chain-derived atoms if a
+        # custom seed contains an atom absent from this universe.
+        phase1_atomic_pool = collect_atomic_rule_tokens(phase1_rules)
         for eng in self.engines:
-            self._ensure_engine_ready(eng, bloom_filter, multi)
+            self._ensure_engine_ready(eng, bloom_filter, phase1_atomic_pool, atomic_pool=True)
         self._prune_disabled()
         if not self.engines:
             log_error("[SEED]    All GPUs became unresponsive — aborting seed pass")
@@ -540,11 +547,19 @@ class MultiGPUEngine:
             primary.upload_bloom_filter(bloom_filter)
         if not primary.program:
             primary.compile_kernel()
-        # Chain generation includes only Bloom-positive Stage-S A atoms that
-        # were promoted by the extractor. Build each device's atom index from
-        # its actual chain slice; do not upload the full Stage-1 rule list.
+        # Chain generation includes only validated source atoms plus imported
+        # seed chains whose tokens are checked against that source universe.
+        # The primary engine records this compact atom pool during generation;
+        # workers reuse it rather than rescanning their generated chain slices.
         chains = primary.generate_informed_chains(rules, single_counter, max_depth, seed_chains, prebuilt_sbd)
         if not chains: return Counter()
+        # Candidate chains are built exclusively from the validated source
+        # atoms; reuse this compact token universe on every GPU rather than
+        # tokenizing each worker's full candidate slice.
+        get_atomic_pool = getattr(primary, "get_generated_atomic_rule_pool", None)
+        atomic_pool = get_atomic_pool() if callable(get_atomic_pool) else getattr(
+            primary, "_last_generated_atomic_rules", None,
+        )
         if len(self.engines) > 1:
             for eng in self.engines:
                 if eng.queue is not None:
@@ -556,14 +571,22 @@ class MultiGPUEngine:
             return Counter()
         if len(self.engines) == 1:
             only = self.engines[0]
-            self._ensure_engine_ready(only, bloom_filter, chains)
+            self._ensure_engine_ready(
+                only, bloom_filter,
+                atomic_pool if atomic_pool is not None else chains,
+                atomic_pool=atomic_pool is not None,
+            )
             result = only._run_chains_count_only(base_words, chains, "  STAGE 2 ")
             log_info(f"[S2]    {bold(green(str(len(result))))} unique chain rules passed bloom filter")
             return result
         chain_slices = self.weighted_split(chains, kind='chains')
         for eng, chain_slice in zip(self.engines, chain_slices):
             if chain_slice:
-                self._ensure_engine_ready(eng, bloom_filter, chain_slice)
+                self._ensure_engine_ready(
+                    eng, bloom_filter,
+                    atomic_pool if atomic_pool is not None else chain_slice,
+                    atomic_pool=atomic_pool is not None,
+                )
         sizes_str = "/".join(f"{len(s):,}" for s in chain_slices)
         log_info(f"[GPU]  STAGE 2 split across {len(self.engines)} GPUs ({sizes_str} chains; "
                  f"one progress bar per device)")

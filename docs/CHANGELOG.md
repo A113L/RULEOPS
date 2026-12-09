@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.8.7 — 2026-12-08
+## 2.8.7 — 2026-12-09
 
 - Add reusable user A-string payload files to RULEST Stage S. Files are stored in their own library category, accept UTF-8 text with one literal payload per line (including extensionless filenames), preserve payload whitespace, and validate the 1–31 UTF-8 byte boundary.
 - Expand user payloads across every Hashcat-valid A-string insertion position plus append, then evaluate them against the BASE→TARGET Bloom filter. User payloads continue to run when built-in seeds or the curated built-in A-string inventory are disabled.
@@ -8,6 +8,8 @@
 - Remove the fixed global ceiling on generated Stage-S A-string rules. The Control Center and CLI now use `0` (default) for unlimited generation, while a positive value provides an optional shared cap across uploaded payloads and the built-in inventory; user payloads retain priority.
 - Keep A-string candidate expansion streamed in bounded GPU batches, so unlimited mode does not materialize the full expanded rule set in memory.
 - Validate uploaded UTF-8 payload files without restricting their total expanded rule count to the built-in inventory size.
+- Reuse compact validated atom pools across Stage S and Stage 2 instead of retokenizing million-entry seed/candidate chain pools. Stage 2 derives its atom index from validated source rules and shares it with multi-GPU workers; a strict missing-token fallback rebuilds the exact pool from chains for custom inputs. Stage-2 atom-cost preparation also classifies A-string operators and operation costs in one parser pass.
+- Raise the global GPU VRAM planning budget to 85% of reported device memory in RULEST and Rule Ranker, retaining 15% headroom and existing allocation-failure fallbacks; log output now labels the value as a budget rather than free VRAM.
 
 ## v2.8.6 — 2026-12-06
 

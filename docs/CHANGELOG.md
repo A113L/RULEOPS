@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-09
+
+### CELF selection defaults and diagnostics
+
+- Set RULEST CLI and web UI default selection mode to greedy CELF; frequency sorting remains available as an explicit alternative.
+- Keep the default CELF selection budget at `0` (unlimited, continue to exact marginal-coverage saturation).
+- Clarified that the 150,000 Top-N seed cap is independent and does not limit the final CELF ruleset.
+- Added logs for the CELF input candidate count, effective budget, selected count, exact TARGET coverage, and selection stop reason.
+
 ## 2.8.7 — 2026-12-09
 
 - Add reusable user A-string payload files to RULEST Stage S. Files are stored in their own library category, accept UTF-8 text with one literal payload per line (including extensionless filenames), preserve payload whitespace, and validate the 1–31 UTF-8 byte boundary.

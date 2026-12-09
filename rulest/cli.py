@@ -113,7 +113,7 @@ def main():
     topn.add_argument('--topn-n', type=int, default=400000, metavar='N',
                       help='How many top target passwords to analyse (default 400000).')
     topn.add_argument('--topn-max-seeds', type=int, default=150000, metavar='N',
-                      help='Max seeds to generate. 0 = unlimited (default 150000).')
+                      help='Max Top-N seed rules to generate (0 = unlimited; default 150000). This limits seed injection only, not the final CELF-selected ruleset.')
     topn.add_argument('--topn-complementary', action='store_true',
                       help='Bias Top-N toward patterns Stage 0 rarely emits '
                            '(leet+year, reverse+digit, transform+year+special, …).')
@@ -150,11 +150,9 @@ def main():
                          'False positives only cost CPU; every hit is still '
                          'verified by the rule chain.')
     sel = ap.add_argument_group('Rule Selection (post-processing)')
-    sel.add_argument('-M', '--select-mode', choices=['frequency', 'greedy'], default='frequency',
-                      help="frequency (default): sort by raw GPU hit count, as before. "
-                           "greedy: lazy-greedy (CELF) marginal-coverage selection against "
-                           "the real TARGET wordlist — maximizes |union of recovered words| "
-                           "per rule budget instead of summed per-rule score.")
+    sel.add_argument('-M', '--select-mode', choices=['frequency', 'greedy'], default='greedy',
+                      help="greedy (default): CELF marginal-coverage selection against the real TARGET wordlist. "
+                           "Use frequency to sort by raw GPU hit count instead.")
     sel.add_argument('-b', '--select-budget', type=int, default=0,
                       help="Max rules to keep with --select-mode greedy (0 = run to "
                            "saturation, i.e. until no remaining rule adds new coverage).")
@@ -383,7 +381,7 @@ def main():
         if args.select_budgets:
             log_info(f"            budget sweep: {args.select_budgets}")
     else:
-        log_info(f"  {bold(dim('SELECT'))}  : {dim('frequency')} — sort by raw GPU hit count (--select-mode greedy to enable)")
+        log_info(f"  {bold(dim('SELECT'))}  : {dim('frequency')} — explicitly selected raw GPU hit-count sorting (CELF skipped)")
     print()
 
     # Start the one run-wide controller before reading either corpus. The
@@ -674,6 +672,12 @@ def main():
         # load_wordlist preserves every valid wordlist entry, including repeats.
         n_target = len(target_words)
         budget = args.select_budget if args.select_budget > 0 else None
+        celf_candidate_count = len(candidate_rules)
+        log_info(
+            f"[CELF] Input candidate pool: {celf_candidate_count:,} rule(s) | "
+            f"budget={'unlimited (0 = saturation)' if budget is None else f'{budget:,}'} | "
+            f"Top-N seed cap ({args.topn_max_seeds:,} by default) is independent of CELF output"
+        )
 
         try:
             with stage_profiler.track("Selection (CELF greedy)", unit="candidate") as _selt:
@@ -714,6 +718,16 @@ def main():
         gc.collect()
         n_covered = int(covered_mask.sum())
         recovery_pct = n_covered / max(1, n_target)
+        if _kb.quit_requested:
+            celf_stop_reason = "early quit requested"
+        elif budget is not None and len(selected) >= budget:
+            celf_stop_reason = "explicit selection budget reached"
+        else:
+            celf_stop_reason = "marginal-coverage saturation (no remaining positive exact gain)"
+        log_info(
+            f"[CELF] Completed: selected={len(selected):,}/{celf_candidate_count:,} candidate(s) | "
+            f"stop={celf_stop_reason} | exact TARGET coverage={n_covered:,}/{n_target:,} ({recovery_pct:.2%})"
+        )
         selected_a_candidates = sum(
             1 for rule, _gain in selected if contains_a_string_operator(rule)
         )

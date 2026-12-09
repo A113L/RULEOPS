@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0c0e13">
   <title>RULEOPS — Hashcat Rule Toolchain</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=ruleops-brand-1">
-  <link rel="stylesheet" href="/styles.css?v=2.8.7-a-string-unlimited-20261208&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&auth-diagnostics=20261206c&workspace-init-fix=20261206a">
+  <link rel="stylesheet" href="/styles.css?v=2.8.7-a-string-unlimited-20261208&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a">
 </head>
 <body>
   <div class="app-shell">
@@ -145,9 +145,9 @@
                   <small id="topn_n_hint">How many top target passwords to analyse. 0 = unlimited (scan the whole file). After TARGET is selected, shows an approximate line count from the wordlist size.</small>
                 </label>
                 <label class="field">
-                  <span>Max seeds</span>
+                  <span>Max Top-N seeds (not CELF budget)</span>
                   <div class="input-suffix"><input type="number" min="0" step="1000" value="150000" id="topn_max_seeds"><b>rules</b></div>
-                  <small>0 = unlimited. Default 150 000.</small>
+                  <small>0 = unlimited. Default 150,000. This only caps Top-N seed injection; CELF output has its own separate budget.</small>
                 </label>
                 <label class="field">
                   <span>Inject cap (chains)</span>
@@ -239,7 +239,7 @@
           <section class="panel">
             <div class="panel-heading"><div><span class="section-index">04</span><h2>Rule selection</h2><p>Choose how final rules are ranked and trimmed.</p></div><span class="subtle-tag">POST-PROCESSING</span></div>
             <div class="form-grid three-col">
-              <label class="field"><span>Selection mode</span><select id="select_mode"><option value="frequency">Frequency · GPU hit count</option><option value="greedy">Greedy · Marginal coverage</option></select><small>Greedy evaluates exact target coverage.</small></label>
+              <label class="field"><span>Selection mode</span><select id="select_mode"><option value="greedy" selected>Greedy · CELF marginal coverage (default)</option><option value="frequency">Frequency · GPU hit count</option></select><small>Default: CELF until saturation. Selection budget 0 = unlimited. The separate 150,000 Top-N seed cap does not limit CELF output.</small></label>
               <label class="field"><span>Selection budget</span><div class="input-suffix"><input type="number" min="0" value="0" id="select_budget"><b>rules</b></div><small>0 = continue to saturation (greedy mode).</small></label>
               <label class="field"><span>Cost alpha</span><input type="number" min="0" step="0.1" value="0" id="select_cost_alpha"><small>Higher values favour shorter chains.</small></label>
               <label class="field"><span>Output format</span><select id="output_format"><option value="line">Compact · Hashcat line</option><option value="expanded">Expanded · spaced operators</option></select><small>Expanded uses the same operator spacing as Concentrator. Compact is the default for direct Hashcat use.</small></label>
@@ -1250,7 +1250,7 @@
   </dialog>
   <div class="toast" id="toast" role="status"></div>
 
-      <script src="/app.js?v=2.8.7-a-string-unlimited-20261208&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a&rulest-v286=20261206a&a-chain-pipeline=20261206b&auth-diagnostics=20261206c&workspace-init-fix=20261206a"></script>
+      <script src="/app.js?v=2.8.7-a-string-unlimited-20261208&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a&rulest-v286=20261206a&a-chain-pipeline=20261206b&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a"></script>
   <script src="/rule-helper.js?v=20261202a&auth-diagnostics=20261206c" defer></script>
 </body>
 </html>

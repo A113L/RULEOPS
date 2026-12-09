@@ -190,7 +190,15 @@
               <div class="subsection-title"><div><h3>Per-depth chain overrides</h3><p>Optional per-depth chain budgets. Leave a field blank to use the engine's automatic allocation.</p></div></div>
               <div class="depth-grid" id="depth-grid" aria-label="Per-depth chain budget overrides"></div>
             </div>
-            <section class="gpu-diagnostic" id="gpu-diagnostic" data-state="unknown" aria-live="polite">
+            <!-- RULEOPS_STAGE2_A_STRING_UI_CONFIG_V1 -->
+            <div class="subsection" id="stage2-a-string-settings">
+              <div class="subsection-title"><div><h3>Stage 2 · A-string chain sampling</h3><p>Control how Bloom-positive A-string atoms participate in randomly composed Stage-2 chains. These limits do not remove standalone candidates from CELF.</p></div></div>
+              <div class="form-grid two-col">
+                <label class="field"><span>A-string atoms for random chains</span><input type="number" min="0" step="1" value="8192" id="stage2_a_chain_atom_limit"><small>Maximum sampled A-string atoms used to compose random chains. 0 = use all eligible atoms. Explicitly seeded A-string atoms are always retained, even when this exceeds the limit.</small></label>
+                <label class="field"><span>Stage-2 A-string chain fraction</span><input type="number" min="0" max="1" step="0.01" value="0.15" id="stage2_a_chain_fraction"><small>Requested probability of reserving a generation attempt for a chain with an intermediate A-string atom. The effective share is capped at 50%; 0 disables this path. This is not a guaranteed share of unique candidates.</small></label>
+              </div>
+            </div>
+            <section class="gpu-diagnostic" id="gpu-diagnostic"            <section class="gpu-diagnostic" id="gpu-diagnostic" data-state="unknown" aria-live="polite">
               <div class="gpu-diagnostic-head">
                 <span class="gpu-diagnostic-icon" id="gpu-diagnostic-icon">⌁</span>
                 <div class="gpu-diagnostic-copy"><b id="gpu-diagnostic-summary">GPU status not checked</b><small id="gpu-diagnostic-action">GPU detection runs automatically when the Control Center opens.</small></div>

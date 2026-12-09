@@ -163,6 +163,7 @@ UPLOAD_RATE_CHECK_INTERVAL_SECONDS = _env_int("RULEOPS_UPLOAD_RATE_CHECK_INTERVA
 UPLOAD_CHUNK_BYTES = 64 * 1024
 STORAGE_WATCH_INTERVAL_SECONDS = 5
 
+# RULEOPS_STAGE2_A_STRING_UI_CONFIG_V1
 BOOL_OPTIONS = {
     "bloom_no_shard": "--bloom-no-shard",
     "allow_reject_rules": "--allow-reject-rules",
@@ -181,6 +182,8 @@ VALUE_OPTIONS = {
     "topn_n": "--topn-n", "topn_max_seeds": "--topn-max-seeds",
     "topn_inject_cap": "--topn-inject-cap",
     "stage_s_a_string_max_rules": "--stage-s-a-string-max-rules",
+    "stage2_a_chain_atom_limit": "--stage2-a-chain-atom-limit",
+    "stage2_a_chain_fraction": "--stage2-a-chain-fraction",
     "token_strip_min_stem": "--token-strip-min-stem",
     "token_strip_max_prefix": "--token-strip-max-prefix",
     "token_strip_max_suffix": "--token-strip-max-suffix",
@@ -3287,6 +3290,14 @@ def build_command(options: dict, run_dir: Path):
         profile_out = run_dir / "select_cost_profile.json"
         profile_out.write_text(json.dumps(select_cost_profile_inline), encoding="utf-8")
         cmd.extend(["--select-cost-profile", str(profile_out)])
+    # Validate the Stage-2 A-string sampler controls at the API boundary as
+    # well as in the browser; CLI flags carry them into gpu_engine.py.
+    if options.get("stage2_a_chain_atom_limit") not in (None, ""):
+        _int_option(options, "stage2_a_chain_atom_limit", 8192, 0)
+    if options.get("stage2_a_chain_fraction") not in (None, ""):
+        if isinstance(options.get("stage2_a_chain_fraction"), bool):
+            raise ValueError("stage2_a_chain_fraction must be a number between 0 and 1.")
+        _float_option(options, "stage2_a_chain_fraction", 0.15, 0.0, 1.0)
     for key, flag in VALUE_OPTIONS.items():
         if key == "celf_seed_max_rules" and not options.get("celf_seed_into_celf"):
             continue

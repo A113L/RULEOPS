@@ -68,12 +68,13 @@ const LIBRARY_FIELD_CATEGORIES = {
 };
 try { completionSoundEnabled = localStorage.getItem('ruleops-completion-sound') !== 'off'; } catch {}
 
+// RULEOPS_STAGE2_A_STRING_UI_CONFIG_V1
 const defaults = {
   max_depth: 2, target_hours: 0.5, max_chains: 0, rng_seed: '', bloom_mb: 0, device: '', output_name: 'rulest_output.txt',
   bloom_no_shard: false, allow_reject_rules: false, no_builtin_seeds: false,
   exclude_aggressive_truncation: false,
   minimize_rules: true,
-  topn_seeds: false, topn_complementary: true, topn_adaptive: true, topn_n: 400000, topn_max_seeds: 150000, topn_inject_cap: 100000, disable_builtin_a_strings: false, stage_s_a_string_max_rules: 0,
+  topn_seeds: false, topn_complementary: true, topn_adaptive: true, topn_n: 400000, topn_max_seeds: 150000, topn_inject_cap: 100000, disable_builtin_a_strings: false, stage_s_a_string_max_rules: 0, stage2_a_chain_atom_limit: 8192, stage2_a_chain_fraction: 0.15,
   token_strip: false, token_strip_min_stem: 4, token_strip_max_prefix: 4,
   token_strip_max_suffix: 4, token_strip_min_leet_amb: 3, token_strip_workers: 0, token_strip_chunk_size: 0, token_strip_max_rules: 0,
   token_strip_bloom_mb: 0,
@@ -2247,9 +2248,12 @@ async function startRun() {
     ['token_strip_chunk_size', 0, Infinity, 'Chunk size cannot be negative.'],
     ['token_strip_bloom_mb', -1, Infinity, 'Base Bloom size must be −1 (auto), 0 (exact set), or a positive MB value.'],
     ['stage_s_a_string_max_rules', 0, Infinity, 'Total A-string rule limit must be 0 (unlimited) or a positive integer.'],
+    ['stage2_a_chain_atom_limit', 0, Infinity, 'Stage-2 A-string atom limit cannot be negative.'],
+    ['stage2_a_chain_fraction', 0, 1, 'Stage-2 A-string chain fraction must be between 0 and 1.'],
   ];
   if (Number(config.max_depth) < 1 || Number(config.max_depth) > 31) { toast('Maximum depth must be between 1 and 31.', true); return; }
   if (!Number.isSafeInteger(Number(config.stage_s_a_string_max_rules))) { toast('A-string rule limit must be a whole number (0 = unlimited).', true); return; }
+  if (!Number.isSafeInteger(Number(config.stage2_a_chain_atom_limit))) { toast('Stage-2 A-string atom limit must be a whole number (0 = unlimited).', true); return; }
   if (config.celf_seed_into_celf && !uploadState.seed) { toast('Upload a custom seed rules file before enabling CELF seed injection.', true); return; }
   if (config.celf_seed_into_celf && config.select_mode !== 'greedy') { toast('CELF seed injection requires Greedy selection mode.', true); return; }
   for (const [key, min, max, message] of numericRanges) {

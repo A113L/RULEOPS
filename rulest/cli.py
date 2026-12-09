@@ -149,6 +149,11 @@ def main():
                          '(exact for small bases, ~8 bits/item Bloom for large). '
                          'False positives only cost CPU; every hit is still '
                          'verified by the rule chain.')
+    stage2 = ap.add_argument_group('STAGE 2 — Random chain composition')
+    stage2.add_argument('--stage2-a-chain-atom-limit', type=int, default=None, metavar='N',
+                        help='Maximum A-string atoms sampled for random Stage-2 chain composition; 0 = all eligible atoms. Explicit seed-chain atoms are always retained. Default: 8192.')
+    stage2.add_argument('--stage2-a-chain-fraction', type=float, default=None, metavar='P',
+                        help='Requested fraction of Stage-2 generation attempts reserved for a chain with an intermediate A-string atom (0.0–1.0; effective share is capped at 0.50). Default: 0.15.')
     sel = ap.add_argument_group('Rule Selection (post-processing)')
     sel.add_argument('-M', '--select-mode', choices=['frequency', 'greedy'], default='greedy',
                       help="greedy (default): CELF marginal-coverage selection against the real TARGET wordlist. "
@@ -209,7 +214,19 @@ def main():
                          'row. Equivalent to setting RULEST_PROFILE=1 (and implies the finer '
                          'RULEST_CELF_PROFILE=1 GPU-event accounting); use for tuning, not '
                          'for normal runs, since the CELF side adds a little per-call overhead.')
+    # RULEOPS_STAGE2_A_STRING_UI_CONFIG_V1
     args = ap.parse_args()
+
+    # Pass explicit CLI/UI values to the existing Stage-2 sampler without
+    # changing its defaults or overriding environment values when omitted.
+    if args.stage2_a_chain_atom_limit is not None:
+        if args.stage2_a_chain_atom_limit < 0:
+            ap.error('--stage2-a-chain-atom-limit must be 0 (all) or a positive integer')
+        os.environ['RULEST_STAGE2_A_CHAIN_ATOM_LIMIT'] = str(args.stage2_a_chain_atom_limit)
+    if args.stage2_a_chain_fraction is not None:
+        if not 0.0 <= args.stage2_a_chain_fraction <= 1.0:
+            ap.error('--stage2-a-chain-fraction must be between 0.0 and 1.0')
+        os.environ['RULEST_STAGE2_A_CHAIN_FRACTION'] = str(args.stage2_a_chain_fraction)
 
     if args.select_cost_profile is not None and not args.select_cost_profile.is_file():
         log_error(f"--select-cost-profile not found: {args.select_cost_profile}")

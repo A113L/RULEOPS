@@ -1251,7 +1251,53 @@ class GPUEngine:
                     pass
 
     @staticmethod
-    def _build_chain_generation_data(valid, hot, activity=None):
+    def _select_stage2_a_chain_atoms(valid, single_found, seed_chains, max_atoms=8192):
+        """Select A atoms used for random Stage-2 combinations only.
+
+        Bloom-hit frequency prioritizes 75% of the available sample budget;
+        the remaining 25% is sampled from the rest of the pool for exploration.
+        A atoms explicitly present in imported seed chains are always retained,
+        even when that makes the selected sample exceed max_atoms. This does
+        not remove or filter any entries from the original `valid` candidate
+        pool, so every valid A atom remains eligible as a standalone CELF rule.
+        """
+        valid_list = list(valid or ())
+        valid_set = set(valid_list)
+        a_atoms = [rule for rule in valid_list if contains_a_string_operator(rule)]
+
+        seeded_a_atoms = set()
+        for chain in seed_chains or ():
+            try:
+                parts = split_rule_chain(chain)
+            except Exception:
+                continue
+            for part in parts:
+                if part in valid_set and contains_a_string_operator(part):
+                    seeded_a_atoms.add(part)
+
+        if int(max_atoms) <= 0:
+            return sorted(set(a_atoms) | seeded_a_atoms)
+
+        seeded = sorted(seeded_a_atoms)
+        remaining_budget = max(0, int(max_atoms) - len(seeded))
+        candidates = [rule for rule in a_atoms if rule not in seeded_a_atoms]
+        if len(candidates) <= remaining_budget:
+            return sorted(seeded_a_atoms | set(candidates))
+        if remaining_budget <= 0:
+            return seeded
+
+        ranked = sorted(
+            candidates,
+            key=lambda rule: (-int((single_found or {}).get(rule, 0)), rule),
+        )
+        quality_budget = min(remaining_budget, max(1, (remaining_budget * 3) // 4))
+        quality = ranked[:quality_budget]
+        explore_budget = min(remaining_budget - len(quality), len(ranked) - len(quality))
+        explored = random.sample(ranked[len(quality):], explore_budget) if explore_budget else []
+        return sorted(seeded_a_atoms | set(quality) | set(explored))
+
+    @staticmethod
+    def _build_chain_generation_data(valid, hot, activity=None, a_chain_atoms=None):
         """Precompute atom-cost buckets once per Stage 2.
 
         A-containing atoms are preserved as supplied and share the same
@@ -1262,6 +1308,7 @@ class GPUEngine:
         a_string_rules = set()
         valid_buckets = defaultdict(list)
         a_string_buckets = defaultdict(list)
+        a_chain_atom_set = None if a_chain_atoms is None else set(a_chain_atoms)
         all_atom_buckets = defaultdict(list)
         for position, rule in enumerate(valid):
             if position % 4096 == 0:
@@ -1283,7 +1330,8 @@ class GPUEngine:
             is_a_string = any(operator == "A" for operator, _args in parsed.signatures)
             if is_a_string:
                 a_string_rules.add(rule)
-                a_string_buckets[cost].append(rule)
+                if a_chain_atom_set is None or rule in a_chain_atom_set:
+                    a_string_buckets[cost].append(rule)
             else:
                 valid_buckets[cost].append(rule)
             all_atom_buckets[cost].append(rule)
@@ -1399,13 +1447,15 @@ class GPUEngine:
             bucket = buckets[bucket_index]
             return bucket[draw - previous_total]
 
-        # Reserve a bounded share of attempts for a non-terminal A atom while
-        # keeping the remaining samples unrestricted across all positions.
-        if a_string_count and ordinary_count:
-            a_chain_probability = 1.0 - (ordinary_count / (ordinary_count + a_string_count)) ** int(depth)
-        elif a_string_count:
-            a_chain_probability = 1.0
-        else:
+        # RULEOPS_STAGE2_A_CHAIN_BALANCE_V2: a fixed, tunable share prevents A-heavy pools
+        # from turning most random Stage-2 chains into A-containing chains.
+        try:
+            a_chain_probability = float(os.environ.get('RULEST_STAGE2_A_CHAIN_FRACTION', '0.15'))
+        except (TypeError, ValueError):
+            a_chain_probability = 0.15
+        if not 0.0 <= a_chain_probability <= 1.0:
+            a_chain_probability = 0.15
+        if not (a_string_count and ordinary_count):
             a_chain_probability = 0.0
 
         def _draw_chain(use_hot):
@@ -1467,22 +1517,29 @@ class GPUEngine:
                     return None
                 return candidate
 
-            # Non-forced candidates retain the original unrestricted
-            # sampler, including the possibility of A at any position.
-            if int(depth) * min_all_cost > 31:
+            # Ordinary-only candidates use ordinary atoms. A-only pools
+            # retain the legacy all-atom fallback so they remain generatable.
+            sampler_costs = valid_costs if valid_costs else all_costs
+            sampler_buckets = valid_buckets if valid_costs else all_buckets
+            sampler_prefix = valid_prefix if valid_costs else all_prefix
+            sampler_hot_costs = hot_costs if valid_costs else hot_all_costs
+            sampler_hot_buckets = hot_buckets if valid_costs else hot_all_buckets
+            sampler_hot_prefix = hot_prefix if valid_costs else hot_all_prefix
+            min_sampler_cost = sampler_costs[0] if sampler_costs else 32
+            if int(depth) * min_sampler_cost > 31:
                 return None
-            hot_position = random.randrange(int(depth)) if use_hot and hot_all_costs else -1
+            hot_position = random.randrange(int(depth)) if use_hot and sampler_hot_costs else -1
             parts = []
             remaining = 31
             for index in range(int(depth)):
-                reserve = (int(depth) - index - 1) * min_all_cost
+                reserve = (int(depth) - index - 1) * min_sampler_cost
                 max_cost = remaining - reserve
                 if index == hot_position:
-                    token = _pick(hot_all_costs, hot_all_buckets, hot_all_prefix, max_cost)
+                    token = _pick(sampler_hot_costs, sampler_hot_buckets, sampler_hot_prefix, max_cost)
                     if token is None:
-                        token = _pick(all_costs, all_buckets, all_prefix, max_cost)
+                        token = _pick(sampler_costs, sampler_buckets, sampler_prefix, max_cost)
                 else:
-                    token = _pick(all_costs, all_buckets, all_prefix, max_cost)
+                    token = _pick(sampler_costs, sampler_buckets, sampler_prefix, max_cost)
                 if token is None:
                     return None
                 parts.append(token)
@@ -1494,7 +1551,7 @@ class GPUEngine:
 
         generated = set()
         max_attempts = max(count, count * MAX_ATTEMPTS_MULTIPLIER)
-        hot_budget = int(count * HOT_RULE_RATIO) if (hot_buckets or hot_a_buckets) else 0
+        hot_budget = int(count * HOT_RULE_RATIO) if hot_buckets else 0
         attempts_total = 0
         # First fill the hot quota, then top up using the complete pool.
         for target, use_hot in ((hot_budget, True), (count, False)):
@@ -1952,8 +2009,22 @@ class GPUEngine:
             )
 
             bucket_started = time.perf_counter()
+            try:
+                a_chain_limit = int(os.environ.get('RULEST_STAGE2_A_CHAIN_ATOM_LIMIT', '8192'))
+            except (TypeError, ValueError):
+                a_chain_limit = 8192
+            if a_chain_limit < 0:
+                a_chain_limit = 0
+            a_chain_atoms = self._select_stage2_a_chain_atoms(
+                valid, single_found, seed_chains, max_atoms=a_chain_limit,
+            )
+            log_info(
+                f"[S2]    A-string chain sampler: {len(a_chain_atoms):,} atom(s) "
+                f"(limit={a_chain_limit:,}); "
+                f"fraction={os.environ.get('RULEST_STAGE2_A_CHAIN_FRACTION', '0.15')}"
+            )
             prepared = self._build_chain_generation_data(
-                valid, hot, activity=activity,
+                valid, hot, activity=activity, a_chain_atoms=a_chain_atoms,
             )
             if prepared is None or _kb.poll():
                 return list(chains)

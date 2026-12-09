@@ -2,6 +2,16 @@
 
 ## 2026-12-09
 
+### Stage-2 A-string chain sampling balance
+
+- Added a configurable limit for A-string atoms used when composing random Stage-2 chains through `RULEST_STAGE2_A_CHAIN_ATOM_LIMIT` (default: `8192`; `0` selects all eligible A-string atoms).
+- Prioritized the curated A-string sampling pool using single-rule Bloom-hit counts: 75% of the available sample budget is assigned to higher-hit atoms, while the remaining 25% is reserved for random exploration.
+- Preserved A-string atoms explicitly referenced by imported seed chains, even when their inclusion exceeds the configured sampling limit.
+- Added `RULEST_STAGE2_A_CHAIN_FRACTION` (default: `0.15`) to control the share of Stage-2 generation attempts reserved for chains containing an intermediate-position A-string atom. The effective probability is capped at 50%.
+- Changed the non-forced random-chain sampler to use ordinary atoms only when an ordinary atom pool is available, preventing A-string-heavy source pools from dominating ordinary chain generation.
+- Retained all validated A-string atoms in the Stage-2 source candidate pool and as standalone candidate rules; the sampling limit affects random chain composition only, not candidate eligibility.
+- Added regression tests covering hit-prioritized sampling, random exploration, explicit seed preservation, standalone A-atom retention, and ordinary-only generation when the A-chain fraction is set to zero.
+
 ### Stage-S custom seed atom-pool completeness
 
 - Include valid custom/seed-file chain tokens when preparing the compact Stage-S GPU atom pool, alongside Stage-1 source atoms.

@@ -99,9 +99,7 @@ characters from major writing systems. Each payload is emitted only at
 byte-length-valid positions (`0` through `36 − UTF-8 byte length`) plus append
 `z`. Rules are streamed in bounded batches and the generator does not scan TARGET.
 
-It includes popular password phrases, keyboard patterns, years, common dates,
-emoji sequences, Unicode symbols and sampled characters from major writing
-systems; arbitrary TARGET words and substrings are not scanned. It is independent
+Arbitrary TARGET words and substrings are not scanned. It is independent
 of `--token-strip-max-rules`, which applies only to ordinary
 Stage-0 reverse extraction. Token-Strip now defaults to no rule-count cap
 (`--token-strip-max-rules 0`); a positive value sets an optional early-stop

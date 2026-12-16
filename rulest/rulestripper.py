@@ -228,7 +228,7 @@ def _py_apply_single_rule(rule: str, word: str) -> Optional[str]:
     """Apply one hashcat rule token. Returns None for unsupported opcodes."""
     if not rule:
         return word
-    w   = list(word.encode('utf-8'))
+    w   = list(word.encode('utf-8', errors='surrogateescape'))
     cmd = rule[0]
     def dg(c):
         if '0' <= c <= '9': return ord(c) - 48

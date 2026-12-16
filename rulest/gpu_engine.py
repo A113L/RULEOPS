@@ -36,10 +36,7 @@ from .a_string_family import (
 from .chain_pool import (
     collect_atomic_rule_tokens, build_chain_sequence_indices,
 )
-from .hashing import (
-    fnv1a64_batch, build_indexed_open_addressing_table_from_packed_records,
-    table_size_for_count,
-)
+from .hashing import table_size_for_count
 from .kernel_source import GPU_KERNEL_TEMPLATE
 from .progress import ActivityHeartbeat  # CELF_PROGRESS_DIAGNOSTICS_PATCH_V2
 from .celf_utils import target_ids_from_seen_words
@@ -82,6 +79,10 @@ class GPUEngine:
         self.kernel_celf_score = None
         self.kernel_celf_clear = None
         self.kernel_celf_compact = None
+        self.kernel_celf_build_target_table = None
+        self.kernel_celf_build_occupied_bitmap = None
+        self.kernel_celf_gather_target_ids = None
+        self.kernel_celf_clear_target_ids = None
         self._consecutive_errors = 0
         self._MAX_CONSECUTIVE_ERRORS = 5
         self._cached_free_vram = None
@@ -104,6 +105,7 @@ class GPUEngine:
         self._base_word_device_cache_key = None
         self._celf_target_hashes_buf = None
         self._celf_slot_target_ids_buf = None
+        self._celf_target_slots_buf = None
         self._celf_occupied_buf = None
         self._celf_active_buf = None
         self._celf_target_bytes_buf = None
@@ -111,8 +113,6 @@ class GPUEngine:
         self._celf_target_lengths_buf = None
         self._celf_target_count = 0
         self._celf_table_size = self._celf_table_mask = self._celf_bitmap_words = 0
-        self._celf_slot_target_ids_host = np.zeros(0, dtype=np.int32)
-        self._celf_target_slots_host = np.zeros(0, dtype=np.int32)
         self._celf_targets = []
         self._celf_candidate_rules = []
         self._celf_candidate_index = {}
@@ -214,7 +214,7 @@ class GPUEngine:
             self._refresh_cached_limits()
             log_info(f"[GPU]  {bold(self.device.name.strip())}")
             vgb = self._cached_free_vram/1024**3
-            log_debug(f"       WGS={self.local_work_size}, VRAM budget~{vgb:.1f}GB (85% of reported global memory), CU={self.device.get_info(cl.device_info.MAX_COMPUTE_UNITS)}")
+            log_debug(f"       WGS={self.local_work_size}, VRAM budget~{vgb:.1f}GB (98% of reported global memory), CU={self.device.get_info(cl.device_info.MAX_COMPUTE_UNITS)}")
             return True
         except Exception as e: log_error(f"GPU init failed: {e}"); return False
 
@@ -233,7 +233,9 @@ class GPUEngine:
         if cached is not None:
             (self.program, self.kernel_single, self.kernel_chain, self.kernel_bloom,
              self.kernel_verify, self.kernel_celf_score, self.kernel_celf_clear,
-             self.kernel_celf_compact) = cached
+             self.kernel_celf_compact, self.kernel_celf_build_target_table,
+             self.kernel_celf_build_occupied_bitmap, self.kernel_celf_gather_target_ids,
+             self.kernel_celf_clear_target_ids) = cached
             self.kernel_chain_count = getattr(self.program, 'count_rule_chains_gpu', None)
             self.kernel_a_string = getattr(self.program, 'find_a_string_rules_gpu', None)
             self._compiled_depth = current_depth
@@ -296,6 +298,10 @@ class GPUEngine:
             self.program = self.kernel_single = self.kernel_a_string = self.kernel_chain = self.kernel_chain_count = self.kernel_bloom = self.kernel_verify = None
             self.kernel_celf_score = self.kernel_celf_clear = None
             self.kernel_celf_compact = None
+            self.kernel_celf_build_target_table = None
+            self.kernel_celf_build_occupied_bitmap = None
+            self.kernel_celf_gather_target_ids = None
+            self.kernel_celf_clear_target_ids = None
             return None
 
         self.program = prog
@@ -308,11 +314,17 @@ class GPUEngine:
         self.kernel_celf_score = prog.celf_score_chains_gpu
         self.kernel_celf_clear = prog.celf_clear_active_slots
         self.kernel_celf_compact = prog.celf_compact_seen_bitmap
+        self.kernel_celf_build_target_table = prog.celf_build_target_hash_table
+        self.kernel_celf_build_occupied_bitmap = prog.celf_build_occupied_bitmap
+        self.kernel_celf_gather_target_ids = prog.celf_gather_target_ids
+        self.kernel_celf_clear_target_ids = prog.celf_clear_active_target_ids
         self._compiled_depth = current_depth
         self._program_cache[current_depth] = (
             prog, self.kernel_single, self.kernel_chain, self.kernel_bloom,
             self.kernel_verify, self.kernel_celf_score, self.kernel_celf_clear,
-            self.kernel_celf_compact,
+            self.kernel_celf_compact, self.kernel_celf_build_target_table,
+            self.kernel_celf_build_occupied_bitmap, self.kernel_celf_gather_target_ids,
+            self.kernel_celf_clear_target_ids,
         )
         log_info("[GPU]  Kernel compiled successfully")
         return prog
@@ -336,6 +348,11 @@ class GPUEngine:
             self.rule_index = {}
             self.program = self.kernel_single = self.kernel_a_string = self.kernel_chain = self.kernel_chain_count = self.kernel_bloom = self.kernel_verify = None
             self.kernel_celf_score = self.kernel_celf_clear = None
+            self.kernel_celf_compact = None
+            self.kernel_celf_build_target_table = None
+            self.kernel_celf_build_occupied_bitmap = None
+            self.kernel_celf_gather_target_ids = None
+            self.kernel_celf_clear_target_ids = None
             self._program_cache = {}  # programs from the old context are invalid
             return True
         except Exception as e:
@@ -359,6 +376,10 @@ class GPUEngine:
         self.program = self.kernel_single = self.kernel_a_string = self.kernel_chain = self.kernel_chain_count = self.kernel_bloom = self.kernel_verify = None
         self.kernel_celf_score = self.kernel_celf_clear = None
         self.kernel_celf_compact = None
+        self.kernel_celf_build_target_table = None
+        self.kernel_celf_build_occupied_bitmap = None
+        self.kernel_celf_gather_target_ids = None
+        self.kernel_celf_clear_target_ids = None
         self._program_cache = {}  # programs from the old context are invalid
         self.context = None
         self.queue = None
@@ -1455,60 +1476,101 @@ class GPUEngine:
             a_chain_probability = 0.15
         if not 0.0 <= a_chain_probability <= 1.0:
             a_chain_probability = 0.15
-        if not (a_string_count and ordinary_count):
+        try:
+            max_a_strings_per_chain = int(
+                os.environ.get('RULEST_STAGE2_A_CHAIN_MAX_A_STRINGS', '1')
+            )
+        except (TypeError, ValueError):
+            max_a_strings_per_chain = 1
+        if max_a_strings_per_chain not in (1, 2):
+            max_a_strings_per_chain = 1
+
+        # Use as many distinct A-string atoms as the configured maximum, chain
+        # depth and sampled pool allow. Explicit seed chains are not rewritten.
+        a_strings_per_chain = min(
+            max_a_strings_per_chain, int(depth), int(a_string_count)
+        )
+        if not a_strings_per_chain or (
+            a_strings_per_chain < int(depth) and not ordinary_count
+        ):
             a_chain_probability = 0.0
 
-        # Cycle through every chain slot for A-bearing attempts. Advancing on
-        # attempts (rather than only accepted candidates) prevents duplicate
-        # or rejected candidates from pinning the sampler to one position.
+        # Rotate through all position combinations so one- and two-A-string
+        # chains are not biased toward the first slots. Advance on attempts,
+        # including rejected/duplicate candidates, as in the original sampler.
+        a_position_combinations = (
+            list(itertools.combinations(range(int(depth)), a_strings_per_chain))
+            if a_strings_per_chain else []
+        )
         a_position_cursor = 0
+
+        def _pick_a_string(max_cost, excluded):
+            """Pick an eligible A-string atom, preferring a distinct atom."""
+            for _ in range(16):
+                token = _pick(a_costs, a_buckets, a_prefix, max_cost)
+                if token is None or token not in excluded:
+                    return token
+            # Collisions are normally rare. If the pool is tiny, scan only the
+            # cost-eligible buckets once before allowing a repeated atom.
+            bucket_limit = bisect.bisect_right(a_costs, max_cost) - 1
+            eligible = []
+            if bucket_limit >= 0:
+                for bucket in a_buckets[:bucket_limit + 1]:
+                    eligible.extend(token for token in bucket if token not in excluded)
+            if eligible:
+                return random.choice(eligible)
+            return _pick(a_costs, a_buckets, a_prefix, max_cost)
 
         def _draw_chain(use_hot):
             nonlocal a_position_cursor
             if not all_costs:
                 return None
-            min_all_cost = all_costs[0]
 
-            # Reserve a bounded share of Stage-2 attempts for one A-string
-            # atom, but distribute it across *all* chain positions, including
-            # the terminal slot. Other positions remain ordinary atoms.
+            # Reserve a bounded share of Stage-2 attempts for a chain with the
+            # selected number (one or two) of A-string atoms. Remaining slots
+            # use ordinary atoms; the A positions rotate across all combinations.
             force_a_string = (
                 int(depth) >= 2
+                and bool(a_position_combinations)
                 and bool(a_costs)
-                and bool(valid_costs)
+                and (bool(valid_costs) or a_strings_per_chain == int(depth))
                 and random.random() < min(0.5, a_chain_probability)
             )
             if force_a_string:
-                a_position = a_position_cursor % int(depth)
+                a_positions = a_position_combinations[
+                    a_position_cursor % len(a_position_combinations)
+                ]
                 a_position_cursor += 1
-                hot_positions = [
-                    index for index in range(int(depth))
-                    if index != a_position
+                a_position_set = set(a_positions)
+                ordinary_positions = [
+                    index for index in range(int(depth)) if index not in a_position_set
                 ]
                 hot_position = (
-                    random.choice(hot_positions)
-                    if use_hot and hot_buckets and hot_positions else -1
+                    random.choice(ordinary_positions)
+                    if use_hot and hot_buckets and ordinary_positions else -1
                 )
                 parts = []
+                selected_a_atoms = set()
                 remaining = 31
                 for index in range(int(depth)):
                     slots_after = int(depth) - index - 1
-                    if index == a_position:
-                        reserve = slots_after * min_cost
-                        max_cost = remaining - reserve
-                        token = _pick(a_costs, a_buckets, a_prefix, max_cost)
-                    else:
-                        if a_position > index:
-                            reserve = min_a_string_cost + max(0, slots_after - 1) * min_cost
-                        else:
-                            reserve = slots_after * min_cost
-                        max_cost = remaining - reserve
-                        if index == hot_position:
-                            token = _pick(hot_costs, hot_buckets, hot_prefix, max_cost)
-                            if token is None:
-                                token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
-                        else:
+                    future_a_slots = sum(position > index for position in a_positions)
+                    future_ordinary_slots = slots_after - future_a_slots
+                    reserve = (
+                        future_a_slots * min_a_string_cost
+                        + future_ordinary_slots * min_cost
+                    )
+                    max_cost = remaining - reserve
+                    if index in a_position_set:
+                        token = _pick_a_string(max_cost, selected_a_atoms)
+                        if token is not None:
+                            selected_a_atoms.add(token)
+                    elif index == hot_position:
+                        token = _pick(hot_costs, hot_buckets, hot_prefix, max_cost)
+                        if token is None:
                             token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
+                    else:
+                        token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
                     if token is None:
                         return None
                     parts.append(token)
@@ -2022,7 +2084,8 @@ class GPUEngine:
             log_info(
                 f"[S2]    A-string chain sampler: {len(a_chain_atoms):,} atom(s) "
                 f"(limit={a_chain_limit:,}); "
-                f"fraction={os.environ.get('RULEST_STAGE2_A_CHAIN_FRACTION', '0.15')}"
+                f"fraction={os.environ.get('RULEST_STAGE2_A_CHAIN_FRACTION', '0.15')}; "
+                f"A-strings/chain={os.environ.get('RULEST_STAGE2_A_CHAIN_MAX_A_STRINGS', '1')}"
             )
             prepared = self._build_chain_generation_data(
                 valid, hot, activity=activity, a_chain_atoms=a_chain_atoms,
@@ -2594,162 +2657,231 @@ class GPUEngine:
                 except Exception: pass
 
     def celf_initialize_target_table(self, target_words):
-        """Build and upload CELF's target table without materializing TARGET strings.
+        """Build CELF's TARGET index in VRAM, always closing its progress heartbeat."""
+        with ActivityHeartbeat(green("[CELF GPU] Building target hash map in VRAM"), interval=0.5):
+            self._celf_initialize_target_table_in_vram(target_words)
 
-        SharedWordList inputs expose their original packed bytes and uint64
-        offsets directly from SharedMemory. Fingerprints are computed and
-        inserted in bounded batches, and the target-id-to-slot map is filled
-        during insertion. This avoids a Python ``list[str]``, a second packed
-        bytearray, a corpus-sized fingerprint array, a corpus-sized valid-ID
-        array, and the table-sized ``flatnonzero`` temporary from the old path.
+    def _celf_initialize_target_table_in_vram(self, target_words):
+        """Upload packed TARGET source bytes and build all derived tables on GPU.
+
+        Only the original packed TARGET payload plus compact offsets/lengths are
+        uploaded from host memory. FNV-1a fingerprints, the open-addressing
+        table, slot->target IDs, target->slot IDs and occupied/active bitmaps
+        are created and retained in VRAM. No table-sized NumPy arrays or host
+        copies of either mapping are materialized.
         """
-        _celf_hashmap_activity = ActivityHeartbeat(green("[CELF GPU] Building target hash map"), interval=0.5).start()  # CELF_PROGRESS_DIAGNOSTICS_PATCH_V2
-        _table_t0 = time.perf_counter()
         if not self.context or not self.compile_kernel():
             raise RuntimeError("CELF GPU kernels are unavailable")
+        if (self.kernel_celf_build_target_table is None
+                or self.kernel_celf_build_occupied_bitmap is None):
+            raise RuntimeError("CELF GPU target-table build kernels are unavailable")
 
-        # Keep the original sequence alive. SharedWordList is deliberately
-        # not converted to list(): doing so decodes every entry into a Python
-        # string and duplicates hundreds of MiB to multiple GiB of RAM.
+        # Keep the original sequence alive. SharedWordList exposes its packed
+        # SharedMemory representation; do not decode it to list[str].
         targets = target_words
         if not hasattr(targets, "__len__") or not hasattr(targets, "__getitem__"):
             targets = list(targets)
-        if len(targets) == 0:
+        target_count = len(targets)
+        if target_count == 0:
             raise ValueError("CELF target table needs at least one target")
+        if target_count > int(np.iinfo(np.int32).max):
+            raise ValueError("CELF target count exceeds the int32 target-ID capacity")
 
-        table_size = table_size_for_count(len(targets), load_factor=0.50)
+        table_size = table_size_for_count(target_count, load_factor=0.50)
+        if table_size > int(np.iinfo(np.int32).max):
+            raise ValueError("CELF table size exceeds the int32 slot-ID capacity")
+        bitmap_words = (table_size + 31) // 32
+        table_mask = table_size - 1
+
         _celf_pack_t0 = time.perf_counter()
-        target_slots = np.empty(len(targets), dtype=np.int32)
         packed_view = getattr(targets, "numpy_flatten_celf", None)
-
         if callable(packed_view):
-            # Both target_bytes and target_offsets are zero-copy NumPy views
-            # over SharedMemory. Only target_lengths is a compact int32 array.
+            # Zero-copy NumPy views over the original SharedMemory TARGET.
             target_bytes, target_offsets, target_lengths = packed_view()
-            packed_byte_count = int(target_bytes.size)
             packed_source = "shared-memory offsets (zero-copy host view)"
         else:
-            # Compatibility path for ordinary lists/tuples used by tests and
-            # external callers. Production TARGET wordlists use the branch
-            # above and never allocate this secondary payload.
-            _packed_target_payload = bytearray()
-            target_lengths = np.zeros(len(targets), dtype=np.int32)
-            target_offsets = np.zeros(len(targets), dtype=np.uint64)
+            # Compatibility path for list/tuple inputs and external callers.
+            payload = bytearray()
+            target_lengths = np.zeros(target_count, dtype=np.int32)
+            target_offsets = np.zeros(target_count, dtype=np.uint64)
             for target_id, target in enumerate(targets):
                 raw = target.encode("latin-1", errors="strict")
                 length = len(raw)
                 target_lengths[target_id] = length
                 if 0 < length <= MAX_OUTPUT_LEN:
-                    target_offsets[target_id] = len(_packed_target_payload)
-                    _packed_target_payload.extend(raw)
-            packed_byte_count = len(_packed_target_payload)
-            target_bytes = (
-                np.frombuffer(_packed_target_payload, dtype=np.uint8)
-                if packed_byte_count else np.zeros(1, dtype=np.uint8)
-            )
+                    target_offsets[target_id] = len(payload)
+                    payload.extend(raw)
+            target_bytes = np.frombuffer(payload, dtype=np.uint8) if payload else np.zeros(1, dtype=np.uint8)
             packed_source = "compatibility packed-list fallback"
+
+        target_bytes = np.asarray(target_bytes, dtype=np.uint8)
+        target_offsets = np.asarray(target_offsets)
+        target_lengths = np.asarray(target_lengths, dtype=np.int32)
+        if target_bytes.ndim != 1 or target_offsets.ndim != 1 or target_lengths.ndim != 1:
+            raise ValueError("Packed CELF TARGET inputs must be one-dimensional")
+        if target_offsets.dtype != np.dtype(np.uint64):
+            raise TypeError("CELF target offsets must be uint64")
+        if target_offsets.size != target_count or target_lengths.size != target_count:
+            raise ValueError("CELF TARGET offsets/lengths must match target count")
+        # OpenCL buffers cannot have zero bytes. For an all-empty payload the
+        # lengths kernel filters every row, while this sentinel remains unread.
+        if target_bytes.size == 0:
+            target_bytes = np.zeros(1, dtype=np.uint8)
 
         _celf_pack_seconds = time.perf_counter() - _celf_pack_t0
         if os.environ.get("RULEST_CELF_PROFILE") == "1":
-            print(
-                f"[CELF] target bytes: {packed_byte_count:,} bytes; "
-                f"source={packed_source}; lengths={target_lengths.nbytes / (1024 * 1024):.1f} MiB; "
-                f"target-slot map={target_slots.nbytes / (1024 * 1024):.1f} MiB; "
-                f"no Python string materialization; prepare={_celf_pack_seconds:.2f}s",
-                flush=True,
+            log_info(
+                f"[CELF] target bytes: {target_bytes.nbytes:,} bytes; source={packed_source}; "
+                f"offsets={target_offsets.nbytes / (1024 * 1024):.1f} MiB; "
+                f"lengths={target_lengths.nbytes / (1024 * 1024):.1f} MiB; "
+                f"GPU-side table build; prepare={_celf_pack_seconds:.2f}s"
             )
 
-        # Hash and insert each bounded batch immediately. No full-corpus
-        # fingerprints or valid-target-ID arrays are retained. The builder
-        # also fills target_slots[target_id] as each table slot is assigned.
-        (
-            target_hashes,
-            slot_target_ids,
-            occupied,
-            table_size,
-            inserted,
-        ) = build_indexed_open_addressing_table_from_packed_records(
-            target_bytes,
-            target_offsets,
-            target_lengths,
-            table_size=table_size,
-            max_record_len=MAX_OUTPUT_LEN,
-            target_slots_out=target_slots,
-            progress=False,
-        )
-        bitmap_words = occupied.size
-
-        table_mask = table_size - 1
-        _table_host_build_s = time.perf_counter() - _table_t0
-        if inserted == 0:
-            raise ValueError("No non-empty targets fit MAX_OUTPUT_LEN")
-        active = occupied.copy()
-
-        # Drop old buffers only after new host tables have been constructed.
+        # Release an earlier CELF table before allocating the new device-side
+        # structures. The packed TARGET owner above remains alive throughout.
         self.celf_release_target_table()
         mf = cl.mem_flags
-        _table_upload_t0 = time.perf_counter()
-        self._celf_target_hashes_buf = cl.Buffer(
-            self.context, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=target_hashes
-        )
-        # This is the largest transient host array (8 bytes per table slot).
-        # Its contents now live in the OpenCL buffer, so release it before
-        # allocating/uploading the remaining CELF tables.
-        del target_hashes
-        self._celf_slot_target_ids_buf = cl.Buffer(
-            self.context, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=slot_target_ids
-        )
-        self._celf_occupied_buf = cl.Buffer(
-            self.context, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=occupied
-        )
-        self._celf_active_buf = cl.Buffer(
-            self.context, mf.READ_WRITE | mf.COPY_HOST_PTR, hostbuf=active
-        )
-        self._celf_clear_slots_buf = cl.Buffer(
-            self.context, mf.READ_ONLY, max(4, len(targets) * 4)
-        )
-        self._celf_target_bytes_buf = cl.Buffer(
-            self.context, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=target_bytes
-        )
-        self._celf_target_offsets_buf = cl.Buffer(
-            self.context, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=target_offsets
-        )
-        self._celf_target_lengths_buf = cl.Buffer(
-            self.context, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=target_lengths
-        )
+        _table_gpu_build_t0 = time.perf_counter()
 
-        self._celf_target_count = len(targets)
+        build_stats_buf = None
+        try:
+            # Upload only source records/descriptors. Everything derived from them
+            # is allocated uninitialized in VRAM and initialized by device kernels.
+            self._celf_target_bytes_buf = cl.Buffer(
+                self.context, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=target_bytes
+            )
+            self._celf_target_offsets_buf = cl.Buffer(
+                self.context, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=target_offsets
+            )
+            self._celf_target_lengths_buf = cl.Buffer(
+                self.context, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=target_lengths
+            )
+            self._celf_target_hashes_buf = cl.Buffer(
+                self.context, mf.READ_WRITE, table_size * np.dtype(np.uint64).itemsize
+            )
+            self._celf_slot_target_ids_buf = cl.Buffer(
+                self.context, mf.READ_WRITE, table_size * np.dtype(np.int32).itemsize
+            )
+            self._celf_target_slots_buf = cl.Buffer(
+                self.context, mf.READ_WRITE, target_count * np.dtype(np.int32).itemsize
+            )
+            bitmap_bytes = bitmap_words * np.dtype(np.uint32).itemsize
+            self._celf_occupied_buf = cl.Buffer(self.context, mf.READ_WRITE, bitmap_bytes)
+            self._celf_active_buf = cl.Buffer(self.context, mf.READ_WRITE, bitmap_bytes)
+            self._celf_clear_slots_buf = cl.Buffer(
+                self.context, mf.READ_ONLY, max(4, target_count * np.dtype(np.int32).itemsize)
+            )
+            build_stats_buf = cl.Buffer(self.context, mf.READ_WRITE, 3 * np.dtype(np.int32).itemsize)
+
+            # -1 is the empty-slot/empty-target marker. CAS on slot_target_ids
+            # assigns each occupied slot to exactly one target work-item.
+            cl.enqueue_fill_buffer(
+                self.queue, self._celf_slot_target_ids_buf, np.int32(-1),
+                0, table_size * np.dtype(np.int32).itemsize,
+            )
+            cl.enqueue_fill_buffer(
+                self.queue, self._celf_target_slots_buf, np.int32(-1),
+                0, target_count * np.dtype(np.int32).itemsize,
+            )
+            cl.enqueue_fill_buffer(
+                self.queue, build_stats_buf, np.int32(0),
+                0, 3 * np.dtype(np.int32).itemsize,
+            )
+
+            build_lws = max(1, min(int(self.local_work_size), int(self.max_work_group_size)))
+            build_global = ((target_count + build_lws - 1) // build_lws) * build_lws
+            self.kernel_celf_build_target_table.set_args(
+                self._celf_target_bytes_buf,
+                self._celf_target_offsets_buf,
+                self._celf_target_lengths_buf,
+                self._celf_target_hashes_buf,
+                self._celf_slot_target_ids_buf,
+                self._celf_target_slots_buf,
+                build_stats_buf,
+                np.int32(target_count),
+                np.uint32(table_mask),
+                np.int32(MAX_OUTPUT_LEN),
+            )
+            cl.enqueue_nd_range_kernel(
+                self.queue, self.kernel_celf_build_target_table,
+                (build_global,), (build_lws,),
+            )
+
+            # The table build completes before occupancy is derived. One work-item
+            # writes one bitmap word, so the bitmap pass requires no atomics.
+            bitmap_lws = max(1, min(int(self.local_work_size), int(self.max_work_group_size)))
+            bitmap_global = ((bitmap_words + bitmap_lws - 1) // bitmap_lws) * bitmap_lws
+            self.kernel_celf_build_occupied_bitmap.set_args(
+                self._celf_slot_target_ids_buf,
+                self._celf_occupied_buf,
+                np.int32(table_size),
+                np.int32(bitmap_words),
+            )
+            cl.enqueue_nd_range_kernel(
+                self.queue, self.kernel_celf_build_occupied_bitmap,
+                (bitmap_global,), (bitmap_lws,),
+            )
+            # Immutable occupied bitmap seeds the mutable CELF active bitmap via
+            # a device-to-device copy; no host bitmap or host reverse maps exist.
+            cl.enqueue_copy(self.queue, self._celf_active_buf, self._celf_occupied_buf)
+
+            build_stats = np.zeros(3, dtype=np.int32)
+            cl.enqueue_copy(self.queue, build_stats, build_stats_buf).wait()
+            eligible, inserted, failures = int(build_stats[2]), int(build_stats[0]), int(build_stats[1])
+            if failures or inserted != eligible:
+                raise RuntimeError(
+                    f"GPU TARGET hash-table build incomplete: inserted={inserted:,}, "
+                    f"eligible={eligible:,}, probe failures={failures:,}"
+                )
+            if inserted == 0:
+                raise ValueError("No non-empty targets fit MAX_OUTPUT_LEN")
+        except Exception:
+            if build_stats_buf is not None:
+                try:
+                    build_stats_buf.release()
+                except Exception:
+                    pass
+            self.celf_release_target_table()
+            raise
+        if build_stats_buf is not None:
+            try:
+                build_stats_buf.release()
+            except Exception:
+                pass
+
+        self._celf_target_count = target_count
         self._celf_table_size = table_size
         self._celf_table_mask = table_mask
-        self._celf_bitmap_words = bitmap_words  # open-addressed table-slot bitmap
-        self._celf_seen_words = (len(targets) + 31) // 32  # compact target-ID bitmap
-        self._celf_slot_target_ids_host = slot_target_ids
-        self._celf_target_slots_host = target_slots
-        # The occupied table is immutable for this CELF run; active is a
-        # separate mutable copy. Reuse the existing host array for resets.
-        self._celf_occupied_host = occupied
+        self._celf_bitmap_words = bitmap_words
+        self._celf_seen_words = (target_count + 31) // 32
         self._celf_pending_clear_buffers = []
         self._celf_pending_clear_host_arrays = []
         self._celf_targets = targets  # pins SharedWordList/SharedMemory lifetime
+        self._celf_active_version = getattr(self, "_celf_active_version", 0) + 1
 
-        # COPY_HOST_PTR owns its device-side copy now. Release the 8-byte hash
-        # table and the derived host lengths/views before the long CELF loop;
-        # retain only the host maps required for winner/slot bookkeeping.
-        del target_bytes, target_offsets, target_lengths, active
-        _deferred_word_buffer_logs = self._celf_initialize_word_buffers()
+        # The device buffers own their copies now. Drop local views and any
+        # compatibility payload before entering the long CELF scoring loop.
+        del target_bytes, target_offsets, target_lengths
+        if "payload" in locals():
+            del payload
+        try:
+            _deferred_word_buffer_logs = self._celf_initialize_word_buffers()
+        except Exception:
+            self.celf_release_target_table()
+            raise
         load = inserted / table_size
-        _celf_hashmap_activity.stop()  # CELF_PROGRESS_DIAGNOSTICS_PATCH_V2
+        _table_gpu_build_s = time.perf_counter() - _table_gpu_build_t0
         for log_fn, message in _deferred_word_buffer_logs:
             log_fn(message)
         log_info(
-            f"[CELF GPU] Target hash table: {inserted:,} entries, "
+            f"[CELF GPU] Target hash table built directly in VRAM: {inserted:,} entries, "
             f"{table_size:,} slots, load={load:.1%}; FNV-1a 64 + SplitMix64; "
-            "separate occupied/active bitmaps"
+            "GPU-resident slot/target maps and occupied/active bitmaps"
         )
         if os.environ.get("RULEST_CELF_PROFILE") == "1":
             log_info(
-                f"[CELF PROFILE] target-table host build/arrays={_table_host_build_s:.3f}s; "
-                f"GPU buffer allocation+upload={time.perf_counter() - _table_upload_t0:.3f}s"
+                f"[CELF PROFILE] target-table host pack={_celf_pack_seconds:.3f}s; "
+                f"GPU allocation/upload/build/bitmap={_table_gpu_build_s:.3f}s"
             )
 
     def _celf_initialize_word_buffers(self):
@@ -3468,15 +3600,46 @@ class GPUEngine:
         self._celf_winner_snapshot_generation = 0
 
     def celf_target_ids_for_slots(self, slots):
-        """Translate returned active table slots into original target IDs."""
-        result = set()
-        host_map = self._celf_slot_target_ids_host
-        for slot in slots:
-            if 0 <= int(slot) < len(host_map):
-                target_id = int(host_map[int(slot)])
-                if target_id >= 0:
-                    result.add(target_id)
-        return result
+        """Translate table slots through the GPU-resident slot->target map."""
+        slots_list = [int(slot) for slot in slots]
+        if not slots_list:
+            return set()
+        slots_np = np.ascontiguousarray(
+            [slot for slot in slots_list if 0 <= slot < self._celf_table_size],
+            dtype=np.int32,
+        )
+        if slots_np.size == 0:
+            return set()
+        if self.kernel_celf_gather_target_ids is None:
+            raise RuntimeError("CELF GPU target-ID gather kernel is unavailable")
+
+        mf = cl.mem_flags
+        slot_buf = cl.Buffer(self.context, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=slots_np)
+        target_ids_buf = cl.Buffer(self.context, mf.READ_WRITE, int(slots_np.size) * 4)
+        target_ids_host = np.empty(slots_np.size, dtype=np.int32)
+        try:
+            lws = max(1, min(int(self.local_work_size), int(self.max_work_group_size)))
+            global_size = ((int(slots_np.size) + lws - 1) // lws) * lws
+            self.kernel_celf_gather_target_ids.set_args(
+                self._celf_slot_target_ids_buf, slot_buf, target_ids_buf,
+                np.int32(slots_np.size), np.int32(self._celf_table_size),
+            )
+            cl.enqueue_nd_range_kernel(
+                self.queue, self.kernel_celf_gather_target_ids,
+                (global_size,), (lws,),
+            )
+            cl.enqueue_copy(self.queue, target_ids_host, target_ids_buf).wait()
+        finally:
+            try:
+                slot_buf.release()
+            except Exception:
+                pass
+            try:
+                target_ids_buf.release()
+            except Exception:
+                pass
+        return {int(target_id) for target_id in target_ids_host
+                if 0 <= int(target_id) < self._celf_target_count}
 
     def _celf_release_pending_clear_buffers(self):
         """Release temporary slot buffers only after queued GPU work has completed."""
@@ -3498,7 +3661,8 @@ class GPUEngine:
         # active bitmap copy is then ordered after all prior queue work.
         self.queue.finish()
         self._celf_release_pending_clear_buffers()
-        cl.enqueue_copy(self.queue, self._celf_active_buf, self._celf_occupied_host).wait()
+        # Device-to-device restore: the immutable occupied bitmap never leaves VRAM.
+        cl.enqueue_copy(self.queue, self._celf_active_buf, self._celf_occupied_buf).wait()
         self._celf_active_version = getattr(self, "_celf_active_version", 0) + 1
         self._celf_last_single_cache = None
         self._celf_winner_snapshot_valid = False
@@ -3506,24 +3670,32 @@ class GPUEngine:
         self._celf_winner_snapshot_generation = 0
 
     def celf_clear_target_ids(self, target_ids):
-        """Clear exact winner target IDs using a persistent upload buffer."""
+        """Clear exact winner IDs using the GPU-resident target->slot map."""
         self._celf_begin_kernel_operation()
-        target_ids = sorted({int(target_id) for target_id in target_ids})
-        slots = [int(self._celf_target_slots_host[target_id]) for target_id in target_ids
-                 if 0 <= target_id < self._celf_target_count
-                 and int(self._celf_target_slots_host[target_id]) >= 0]
-        if not slots:
+        target_ids = sorted({int(target_id) for target_id in target_ids
+                             if 0 <= int(target_id) < self._celf_target_count})
+        if not target_ids:
             return
-        slots_np = np.ascontiguousarray(slots, dtype=np.int32)
-        if self._celf_clear_slots_buf is None or len(slots) > self._celf_target_count:
-            raise RuntimeError("CELF clear-slot workspace is not available or too small")
-        cl.enqueue_copy(self.queue, self._celf_clear_slots_buf, slots_np, is_blocking=False)
-        global_size = ((len(slots) + self.local_work_size - 1) // self.local_work_size) * self.local_work_size
-        self.kernel_celf_clear.set_args(self._celf_active_buf, self._celf_clear_slots_buf, np.int32(len(slots)))
-        cl.enqueue_nd_range_kernel(self.queue, self.kernel_celf_clear, (global_size,), (self.local_work_size,))
+        target_ids_np = np.ascontiguousarray(target_ids, dtype=np.int32)
+        if (self._celf_clear_slots_buf is None
+                or len(target_ids) > self._celf_target_count
+                or self.kernel_celf_clear_target_ids is None):
+            raise RuntimeError("CELF GPU clear-target workspace/kernel is unavailable or too small")
+        cl.enqueue_copy(self.queue, self._celf_clear_slots_buf, target_ids_np, is_blocking=False)
+        lws = max(1, min(int(self.local_work_size), int(self.max_work_group_size)))
+        global_size = ((len(target_ids) + lws - 1) // lws) * lws
+        self.kernel_celf_clear_target_ids.set_args(
+            self._celf_active_buf, self._celf_target_slots_buf,
+            self._celf_clear_slots_buf, np.int32(len(target_ids)),
+            np.int32(self._celf_target_count),
+        )
+        cl.enqueue_nd_range_kernel(
+            self.queue, self.kernel_celf_clear_target_ids,
+            (global_size,), (lws,),
+        )
         self._celf_note_kernel_dispatch("clear")
         # Preserve the async H2D source array until the next queue synchronization.
-        self._celf_pending_clear_host_arrays.append(slots_np)
+        self._celf_pending_clear_host_arrays.append(target_ids_np)
         self._celf_active_version = getattr(self, "_celf_active_version", 0) + 1
         self._celf_last_single_cache = None
         self._celf_winner_snapshot_valid = False
@@ -3642,7 +3814,8 @@ class GPUEngine:
             pass
         self._celf_release_pending_clear_buffers()
         names = (
-            "_celf_target_hashes_buf", "_celf_slot_target_ids_buf", "_celf_occupied_buf",
+            "_celf_target_hashes_buf", "_celf_slot_target_ids_buf", "_celf_target_slots_buf",
+            "_celf_occupied_buf",
             "_celf_active_buf", "_celf_target_bytes_buf", "_celf_target_lengths_buf",
             "_celf_base_words_buf", "_celf_base_offsets_buf", "_celf_base_lengths_buf",
             "_celf_word_flat_upload_buf", "_celf_word_offsets_upload_buf", "_celf_word_lengths_upload_buf",
@@ -3681,9 +3854,6 @@ class GPUEngine:
         self._celf_winner_snapshot_generation = 0
         self._celf_seen_epoch = 0
         self._celf_active_version = getattr(self, "_celf_active_version", 0) + 1
-        self._celf_slot_target_ids_host = np.zeros(0, dtype=np.int32)
-        self._celf_target_slots_host = np.zeros(0, dtype=np.int32)
-        self._celf_occupied_host = np.zeros(0, dtype=np.uint32)
         self._celf_targets = []
         self._celf_words_resident = False
         self._celf_pending_clear_host_arrays = []

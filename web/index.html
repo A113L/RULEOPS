@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0c0e13">
   <title>RULEOPS — Hashcat Rule Toolchain</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=ruleops-brand-1">
-  <link rel="stylesheet" href="/styles.css?v=2.8.7-a-string-unlimited-20261208&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a">
+  <link rel="stylesheet" href="/styles.css?v=2.8.8-vram-budget-98-20261216&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a">
 </head>
 <body>
   <div class="app-shell">
@@ -61,7 +61,7 @@
           <p>Runs on your machine</p>
           <small>OpenCL · GPU accelerated</small>
         </div>
-        <div class="side-foot"><span class="version-dot"></span> RULEOPS <b>v2.8.7</b><br><span>Password protected · LAN access</span></div>
+        <div class="side-foot"><span class="version-dot"></span> RULEOPS <b>v2.8.8</b><br><span>Password protected · LAN access</span></div>
       </div>
     </aside>
 
@@ -195,10 +195,50 @@
               <div class="subsection-title"><div><h3>Stage 2 · A-string chain sampling</h3><p>Control how Bloom-positive A-string atoms participate in randomly composed Stage-2 chains. These limits do not remove standalone candidates from CELF.</p></div></div>
               <div class="form-grid two-col">
                 <label class="field"><span>A-string atoms for random chains</span><input type="number" min="0" step="1" value="8192" id="stage2_a_chain_atom_limit"><small>Maximum sampled A-string atoms used to compose random chains. 0 = use all eligible atoms. Explicitly seeded A-string atoms are always retained, even when this exceeds the limit.</small></label>
-                <label class="field"><span>Stage-2 A-string chain fraction</span><input type="number" min="0" max="1" step="0.01" value="0.15" id="stage2_a_chain_fraction"><small>Requested probability of reserving a generation attempt for a chain with an intermediate A-string atom. The effective share is capped at 50%; 0 disables this path. This is not a guaranteed share of unique candidates.</small></label>
+                <label class="field"><span>Stage-2 A-string chain fraction</span><input type="number" min="0" max="1" step="0.01" value="0.15" id="stage2_a_chain_fraction"><small>Requested probability of reserving a generation attempt for a chain with A-string atom(s). The effective share is capped at 50%; 0 disables this path. This is not a guaranteed share of unique candidates.</small></label>
+                <label class="field"><span>A-strings per random chain</span><select id="stage2_a_chain_max_a_strings"><option value="1" selected>1 A-string</option><option value="2">2 A-strings</option></select><small>Number of A-string atoms in reserved random Stage-2 chains. Other positions remain ordinary rules. Two are used when at least two eligible A-string atoms and sufficient chain depth are available. Explicit seed chains are unchanged.</small></label>
               </div>
             </div>
-            <section class="gpu-diagnostic" id="gpu-diagnostic"            <section class="gpu-diagnostic" id="gpu-diagnostic" data-state="unknown" aria-live="polite">
+            <section class="vram-estimator" id="rulest-vram-estimator" data-state="idle" aria-live="polite" aria-labelledby="vram-estimator-title">
+              <div class="vram-estimator-head">
+                <div><span class="vram-kicker">GPU MEMORY PREFLIGHT</span><h3 id="vram-estimator-title">RULEST VRAM estimator</h3><p>Live estimate for the selected GPU and current BASE, TARGET and engine settings.</p></div>
+                <div class="vram-head-actions"><span class="vram-status" id="vram-estimate-status">WAITING</span><button class="small-ghost" id="refresh-vram-estimate" type="button">↻ Recalculate</button></div>
+              </div>
+              <div class="vram-main-grid">
+                <div class="vram-hero">
+                  <small>Estimated peak including safety margin</small>
+                  <strong id="vram-estimate-total">—</strong>
+                  <span id="vram-estimate-subtitle">Select BASE and TARGET to calculate.</span>
+                </div>
+                <div class="vram-capacity">
+                  <div class="vram-capacity-labels"><span>Conservative upper scenario vs. 98% planning budget</span><b id="vram-estimate-percent">—</b></div>
+                  <div class="vram-capacity-track" role="img" aria-label="Estimated VRAM requirement compared with the device planning budget"><span id="vram-estimate-bar"></span></div>
+                  <div class="vram-capacity-foot"><span id="vram-estimate-budget">Budget: —</span><span id="vram-estimate-total-device">Device: —</span></div>
+                </div>
+              </div>
+              <div class="vram-facts-grid">
+                <div><small>Selected device</small><b id="vram-estimate-device">—</b></div>
+                <div><small>Largest known single allocation</small><b id="vram-estimate-largest">—</b></div>
+                <div><small>Largest estimated candidate buffer</small><b id="vram-estimate-largest-estimated">—</b></div>
+                <div><small>OpenCL max allocation</small><b id="vram-estimate-maxalloc">—</b></div>
+                <div><small>CELF batch capacity</small><b id="vram-estimate-batch">—</b></div>
+                <div><small>BASE accepted entries</small><b id="vram-estimate-base-count">—</b></div>
+                <div><small>TARGET accepted entries</small><b id="vram-estimate-target-count">—</b></div>
+                <div><small>Candidate pool planning estimate</small><b id="vram-estimate-candidates">—</b></div>
+              </div>
+              <div class="vram-device-list" id="vram-estimate-device-list" hidden></div>
+              <div class="vram-estimate-breakdown-wrap">
+                <div class="vram-breakdown-title"><b>Peak allocation breakdown</b><span id="vram-estimate-breakdown-note">—</span></div>
+                <div class="vram-estimate-breakdown" id="vram-estimate-breakdown"><div class="vram-empty-row">Upload BASE and TARGET to see the memory breakdown.</div></div>
+              </div>
+              <div class="vram-estimate-notes" id="vram-estimate-notes" hidden></div>
+              <details class="vram-technical-details" id="vram-estimate-details">
+                <summary>Technical details · buffers, counts and assumptions</summary>
+                <pre id="vram-estimate-report">No estimate yet.</pre>
+              </details>
+              <p class="vram-estimator-footnote">This is a pre-launch estimate, not live free-VRAM telemetry. BASE/TARGET records are counted from the selected files; generated candidate counts and driver-private memory are estimated. Known fixed buffers are checked against CL_DEVICE_MAX_MEM_ALLOC_SIZE; generated candidate buffers remain estimates until generation. The 15% reserve protects space for the display driver and other GPU workloads.</p>
+            </section>
+            <section class="gpu-diagnostic" id="gpu-diagnostic" data-state="unknown" aria-live="polite">
               <div class="gpu-diagnostic-head">
                 <span class="gpu-diagnostic-icon" id="gpu-diagnostic-icon">⌁</span>
                 <div class="gpu-diagnostic-copy"><b id="gpu-diagnostic-summary">GPU status not checked</b><small id="gpu-diagnostic-action">GPU detection runs automatically when the Control Center opens.</small></div>
@@ -1258,7 +1298,7 @@
   </dialog>
   <div class="toast" id="toast" role="status"></div>
 
-      <script src="/app.js?v=2.8.7-a-string-unlimited-20261208&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a&rulest-v286=20261206a&a-chain-pipeline=20261206b&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a"></script>
+      <script src="/app.js?v=2.8.8-vram-budget-98-20261216&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a&rulest-v286=20261206a&a-chain-pipeline=20261206b&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a"></script>
   <script src="/rule-helper.js?v=20261202a&auth-diagnostics=20261206c" defer></script>
 </body>
 </html>

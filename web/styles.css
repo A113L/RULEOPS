@@ -2664,3 +2664,61 @@ body{
 /* Keep the explicit A-string off switch and its state badge aligned as one control. */
 .toggle-control{display:flex;align-items:center;gap:10px;flex:none}
 .toggle-control .subtle-tag{min-width:72px;text-align:center}
+
+/* RULEST pre-launch GPU memory estimator */
+.vram-estimator{margin-top:16px;padding:14px;border:1px solid #354337;border-radius:10px;background:linear-gradient(145deg,#141c19,#111720 72%);color:#e5eee4;min-width:0}
+.vram-estimator[data-state="loading"]{border-color:#51604a}
+.vram-estimator[data-state="ready"]{border-color:#526c43}
+.vram-estimator[data-state="warning"]{border-color:#78623b;background:linear-gradient(145deg,#211d15,#151922 72%)}
+.vram-estimator[data-state="error"]{border-color:#80464f;background:linear-gradient(145deg,#24181b,#151720 72%)}
+.vram-estimator-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:12px}
+.vram-estimator-head>div:first-child{min-width:0}
+.vram-kicker{display:block;color:#a8cb84;font:8px var(--mono);letter-spacing:.16em;font-weight:800}
+.vram-estimator-head h3{margin:5px 0 3px;color:#e3eddf;font-size:13px;font-weight:800}
+.vram-estimator-head p{margin:0;color:#849187;font-size:9px;line-height:1.5}
+.vram-head-actions{display:flex;align-items:center;gap:8px;flex:none}
+.vram-head-actions .small-ghost{font-size:9px;padding:6px 8px}
+.vram-status{display:inline-flex;align-items:center;min-height:23px;padding:4px 7px;border:1px solid #4d6142;border-radius:5px;color:#c5e5a5;background:#1a271b;font:8px var(--mono);letter-spacing:.06em;white-space:nowrap}
+.vram-estimator[data-state="warning"] .vram-status{border-color:#78623b;color:#f2d394;background:#2c2417}
+.vram-estimator[data-state="error"] .vram-status{border-color:#80464f;color:#ffb1b8;background:#321c21}
+.vram-estimator[data-state="loading"] .vram-status{border-color:#51606c;color:#b8c5d5;background:#1a222d}
+.vram-main-grid{display:grid;grid-template-columns:minmax(150px,.72fr) minmax(0,1.28fr);gap:14px;align-items:center;padding:12px;border:1px solid #29363a;border-radius:8px;background:#0e1518}
+.vram-hero{display:flex;flex-direction:column;gap:4px;min-width:0}
+.vram-hero small{color:#87978c;font-size:8px;line-height:1.4}
+.vram-hero strong{color:#d8f2b9;font:700 26px/1.1 var(--mono);letter-spacing:-.06em;overflow-wrap:anywhere}
+.vram-hero span{color:#87978c;font:8px/1.4 var(--mono)}
+.vram-capacity{min-width:0}
+.vram-capacity-labels,.vram-capacity-foot{display:flex;justify-content:space-between;gap:9px;align-items:center;color:#84938a;font:8px/1.4 var(--mono)}
+.vram-capacity-labels b{color:#b9d99a;white-space:nowrap}
+.vram-capacity-track{height:12px;margin:9px 0 7px;border:1px solid #303b40;border-radius:99px;background:#202a2d;overflow:hidden}
+.vram-capacity-track span{display:block;width:0;height:100%;border-radius:99px;background:linear-gradient(90deg,#6eab50,#b8e478);transition:width .25s ease}
+.vram-estimator[data-state="warning"] .vram-capacity-track span{background:linear-gradient(90deg,#a77b38,#e6bd68)}
+.vram-estimator[data-state="error"] .vram-capacity-track span{background:linear-gradient(90deg,#a74c58,#ef8a91)}
+.vram-capacity-foot{color:#77858f}
+.vram-facts-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:10px 0}
+.vram-facts-grid>div{display:flex;flex-direction:column;gap:4px;min-width:0;padding:8px 9px;border:1px solid #28333d;border-radius:7px;background:#111821}
+.vram-facts-grid small{color:#7d8b9b;font:7px/1.35 var(--mono);text-transform:uppercase;letter-spacing:.04em}
+.vram-facts-grid b{color:#d7e2d4;font:650 10px/1.35 var(--mono);overflow-wrap:anywhere}
+.vram-device-list{display:grid;gap:5px;margin:9px 0;padding:9px;border:1px solid #313d43;border-radius:7px;background:#111820}
+.vram-device-row{display:flex;justify-content:space-between;align-items:center;gap:10px;color:#aebbb0;font:8px/1.4 var(--mono)}
+.vram-device-row b{color:#dce8d6;text-align:right}
+.vram-breakdown-title{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:11px 0 7px}
+.vram-breakdown-title b{color:#cbd8c9;font-size:9px}
+.vram-breakdown-title span{color:#78889a;font:8px var(--mono);text-align:right}
+.vram-estimate-breakdown{display:grid;gap:4px}
+.vram-breakdown-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(94px,.8fr) 62px;align-items:center;gap:8px;padding:5px 7px;border:1px solid #222d36;border-radius:5px;background:#10171e}
+.vram-breakdown-row>span:first-child{min-width:0;color:#98a69d;font-size:8px;overflow-wrap:anywhere}
+.vram-breakdown-bar{height:5px;border-radius:9px;background:#263137;overflow:hidden}
+.vram-breakdown-bar i{display:block;height:100%;border-radius:9px;background:#82ae5c}
+.vram-breakdown-row>b{color:#d6e3d3;font:8px var(--mono);text-align:right;white-space:nowrap}
+.vram-empty-row{padding:10px;color:#778695;font:9px/1.5 var(--mono)}
+.vram-estimate-notes{margin-top:10px;padding:8px 10px;border:1px solid #594d36;border-radius:6px;background:#201d17;color:#d4be91;font-size:8px;line-height:1.5}
+.vram-estimate-notes ul{margin:0;padding-left:17px}
+.vram-estimate-notes li+li{margin-top:4px}
+.vram-estimate-notes[data-severity="error"]{border-color:#79464d;background:#25191c;color:#efadb2}
+.vram-technical-details{margin-top:10px;padding-top:8px;border-top:1px solid #29343a}
+.vram-technical-details summary{cursor:pointer;color:#9eb68b;font:8px var(--mono)}
+.vram-technical-details pre{max-height:250px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;padding:9px;border:1px solid #26323a;border-radius:6px;background:#0b1117;color:#9eacb9;font:8px/1.5 var(--mono)}
+.vram-estimator-footnote{margin:9px 0 0;color:#72808d;font-size:8px;line-height:1.5}
+@media(max-width:720px){.vram-main-grid{grid-template-columns:1fr}.vram-facts-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.vram-estimator-head{align-items:flex-start;flex-direction:column}.vram-head-actions{width:100%;justify-content:space-between}}
+@media(max-width:440px){.vram-breakdown-row{grid-template-columns:minmax(0,1fr) 54px}.vram-breakdown-bar{display:none}.vram-capacity-labels{align-items:flex-start;flex-direction:column}}

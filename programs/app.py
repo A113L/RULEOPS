@@ -36,6 +36,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from utilities.gpu_diagnostics import collect_gpu_diagnostics
 from utilities.hashcat_rule_validation import HASHCAT_MAX_RULE_LINE_BYTES
+from rulest.vram_estimator import estimate_rulest_vram, scan_wordlist_stats, scan_a_string_payload_stats
 ROOT = _PROJECT_ROOT
 WEB = ROOT / "web"
 DATA = ROOT / "runs"
@@ -92,6 +93,143 @@ UPLOADS_META = {
     "minimizer_rules": None, "minimizer_probe": None,
     "aether_files": [], "a_string_payloads": None,
 }
+
+
+def _select_rulest_estimator_devices(diagnostics: dict, device_spec: str | None) -> list[dict]:
+    """Resolve the same GPU selection semantics used by the RULEST CLI."""
+    available = list(diagnostics.get("devices") or [])
+    gpu_devices = [item for item in available if item.get("type") == "GPU"]
+    spec = str(device_spec or "").strip()
+    if not spec:
+        if not gpu_devices:
+            raise ValueError("No OpenCL GPU was detected. Select a GPU after installing its OpenCL driver.")
+        def score(item):
+            name = str(item.get("name") or "").upper()
+            value = (10 if "NVIDIA" in name or "AMD" in name else 0)
+            value += 5 if "RTX" in name or "GTX" in name else 0
+            value += int(item.get("compute_units") or 0)
+            return value
+        selected = [max(gpu_devices, key=score)]
+    elif spec.lower() == "all":
+        if not gpu_devices:
+            raise ValueError("No OpenCL GPU was detected for --device all.")
+        selected = gpu_devices
+    else:
+        selected = []
+        for token in (part.strip() for part in spec.split(",")):
+            if not token:
+                continue
+            if token.isdigit():
+                index = int(token)
+                match = next((item for item in available if int(item.get("index", -1)) == index), None)
+                if match is None:
+                    raise ValueError(f"OpenCL device index {index} was not found.")
+            else:
+                matches = [item for item in available if token.lower() in str(item.get("name") or "").lower()]
+                if not matches:
+                    raise ValueError(f"No OpenCL device matches '{token}'.")
+                match = matches[0]
+            if match not in selected:
+                selected.append(match)
+        if not selected:
+            raise ValueError("Enter a GPU index, a device-name fragment, or 'all'.")
+    normalized = []
+    for item in selected:
+        row = dict(item)
+        # rulest.devices.get_max_allocation() has a 1 GiB fallback when the
+        # OpenCL driver does not expose MAX_MEM_ALLOC_SIZE.
+        if not row.get("max_mem_alloc_bytes"):
+            row["max_mem_alloc_bytes"] = 1 << 30
+            row["max_mem_alloc_is_fallback"] = True
+        else:
+            row["max_mem_alloc_is_fallback"] = False
+        normalized.append(row)
+    return normalized
+
+
+def _build_rulest_vram_estimate(options: dict | None = None) -> dict:
+    """Build a pre-launch estimate from the currently selected input files."""
+    config = dict(options or {})
+    with LOCK:
+        base_meta = dict(UPLOADS_META.get("base") or {})
+        target_meta = dict(UPLOADS_META.get("target") or {})
+        seed_meta = dict(UPLOADS_META.get("seed") or {})
+        a_payload_meta = dict(UPLOADS_META.get("a_string_payloads") or {})
+    base_path = base_meta.get("path")
+    target_path = target_meta.get("path")
+    if not base_path or not target_path:
+        return {
+            "ok": False, "state": "needs_inputs",
+            "message": "Upload or select both BASE and TARGET wordlists to estimate RULEST GPU memory.",
+        }
+    if not Path(base_path).is_file() or not Path(target_path).is_file():
+        return {
+            "ok": False, "state": "missing_inputs",
+            "message": "BASE or TARGET file is no longer available. Re-select the input files.",
+        }
+
+    scan_started = time.perf_counter()
+    try:
+        base_stats = scan_wordlist_stats(base_path)
+        target_stats = scan_wordlist_stats(target_path)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return {
+            "ok": False, "state": "invalid_inputs",
+            "message": f"Could not scan BASE/TARGET consistently: {type(exc).__name__}: {exc}",
+        }
+    scan_seconds = time.perf_counter() - scan_started
+    if not base_stats["count"] or not target_stats["count"]:
+        missing = []
+        if not base_stats["count"]:
+            missing.append("BASE has no accepted entries")
+        if not target_stats["count"]:
+            missing.append("TARGET has no accepted entries")
+        return {"ok": False, "state": "invalid_inputs", "message": "; ".join(missing) + "."}
+    config["seed_file_size_bytes"] = int(seed_meta.get("size") or 0)
+    config["a_string_payload_file_size_bytes"] = int(a_payload_meta.get("size") or 0)
+    if a_payload_meta.get("path"):
+        if not Path(a_payload_meta["path"]).is_file():
+            return {"ok": False, "state": "invalid_inputs", "message": "The selected A-string payload file is no longer available."}
+        try:
+            a_payload_stats = scan_a_string_payload_stats(a_payload_meta["path"])
+        except (OSError, RuntimeError, ValueError) as exc:
+            return {
+                "ok": False, "state": "invalid_inputs",
+                "message": f"The selected A-string payload file is invalid: {type(exc).__name__}: {exc}",
+            }
+        config["a_string_payload_rule_count"] = int(a_payload_stats["rule_count"])
+        config["a_string_payload_unique_count"] = int(a_payload_stats["payload_count"])
+        config["a_string_payload_scan_cache_hit"] = bool(a_payload_stats.get("cache_hit"))
+        a_limit = int(config.get("stage_s_a_string_max_rules") or 0)
+        if a_limit > 0 and a_payload_stats["rule_count"] > a_limit:
+            return {
+                "ok": False, "state": "invalid_inputs",
+                "message": (
+                    f"The A-string payload file expands to {a_payload_stats['rule_count']:,} rules, "
+                    f"exceeding the Stage S limit of {a_limit:,}. Increase the limit or reduce the payload file."
+                ),
+            }
+
+    config["celf_lazy_bitmap_init"] = str(
+        os.environ.get("RULEST_CELF_LAZY_BITMAP_INIT", "0")
+    ).strip().lower() in {"1", "true", "yes", "on"}
+
+    diagnostics = collect_gpu_diagnostics(include_probes=False)
+    if not diagnostics.get("pyopencl_available"):
+        raise ValueError(diagnostics.get("summary") or "PyOpenCL is unavailable in the RULEOPS Python environment.")
+    devices = _select_rulest_estimator_devices(diagnostics, config.get("device"))
+    report = estimate_rulest_vram(base_stats, target_stats, config, devices)
+    report["input_scan_seconds"] = round(scan_seconds, 3)
+    report["input_scan_cache_hit"] = bool(base_stats.get("cache_hit") and target_stats.get("cache_hit"))
+    report["device_selection"] = str(config.get("device") or "automatic best GPU")
+    report["model_notes"] = [
+        "BASE/TARGET counts and packed payload sizes are measured using RULEST's Latin-1 line-normalization contract.",
+        "The 98% planning budget leaves 2% nominal headroom and is based on reported total device memory; OpenCL does not reliably expose current free VRAM.",
+        "A-string payload rules and validity are scanned from the selected UTF-8 payload file; whitespace is preserved and duplicate payloads collapse.",
+        "Candidate-pool and driver-private allocations are estimated before Stage 0/Stage S/Stage 2 have generated their actual output.",
+        "Experimental CELF lazy bitmap epoch buffers are included when RULEST_CELF_LAZY_BITMAP_INIT is enabled in the server environment.",
+    ]
+    return report
 RANKER_UPLOAD_FIELDS = {
     "ranker_wordlist", "ranker_cracked", "ranker_rules",
     "ranker_source_csv", "ranker_source_rules", "ranker_analysis_csv",
@@ -184,6 +322,7 @@ VALUE_OPTIONS = {
     "stage_s_a_string_max_rules": "--stage-s-a-string-max-rules",
     "stage2_a_chain_atom_limit": "--stage2-a-chain-atom-limit",
     "stage2_a_chain_fraction": "--stage2-a-chain-fraction",
+    "stage2_a_chain_max_a_strings": "--stage2-a-chain-max-a-strings",
     "token_strip_min_stem": "--token-strip-min-stem",
     "token_strip_max_prefix": "--token-strip-max-prefix",
     "token_strip_max_suffix": "--token-strip-max-suffix",
@@ -3298,6 +3437,8 @@ def build_command(options: dict, run_dir: Path):
         if isinstance(options.get("stage2_a_chain_fraction"), bool):
             raise ValueError("stage2_a_chain_fraction must be a number between 0 and 1.")
         _float_option(options, "stage2_a_chain_fraction", 0.15, 0.0, 1.0)
+    if options.get("stage2_a_chain_max_a_strings") not in (None, ""):
+        _int_option(options, "stage2_a_chain_max_a_strings", 1, 1, 2)
     for key, flag in VALUE_OPTIONS.items():
         if key == "celf_seed_max_rules" and not options.get("celf_seed_into_celf"):
             continue
@@ -4544,7 +4685,7 @@ class Handler(BaseHTTPRequestHandler):
         # the browser can distinguish a dead/unrouted backend from an auth/session
         # endpoint problem.
         if path in ("/api/health", "/healthz"):
-            self.send_json({"ok": True, "service": "RULEOPS", "version": "2.8.7"})
+            self.send_json({"ok": True, "service": "RULEOPS", "version": "2.8.8"})
             return
 
         # Login/setup endpoints and the branded favicon are intentionally public.
@@ -4911,6 +5052,8 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_auth_set_user_password()
         elif parsed.path == "/api/library/select":
             self.handle_library_select()
+        elif parsed.path == "/api/rulest/memory-estimate":
+            self.handle_rulest_memory_estimate()
         elif parsed.path == "/api/library/scan-duplicates":
             self.handle_library_duplicate_scan()
         elif parsed.path == "/api/library/delete-selected":
@@ -5603,6 +5746,20 @@ class Handler(BaseHTTPRequestHandler):
             response["rule_count"] = meta["rule_count"]
         self.send_json(response)
 
+    def handle_rulest_memory_estimate(self):
+        options = self.read_json_body(1024 * 1024)
+        if not isinstance(options, dict):
+            self.send_json({"ok": False, "state": "invalid", "message": "Invalid RULEST configuration for VRAM estimation."}, 400)
+            return
+        try:
+            report = _build_rulest_vram_estimate(options)
+            self.send_json(report)
+        except Exception as exc:
+            self.send_json({
+                "ok": False, "state": "unavailable",
+                "message": f"VRAM estimate unavailable: {type(exc).__name__}: {exc}",
+            }, 200)
+
     def handle_run(self):
         global PROCESS, RUN_THREAD
         options = self.read_json_body(1024 * 1024)
@@ -5622,6 +5779,38 @@ class Handler(BaseHTTPRequestHandler):
             if not UPLOADS_META["base"] or not UPLOADS_META["target"]:
                 self.send_json({"error": "Upload both BASE and TARGET wordlists first."}, 400)
                 return
+            memory_preflight = None
+            try:
+                memory_preflight = _build_rulest_vram_estimate(options)
+                if memory_preflight.get("state") == "invalid_inputs":
+                    self.send_json({
+                        "error": memory_preflight.get("message", "RULEST inputs failed memory preflight."),
+                        "memory_preflight": memory_preflight,
+                    }, 400)
+                    return
+                if memory_preflight.get("ok") and memory_preflight.get("primary", {}).get("input_errors"):
+                    self.send_json({
+                        "error": " ".join(memory_preflight["primary"]["input_errors"]),
+                        "memory_preflight": memory_preflight,
+                    }, 400)
+                    return
+                if memory_preflight.get("ok") and memory_preflight.get("primary", {}).get("hard_limit_exceeded"):
+                    primary = memory_preflight["primary"]
+                    self.send_json({
+                        "error": (
+                            f"GPU preflight blocked launch: {primary.get('largest_known_allocation_name')} "
+                            f"needs {primary.get('largest_known_allocation_bytes', 0) / (1024 ** 3):.2f} GiB, "
+                            f"but this device reports a maximum single OpenCL allocation of "
+                            f"{primary.get('max_mem_alloc_bytes', 0) / (1024 ** 3):.2f} GiB. "
+                            "Choose a device with a larger per-allocation limit or reduce the relevant input/workspace."
+                        ),
+                        "memory_preflight": memory_preflight,
+                    }, 409)
+                    return
+            except Exception as exc:
+                # Estimation failure must not mask a recoverable engine run;
+                # the CLI will still report a concrete OpenCL allocation error.
+                memory_preflight = {"ok": False, "state": "unavailable", "message": str(exc)}
             run_id = uuid.uuid4().hex[:10]
             run_dir = DATA / run_id
             run_dir.mkdir(parents=True, exist_ok=True)
@@ -5644,6 +5833,30 @@ class Handler(BaseHTTPRequestHandler):
                 "control_file": str(control_file), "run_dir": str(run_dir),
             })
             add_log("[WEB] Starting rulest engine…")
+            if memory_preflight and memory_preflight.get("ok"):
+                primary = memory_preflight.get("primary", {})
+                add_log(
+                    f"[VRAM PREFLIGHT] {primary.get('device', {}).get('name', 'OpenCL device')}: "
+                    f"estimated peak {primary.get('required_with_margin_bytes', 0) / (1024 ** 3):.2f} GiB "
+                    f"including safety margin; 98% planning budget "
+                    f"{primary.get('usable_vram_bytes', 0) / (1024 ** 3):.2f} GiB; "
+                    f"largest known allocation {primary.get('largest_known_allocation_bytes', 0) / (1024 ** 3):.2f} GiB."
+                )
+                if primary.get("over_budget"):
+                    risk_case = "expected" if primary.get("over_budget_expected") else "conservative upper"
+                    add_log(f"[VRAM PREFLIGHT] WARNING: the {risk_case} estimate plus safety margin exceeds the planning budget; actual run may fail if other GPU workloads are active.")
+                if primary.get("candidate_allocation_exceeds_max"):
+                    add_log(
+                        f"[VRAM PREFLIGHT] WARNING: largest estimated (not yet measured) candidate allocation is "
+                        f"{primary.get('largest_estimated_allocation_bytes', 0) / (1024 ** 3):.2f} GiB "
+                        f"({primary.get('largest_estimated_allocation_name', 'candidate buffer')}); "
+                        f"this may exceed the device single-allocation limit of "
+                        f"{primary.get('max_mem_alloc_bytes', 0) / (1024 ** 3):.2f} GiB."
+                    )
+                if primary.get("celf_lazy_bitmap_init"):
+                    add_log("[VRAM PREFLIGHT] Experimental CELF lazy bitmap epoch buffers included in estimate.")
+            elif memory_preflight:
+                add_log(f"[VRAM PREFLIGHT] Estimate unavailable: {memory_preflight.get('message', 'unknown reason')}")
             add_log("[WEB] BASE / TARGET inputs are mounted from the reusable library; temporary workflow files are cleaned after the job.")
             add_log("[WEB] Run input fingerprint recorded for repeated-dataset detection." if run_manifest else "[WEB] Run input fingerprint unavailable; this run may not appear in repeated-dataset scans.")
             add_log("[WEB] " + " ".join(cmd[2:]))
@@ -5651,7 +5864,7 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             RUN_THREAD = thread
         thread.start()
-        self.send_json({"ok": True, "job_id": run_id, "output": output_name, "tool": "rulest"})
+        self.send_json({"ok": True, "job_id": run_id, "output": output_name, "tool": "rulest", "memory_preflight": memory_preflight})
 
     def handle_ranker_run(self):
         global RUN_THREAD
@@ -6332,7 +6545,7 @@ def main():
     server = RulestHTTPServer((args.host, args.port), Handler)
     actual_port = server.server_address[1]
     print()
-    print("  RULEOPS v2.8.7  /  HASHCAT RULE TOOLCHAIN")
+    print("  RULEOPS v2.8.8  /  HASHCAT RULE TOOLCHAIN")
     print(f"  Listening on: {args.host}:{actual_port}")
     print(f"  Connection limit: {MAX_CONCURRENT_CONNECTIONS} concurrent clients")
     print(f"  Upload limits: {MAX_UPLOAD_BYTES / 1024**3:.1f} GiB/file, {MAX_TOTAL_UPLOAD_BYTES / 1024**3:.1f} GiB total")

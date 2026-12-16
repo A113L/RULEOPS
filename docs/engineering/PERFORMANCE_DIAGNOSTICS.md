@@ -97,11 +97,11 @@ that check fails or an allocation is rejected, the existing bounded word-slice
 upload path remains in use. Progress output reports `base=VRAM` or
 `base=stream` so the active path is visible.
 
-RULEST and Rule Ranker use a global planning ceiling of **85% of reported device
-VRAM**, retaining 15% headroom for the OpenCL driver, display workload and other
-GPU processes. OpenCL's portable device-info API reports global capacity rather
-than universally available live VRAM, so this is a sizing budget, not a claim
-that 85% is currently free. Large allocations remain subject to per-allocation
+RULEST and Rule Ranker use a global planning ceiling of **98% of reported device
+VRAM**, retaining 2% nominal headroom for the OpenCL driver, display workload and other
+GPU processes. This is based on total reported capacity, not live free VRAM: OpenCL's
+portable device-info API does not universally expose currently available VRAM. The
+98% value is a sizing budget, not a claim that this amount is currently free. Large allocations remain subject to per-allocation
 limits and allocation-failure fallbacks; RULEST retains bounded word-slice
 uploads, while Rule Ranker falls back to host-resident wordlist chunks.
 

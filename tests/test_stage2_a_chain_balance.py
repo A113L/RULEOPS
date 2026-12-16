@@ -96,3 +96,52 @@ def test_stage2_a_chains_round_robin_across_first_middle_and_terminal_slots(monk
             sum(token.startswith('A') for token in chain.split()) == 1
             for chain in generated
         )
+
+
+def test_stage2_a_chains_support_two_distinct_a_string_atoms(monkeypatch):
+    a_rules = [f'A1"{char}"' for char in 'abcdefgh']
+    ordinary = ['u', 'l', 'c', 'r', 'd', 'f']
+    valid = [*a_rules, *ordinary]
+    engine = GPUEngine.__new__(GPUEngine)
+    prepared = GPUEngine._build_chain_generation_data(valid, [], a_chain_atoms=a_rules)
+
+    monkeypatch.setenv('RULEST_STAGE2_A_CHAIN_FRACTION', '1')
+    monkeypatch.setenv('RULEST_STAGE2_A_CHAIN_MAX_A_STRINGS', '2')
+    monkeypatch.setattr('rulest.gpu_engine._kb.poll', lambda: False)
+    monkeypatch.setattr('rulest.gpu_engine.random.random', lambda: 0.0)
+    draws = count()
+    monkeypatch.setattr(
+        'rulest.gpu_engine.random.randrange',
+        lambda stop: next(draws) % stop,
+    )
+
+    generated = engine._gen_random_chains(
+        3, 12, valid, [], set(), set(), prepared=prepared,
+    )
+
+    assert len(generated) == 12
+    assert all(sum(token.startswith('A') for token in chain.split()) == 2 for chain in generated)
+    observed_positions = {
+        tuple(index for index, token in enumerate(chain.split()) if token.startswith('A'))
+        for chain in generated
+    }
+    assert observed_positions == {(0, 1), (0, 2), (1, 2)}
+    assert all(len({token for token in chain.split() if token.startswith('A')}) == 2 for chain in generated)
+
+
+def test_stage2_two_a_strings_can_fill_a_depth_two_chain(monkeypatch):
+    a_rules = ['A1"a"', 'A1"b"', 'A1"c"']
+    engine = GPUEngine.__new__(GPUEngine)
+    prepared = GPUEngine._build_chain_generation_data(a_rules, [], a_chain_atoms=a_rules)
+
+    monkeypatch.setenv('RULEST_STAGE2_A_CHAIN_FRACTION', '1')
+    monkeypatch.setenv('RULEST_STAGE2_A_CHAIN_MAX_A_STRINGS', '2')
+    monkeypatch.setattr('rulest.gpu_engine._kb.poll', lambda: False)
+    monkeypatch.setattr('rulest.gpu_engine.random.random', lambda: 0.0)
+
+    generated = engine._gen_random_chains(
+        2, 3, a_rules, [], set(), set(), prepared=prepared,
+    )
+
+    assert len(generated) == 3
+    assert all(sum(token.startswith('A') for token in chain.split()) == 2 for chain in generated)

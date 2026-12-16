@@ -122,7 +122,7 @@ def calculate_dynamic_parameters(base_count, target_count, device=None, target_h
             lws = max(s for s in POSSIBLE_WORK_GROUP_SIZES if s <= mwgs)
             if 'NVIDIA' in name_up and mcu >= 38: lws = min(512, lws)
             est = LOW_END_COMBOS_PER_SEC if mcu < LOW_END_COMPUTE_UNITS_THRESHOLD else BASELINE_COMBOS_PER_SEC
-            log_info(f"[GPU]  CU={mcu}, VRAM budget~{vgb:.1f}GB (85% of reported global memory), WGS={lws}, est={est//1_000_000}M/s")
+            log_info(f"[GPU]  CU={mcu}, VRAM budget~{vgb:.1f}GB (98% of reported global memory), WGS={lws}, est={est//1_000_000}M/s")
         except:
             lws = 256; est = BASELINE_COMBOS_PER_SEC; mcu = 38; fv = 2<<30; vgb = 2.0
     else:

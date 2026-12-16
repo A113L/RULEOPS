@@ -56,6 +56,9 @@ let lastLibraryDuplicateScan = null;
 let librarySearchTimer = null;
 let librarySearchRequestId = 0;
 let completionAudioContext = null;
+let vramEstimateTimer = null;
+let vramEstimateRequestId = 0;
+let lastVramEstimate = null;
 let completionSoundEnabled = true;
 const pendingCompletionJobIds = new Set();
 let latestStatusJobId = null;
@@ -74,7 +77,7 @@ const defaults = {
   bloom_no_shard: false, allow_reject_rules: false, no_builtin_seeds: false,
   exclude_aggressive_truncation: false,
   minimize_rules: true,
-  topn_seeds: false, topn_complementary: true, topn_adaptive: true, topn_n: 400000, topn_max_seeds: 150000, topn_inject_cap: 100000, disable_builtin_a_strings: false, stage_s_a_string_max_rules: 0, stage2_a_chain_atom_limit: 8192, stage2_a_chain_fraction: 0.15,
+  topn_seeds: false, topn_complementary: true, topn_adaptive: true, topn_n: 400000, topn_max_seeds: 150000, topn_inject_cap: 100000, disable_builtin_a_strings: false, stage_s_a_string_max_rules: 0, stage2_a_chain_atom_limit: 8192, stage2_a_chain_fraction: 0.15, stage2_a_chain_max_a_strings: 1,
   token_strip: false, token_strip_min_stem: 4, token_strip_max_prefix: 4,
   token_strip_max_suffix: 4, token_strip_min_leet_amb: 3, token_strip_workers: 0, token_strip_chunk_size: 0, token_strip_max_rules: 0,
   token_strip_bloom_mb: 0,
@@ -326,6 +329,7 @@ async function selectLibraryAsset(field, assetId, select) {
       if (field === 'seed') setSeedFileStatus(`✓ ${result.name} · ${humanSize(result.size)} · saved`);
       else setUploadCard(field, meta);
     }
+    if (field === 'base' || field === 'target' || field === 'seed' || field === 'a_string_payloads') scheduleRulestVramEstimate();
     toast(`Loaded saved ${result.category === 'wordlists' ? 'wordlist' : result.category === 'a_string_payloads' ? 'A-string payload file' : 'rules'}: ${result.name}`);
     await pollStatus();
   } catch (error) {
@@ -455,6 +459,219 @@ function collectConfig() {
   }
   return config;
 }
+
+function formatVramBytes(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value <= 0) return '0 MiB';
+  const gib = 1024 ** 3;
+  const mib = 1024 ** 2;
+  if (value >= gib) return `${(value / gib).toFixed(2)} GiB`;
+  if (value >= mib) return `${(value / mib).toFixed(1)} MiB`;
+  return `${Math.ceil(value / 1024)} KiB`;
+}
+function formatVramCount(value) {
+  return Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 0 });
+}
+function setVramPanelLoading(message = 'Recalculating from current settings…') {
+  const panel = $('rulest-vram-estimator');
+  if (!panel) return;
+  panel.dataset.state = 'loading';
+  $('vram-estimate-status').textContent = 'CALCULATING';
+  $('vram-estimate-subtitle').textContent = message;
+}
+function renderRulestVramEstimate(data) {
+  const panel = $('rulest-vram-estimator');
+  if (!panel) return;
+  lastVramEstimate = data || null;
+  if (!data || !data.ok || !data.primary) {
+    const invalid = data?.state === 'invalid_inputs';
+    const unavailable = data?.state === 'unavailable';
+    panel.dataset.state = invalid ? 'error' : unavailable ? 'warning' : 'idle';
+    $('vram-estimate-status').textContent = invalid ? 'INVALID INPUT' : unavailable ? 'UNAVAILABLE' : 'WAITING FOR INPUTS';
+    $('vram-estimate-total').textContent = '—';
+    $('vram-estimate-subtitle').textContent = data?.message || 'Select BASE and TARGET to calculate.';
+    $('vram-estimate-percent').textContent = '—';
+    $('vram-estimate-bar').style.width = '0%';
+    $('vram-estimate-budget').textContent = 'Budget: —';
+    $('vram-estimate-total-device').textContent = 'Device: —';
+    $('vram-estimate-device').textContent = '—';
+    $('vram-estimate-largest').textContent = '—';
+    $('vram-estimate-largest-estimated').textContent = '—';
+    $('vram-estimate-maxalloc').textContent = '—';
+    $('vram-estimate-batch').textContent = '—';
+    $('vram-estimate-base-count').textContent = '—';
+    $('vram-estimate-target-count').textContent = '—';
+    $('vram-estimate-candidates').textContent = '—';
+    $('vram-estimate-breakdown-note').textContent = 'Waiting for input files';
+    $('vram-estimate-breakdown').replaceChildren();
+    const empty = document.createElement('div'); empty.className = 'vram-empty-row';
+    empty.textContent = data?.message || 'Upload or select BASE and TARGET wordlists to see the memory breakdown.';
+    $('vram-estimate-breakdown').append(empty);
+    $('vram-estimate-notes').hidden = true;
+    $('vram-estimate-device-list').hidden = true;
+    $('vram-estimate-report').textContent = data ? JSON.stringify(data, null, 2) : 'No estimate yet.';
+    return;
+  }
+
+  const primary = data.primary;
+  const device = primary.device || {};
+  const total = Number(primary.total_vram_bytes || 0);
+  const budget = Number(primary.usable_vram_bytes || 0);
+  const required = Number(primary.required_with_margin_bytes || primary.peak_bytes || 0);
+  const requiredUpper = Number(primary.upper_required_with_margin_bytes || required);
+  const percent = budget > 0 ? (requiredUpper / budget) * 100 : 0;
+  const hardLimit = !!primary.hard_limit_exceeded;
+  const overBudget = !!primary.over_budget;
+  const inputErrors = Array.isArray(primary.input_errors) ? primary.input_errors : [];
+  const warnings = Array.isArray(primary.warnings) ? primary.warnings : [];
+  const state = (hardLimit || inputErrors.length) ? 'error' : overBudget ? 'warning' : (warnings.length ? 'warning' : 'ready');
+  panel.dataset.state = state;
+  $('vram-estimate-status').textContent = inputErrors.length ? 'INVALID INPUT' : hardLimit ? 'OPENCL ALLOCATION LIMIT' : overBudget ? 'OVER PLANNING BUDGET' : warnings.length ? 'ESTIMATE · REVIEW' : 'WITHIN ESTIMATE';
+  $('vram-estimate-total').textContent = formatVramBytes(required);
+  $('vram-estimate-subtitle').textContent = `${formatVramBytes(primary.peak_bytes)} planning case + ${formatVramBytes(primary.safety_margin_bytes)} margin · conservative upper scenario: ${formatVramBytes(primary.upper_required_with_margin_bytes || required)}`;
+  $('vram-estimate-percent').textContent = budget > 0 ? `${percent.toFixed(1)}%` : '—';
+  $('vram-estimate-bar').style.width = `${Math.max(0, Math.min(100, percent))}%`;
+  $('vram-estimate-budget').textContent = `Planning budget: ${formatVramBytes(budget)}`;
+  $('vram-estimate-total-device').textContent = `Reported total: ${formatVramBytes(total)}`;
+  $('vram-estimate-device').textContent = `${device.index ?? '—'} · ${device.name || 'OpenCL device'}`;
+  $('vram-estimate-largest').textContent = `${primary.largest_known_allocation_name || primary.largest_allocation_name || '—'} · ${formatVramBytes(primary.largest_known_allocation_bytes || primary.largest_allocation_bytes)}`;
+  $('vram-estimate-largest-estimated').textContent = `${primary.largest_estimated_allocation_name || '—'} · ${formatVramBytes(primary.largest_estimated_allocation_bytes || 0)}`;
+  const maxAllocFallback = device.max_mem_alloc_is_fallback ? ' · fallback' : '';
+  $('vram-estimate-maxalloc').textContent = `${formatVramBytes(primary.max_mem_alloc_bytes || device.max_mem_alloc_bytes)}${maxAllocFallback}`;
+  $('vram-estimate-batch').textContent = primary.target_index_enabled ? `${formatVramCount(primary.celf_batch_capacity)} candidates` : 'Not used (frequency mode)';
+  $('vram-estimate-base-count').textContent = formatVramCount(primary.base?.count);
+  $('vram-estimate-target-count').textContent = formatVramCount(primary.target?.count);
+  $('vram-estimate-candidates').textContent = `${formatVramCount(primary.candidate_pool_estimate)} · up to ${formatVramCount(primary.candidate_pool_upper_estimate)}`;
+  $('vram-estimate-breakdown-note').textContent = `${primary.peak_phase || (primary.target_index_enabled ? 'CELF' : 'Extraction')} · sorted largest first`;
+
+  const breakdown = $('vram-estimate-breakdown');
+  breakdown.replaceChildren();
+  const components = Object.entries(primary.components || {}).filter(([, value]) => Number(value) > 0).sort((a, b) => Number(b[1]) - Number(a[1]));
+  const largestComponent = Math.max(1, ...components.map(([, value]) => Number(value)));
+  components.forEach(([label, bytes]) => {
+    const row = document.createElement('div'); row.className = 'vram-breakdown-row';
+    const name = document.createElement('span'); name.textContent = label;
+    const bar = document.createElement('div'); bar.className = 'vram-breakdown-bar';
+    const fill = document.createElement('i'); fill.style.width = `${Math.max(1, Number(bytes) / largestComponent * 100)}%`; bar.append(fill);
+    const value = document.createElement('b'); value.textContent = formatVramBytes(bytes);
+    row.append(name, bar, value); breakdown.append(row);
+  });
+  if (!components.length) {
+    const empty = document.createElement('div'); empty.className = 'vram-empty-row'; empty.textContent = 'No persistent GPU memory components are expected for this configuration.'; breakdown.append(empty);
+  }
+
+  const deviceList = $('vram-estimate-device-list');
+  deviceList.replaceChildren();
+  const deviceResults = Array.isArray(data.devices) ? data.devices : [];
+  if (deviceResults.length > 1) {
+    deviceList.hidden = false;
+    deviceResults.forEach((result) => {
+      const row = document.createElement('div'); row.className = 'vram-device-row';
+      const name = document.createElement('span'); name.textContent = `${result.device?.index ?? '—'} · ${result.device?.name || 'OpenCL device'}`;
+      const value = document.createElement('b');
+      const conservativeBytes = result.upper_required_with_margin_bytes || result.required_with_margin_bytes;
+      const ratio = result.usable_vram_bytes ? (conservativeBytes / result.usable_vram_bytes * 100) : 0;
+      value.textContent = `${formatVramBytes(result.required_with_margin_bytes)} expected · ${formatVramBytes(conservativeBytes)} upper / ${formatVramBytes(result.usable_vram_bytes)} · ${ratio.toFixed(1)}%`;
+      row.append(name, value); deviceList.append(row);
+    });
+  } else deviceList.hidden = true;
+
+  const notes = $('vram-estimate-notes');
+  notes.replaceChildren();
+  const noteItems = [...inputErrors, ...warnings];
+  if (primary.max_mem_alloc_is_fallback || device.max_mem_alloc_is_fallback) {
+    noteItems.push('The OpenCL driver did not expose a maximum allocation size; the estimator uses RULEST’s 1 GiB fallback value.');
+  }
+  if (Array.isArray(data.model_notes)) noteItems.push(...data.model_notes);
+  if (inputErrors.length) noteItems.unshift('Input validation failed. Correct the listed issue before launching RULEST.');
+  if (hardLimit) noteItems.unshift(`A known fixed buffer exceeds the device's maximum single OpenCL allocation (${formatVramBytes(primary.max_mem_alloc_bytes)}). The backend will block launch.`);
+  if (overBudget) noteItems.unshift(`${primary.over_budget_expected ? 'Expected' : 'Conservative upper'} peak plus safety margin exceeds the 98% planning budget. Other running GPU applications may reduce the available headroom further.`);
+  if (primary.candidate_allocation_exceeds_max) noteItems.unshift(`Largest estimated candidate buffer: ${primary.largest_estimated_allocation_name} (${formatVramBytes(primary.largest_estimated_allocation_bytes)}) may exceed the OpenCL per-allocation limit. This is a planning estimate, not a measured final buffer size.`);
+  if (primary.celf_lazy_bitmap_init) noteItems.push('Experimental CELF lazy bitmap epoch maps are included in this estimate.');
+  notes.hidden = noteItems.length === 0;
+  if (noteItems.length) {
+    const list = document.createElement('ul');
+    noteItems.forEach((message) => { const li = document.createElement('li'); li.textContent = message; list.append(li); });
+    notes.append(list);
+  }
+  notes.dataset.severity = (hardLimit || inputErrors.length) ? 'error' : 'warning';
+
+  const report = {
+    selected_device: device,
+    base: primary.base,
+    target: primary.target,
+    planning_budget_bytes: budget,
+    total_reported_memory_bytes: total,
+    max_mem_alloc_bytes: primary.max_mem_alloc_bytes,
+    table_size_slots: primary.table_size,
+    bloom_bytes: primary.bloom_bytes,
+    bloom_shards: primary.bloom_shards,
+    celf_batch_capacity: primary.celf_batch_capacity,
+    stage2_chain_estimate: primary.stage2_chain_estimate,
+    stage2_chain_budgets: primary.stage2_chain_budgets,
+    stage_s_candidate_estimate: primary.stage_s_candidate_estimate,
+    topn_candidate_estimate: primary.topn_candidate_estimate,
+    token_strip_candidate_reserve: primary.token_strip_candidate_reserve,
+    numeric_seed_candidate_reserve: primary.numeric_seed_candidate_reserve,
+    candidate_pool_estimate: primary.candidate_pool_estimate,
+    candidate_pool_upper_estimate: primary.candidate_pool_upper_estimate,
+    candidate_upper_batch_capacity: primary.candidate_upper_batch_capacity,
+    upper_peak_bytes: primary.upper_peak_bytes,
+    upper_safety_margin_bytes: primary.upper_safety_margin_bytes,
+    upper_required_with_margin_bytes: primary.upper_required_with_margin_bytes,
+    peak_bytes: primary.peak_bytes,
+    safety_margin_bytes: primary.safety_margin_bytes,
+    required_with_margin_bytes: primary.required_with_margin_bytes,
+    peak_phase: primary.peak_phase,
+    peak_components: primary.components,
+    celf_components: primary.celf_components,
+    extraction_components: primary.extraction_components,
+    known_allocation_breakdown: primary.allocation_breakdown,
+    estimated_allocation_breakdown: primary.estimated_allocation_breakdown,
+    largest_known_allocation_name: primary.largest_known_allocation_name,
+    largest_known_allocation_bytes: primary.largest_known_allocation_bytes,
+    largest_estimated_allocation_name: primary.largest_estimated_allocation_name,
+    largest_estimated_allocation_bytes: primary.largest_estimated_allocation_bytes,
+    candidate_allocation_exceeds_max: primary.candidate_allocation_exceeds_max,
+    celf_lazy_bitmap_init: primary.celf_lazy_bitmap_init,
+    hard_limit_exceeded: hardLimit,
+    input_errors: inputErrors,
+    over_budget: overBudget,
+    over_budget_expected: primary.over_budget_expected,
+    over_budget_upper: primary.over_budget_upper,
+    warnings,
+    model_notes: data.model_notes || [],
+    input_scan_seconds: data.input_scan_seconds,
+    input_scan_cache_hit: data.input_scan_cache_hit,
+    uncertainty: primary.uncertainty,
+  };
+  $('vram-estimate-report').textContent = JSON.stringify(report, null, 2);
+}
+async function refreshRulestVramEstimate(configOverride = null) {
+  const panel = $('rulest-vram-estimator');
+  if (!panel) return null;
+  const requestId = ++vramEstimateRequestId;
+  const config = { ...(configOverride || collectConfig()) };
+  config.seed_file_size_bytes = Number(uploadState.seed?.size || 0);
+  config.a_string_payload_file_size_bytes = Number(uploadState.a_string_payloads?.size || 0);
+  setVramPanelLoading();
+  try {
+    const data = await apiPost('/api/rulest/memory-estimate', config);
+    if (requestId === vramEstimateRequestId) renderRulestVramEstimate(data);
+    return data;
+  } catch (error) {
+    const data = { ok: false, state: 'unavailable', message: `VRAM estimate unavailable: ${error.message}` };
+    if (requestId === vramEstimateRequestId) renderRulestVramEstimate(data);
+    return null;
+  }
+}
+function scheduleRulestVramEstimate(delay = 450) {
+  if (vramEstimateTimer) clearTimeout(vramEstimateTimer);
+  vramEstimateTimer = setTimeout(() => {
+    vramEstimateTimer = null;
+    refreshRulestVramEstimate();
+  }, delay);
+}
 function setUploadCard(field, file) {
   const stateEl = $(`${field}-state`);
   stateEl.classList.remove('error');
@@ -525,6 +742,7 @@ function clearUploadField(field) {
   if (progress) progress.style.width = '0%';
   const input = $(`${field}-file`);
   if (input) input.value = '';
+  if (field === 'base' || field === 'target' || field === 'seed' || field === 'a_string_payloads') scheduleRulestVramEstimate();
 }
 function uploadFile(field, file) {
   if (!file) return;
@@ -556,6 +774,7 @@ function uploadFile(field, file) {
         setSeedFileStatus(`✓ ${result.name} · ${humanSize(result.size)}`);
       } else setUploadCard(field, file);
       if (field === 'target') updateTopNFromTargetSize(result.size);
+      if (field === 'base' || field === 'target' || field === 'seed' || field === 'a_string_payloads') scheduleRulestVramEstimate();
       if (progress) progress.style.width = '100%';
       const uploadLabels = { base: 'BASE', target: 'TARGET', seed: 'Seed rules', ranker_wordlist: 'Base wordlist', ranker_cracked: 'Cracked-password list', ranker_rules: 'Candidate rules', ranker_source_csv: 'Ranking CSV', ranker_source_rules: 'Optimization ruleset', ranker_analysis_csv: 'Analysis CSV', rulestripper_base: 'Rulestripper BASE', rulestripper_target: 'Rulestripper TARGET', minimizer_rules: 'Minimizer rules', minimizer_probe: 'Minimizer probe wordlist', a_string_payloads: 'A-string payload file' };
       toast(`${uploadLabels[field] || field} uploaded successfully.`);
@@ -2139,6 +2358,7 @@ async function pollStatus() {
     }
     (data.logs || []).forEach((entry) => { addLog(entry); lastLogId = Math.max(lastLogId, entry.id); });
     if (data.log_seq > lastLogId) lastLogId = data.log_seq;
+    let estimatorInputsChanged = false;
     if (data.uploads) {
       Object.keys(uploadState).forEach((field) => {
         if (uploadStateRevision[field] !== uploadRevisionsAtRequest[field]) return;
@@ -2170,6 +2390,7 @@ async function pollStatus() {
           clearUploadField(field);
         } else if (upload && !uploadState[field]) {
           uploadState[field] = upload;
+          if (field === 'base' || field === 'target' || field === 'seed' || field === 'a_string_payloads') estimatorInputsChanged = true;
           if (field === 'seed') setSeedFileStatus(`✓ ${upload.name} · ${humanSize(upload.size)}`);
           else {
             const stateEl = $(`${field}-state`); stateEl.classList.add('uploaded');
@@ -2179,6 +2400,7 @@ async function pollStatus() {
         }
       });
     }
+    if (estimatorInputsChanged) scheduleRulestVramEstimate(100);
     renderStatus(data);
     // Aether's persistent history now lives in the shared run-history view.
     // Refresh it after a run completes instead of calling the removed legacy
@@ -2250,10 +2472,12 @@ async function startRun() {
     ['stage_s_a_string_max_rules', 0, Infinity, 'Total A-string rule limit must be 0 (unlimited) or a positive integer.'],
     ['stage2_a_chain_atom_limit', 0, Infinity, 'Stage-2 A-string atom limit cannot be negative.'],
     ['stage2_a_chain_fraction', 0, 1, 'Stage-2 A-string chain fraction must be between 0 and 1.'],
+    ['stage2_a_chain_max_a_strings', 1, 2, 'Stage-2 A-string count must be either 1 or 2.'],
   ];
   if (Number(config.max_depth) < 1 || Number(config.max_depth) > 31) { toast('Maximum depth must be between 1 and 31.', true); return; }
   if (!Number.isSafeInteger(Number(config.stage_s_a_string_max_rules))) { toast('A-string rule limit must be a whole number (0 = unlimited).', true); return; }
   if (!Number.isSafeInteger(Number(config.stage2_a_chain_atom_limit))) { toast('Stage-2 A-string atom limit must be a whole number (0 = unlimited).', true); return; }
+  if (![1, 2].includes(Number(config.stage2_a_chain_max_a_strings))) { toast('Stage-2 A-string count must be either 1 or 2.', true); return; }
   if (config.celf_seed_into_celf && !uploadState.seed) { toast('Upload a custom seed rules file before enabling CELF seed injection.', true); return; }
   if (config.celf_seed_into_celf && config.select_mode !== 'greedy') { toast('CELF seed injection requires Greedy selection mode.', true); return; }
   for (const [key, min, max, message] of numericRanges) {
@@ -2267,6 +2491,34 @@ async function startRun() {
   if (config.select_budgets.trim()) {
     const budgets = config.select_budgets.split(',').map(value => value.trim());
     if (budgets.some(value => !/^\d+$/.test(value) || Number(value) <= 0)) { toast('Budget sweep must contain positive integers separated by commas.', true); return; }
+  }
+  const memoryPreflight = await refreshRulestVramEstimate(config);
+  if (memoryPreflight?.state === 'invalid_inputs') {
+    toast(memoryPreflight.message || 'RULEST input preflight failed. Correct the selected files/settings before launch.', true);
+    return;
+  }
+  if (memoryPreflight?.ok && memoryPreflight.primary?.input_errors?.length) {
+    toast(memoryPreflight.primary.input_errors.join(' '), true);
+    return;
+  }
+  if (memoryPreflight?.ok && memoryPreflight.primary?.hard_limit_exceeded) {
+    const p = memoryPreflight.primary;
+    toast(`Cannot launch: ${p.largest_known_allocation_name} (${formatVramBytes(p.largest_known_allocation_bytes)}) exceeds the device's single-allocation limit (${formatVramBytes(p.max_mem_alloc_bytes)}).`, true);
+    return;
+  }
+  if (memoryPreflight?.ok && (memoryPreflight.primary?.over_budget || memoryPreflight.primary?.candidate_allocation_exceeds_max)) {
+    const p = memoryPreflight.primary;
+    const reasons = [];
+    if (p.over_budget) {
+      const scenario = p.over_budget_expected ? 'expected' : 'conservative upper';
+      const scenarioBytes = p.over_budget_expected ? p.required_with_margin_bytes : (p.upper_required_with_margin_bytes || p.required_with_margin_bytes);
+      reasons.push(`The ${scenario} peak is ${formatVramBytes(scenarioBytes)}, above the 98% planning budget of ${formatVramBytes(p.usable_vram_bytes)} for ${p.device?.name || 'the selected GPU'}.`);
+    }
+    if (p.candidate_allocation_exceeds_max) {
+      reasons.push(`The largest estimated candidate buffer (${p.largest_estimated_allocation_name}: ${formatVramBytes(p.largest_estimated_allocation_bytes)}) may exceed the OpenCL single-allocation limit (${formatVramBytes(p.max_mem_alloc_bytes)}). Its exact size is not known until candidate generation.`);
+    }
+    const proceed = window.confirm(`${reasons.join('\n\n')}\n\nOther GPU workloads may cause allocation failure. Launch anyway?`);
+    if (!proceed) return;
   }
   $('start-run').disabled = true;
   resetLogView('Starting a new run', 'Engine output will appear here as soon as processing begins.');
@@ -2384,6 +2636,7 @@ async function detectDevices(silent = false) {
       list.append(option);
     });
     renderGpuDiagnostics(data);
+    scheduleRulestVramEstimate(100);
     if (!silent) {
       const gpuCount = (data.gpu_devices || []).length;
       toast(gpuCount ? `Detected ${gpuCount} OpenCL GPU(s).` : (data.message || 'No OpenCL GPU detected.'), !gpuCount);
@@ -2853,7 +3106,7 @@ function initializeApp() {
     });
   }
   $('token_strip').addEventListener('change', e => toggleStage('token', e.target.checked));
-  $('reset-defaults').addEventListener('click', () => { setDefaults(); updateAetherCorpusModeHint(); toast('All configuration values reset to defaults.'); });
+  $('reset-defaults').addEventListener('click', () => { setDefaults(); updateAetherCorpusModeHint(); scheduleRulestVramEstimate(100); toast('All configuration values reset to defaults.'); });
   $('advanced-trigger').addEventListener('click', () => {
     const btn = $('advanced-trigger'), open = btn.getAttribute('aria-expanded') !== 'true';
     btn.setAttribute('aria-expanded', String(open)); $('advanced-content').classList.toggle('open', open);
@@ -2932,6 +3185,12 @@ function initializeApp() {
   $('stop-run').addEventListener('click', () => controlRun('stop'));
   $('detect-devices').addEventListener('click', () => detectDevices(false));
   $('copy-gpu-report').addEventListener('click', copyGpuReport);
+  $('refresh-vram-estimate').addEventListener('click', () => refreshRulestVramEstimate());
+  ['input', 'change'].forEach((eventName) => {
+    $('tuning').addEventListener(eventName, (event) => {
+      if (event.target && event.target.matches('input, select, textarea')) scheduleRulestVramEstimate();
+    });
+  });
   $('logout-button').addEventListener('click', async () => {
     try { await apiPost('/api/auth/logout', {}); window.location.replace('/'); }
     catch (error) { toast(error.message, true); }

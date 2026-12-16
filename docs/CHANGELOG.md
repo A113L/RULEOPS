@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.8.8 — 2026-12-16
+
+- Increase the global GPU VRAM planning ceiling from 85% to 98% of reported device memory in RULEST and Rule Ranker, leaving 2% nominal headroom. Keep per-allocation checks, preflight warnings, and existing allocation-failure fallbacks; OpenCL-reported global memory is not a measurement of live free VRAM.
+- Update the live VRAM estimator, UI labels, runtime diagnostics, health endpoint, startup banner, and project version to 2.8.8.
+- Update regression tests to enforce the shared 98% budget in RULEST and Rule Ranker.
+
+## 2026-12-16
+
+### RULEST live VRAM estimator and launch preflight
+
+- Add a live Control Center memory estimator that refreshes when RULEST options, GPU selection, BASE/TARGET inputs, seed rules or user A-string payloads change; show expected and conservative upper peaks, the 98% planning budget, per-device usage, peak buffer breakdown, CELF batch capacity and input/candidate counts.
+- Scan selected BASE/TARGET wordlists using RULEST's actual Latin-1 normalization contract, preserving duplicate accepted entries and measuring packed payload bytes; scan A-string payload files with Stage-S UTF-8/whitespace/duplicate semantics and exact expanded rule counts.
+- Mirror RULEST's Bloom sizing, TARGET hash-table sizing, CELF batch/scratch sizing, BASE residency thresholds and extraction workspace formulas in a standalone estimator module. Mark generated candidate pools and driver-private allocations as estimates rather than presenting them as exact measurements.
+- Check known fixed OpenCL buffers against `CL_DEVICE_MAX_MEM_ALLOC_SIZE`, report the largest estimated candidate allocation separately, block launch for known fixed-buffer violations or invalid inputs, and request confirmation when the conservative VRAM budget or estimated per-buffer limit may be exceeded.
+- Re-run the same preflight on the server immediately before launch, include multi-GPU worst-device planning, expose OpenCL max-allocation diagnostics and account for optional experimental CELF lazy bitmap epoch buffers.
+- Add regression coverage for file scanning, RTX 3060 Ti / 45M TARGET sizing, per-allocation limits, multi-GPU selection, lazy bitmap buffers and UI launch preflight.
+
+### GPU-resident CELF TARGET hash-table construction
+
+- Move TARGET FNV-1a fingerprinting and indexed open-addressing insertion from NumPy/host RAM into OpenCL kernels using 32-bit atomic slot claims; preserve the existing SplitMix64 slot function and exact byte comparison during CELF lookup.
+- Build the occupied bitmap on-device and initialize the active bitmap with a device-to-device copy. Keep the slot-to-target and target-to-slot maps in VRAM instead of retaining table-sized host mirrors.
+- Gather winner target IDs and clear selected target IDs through GPU kernels; restore the active bitmap directly from the immutable GPU bitmap.
+- Continue uploading the packed TARGET byte payload and its source offsets/lengths from host memory; derived hash-table structures are now created and retained in VRAM.
+- Add OpenCL source regression checks for the GPU builder, bitmap generation, device-side maps and shared FNV-1a/SplitMix64 constants.
+
+### Configurable A-string count in Stage-2 random chains
+
+- Add a Control Center selector for one or two A-string atoms in Stage-2 random A-bearing chains; the default remains one to preserve existing behavior.
+- Add `--stage2-a-chain-max-a-strings` and `RULEST_STAGE2_A_CHAIN_MAX_A_STRINGS` (accepted values: `1` or `2`) and validate the setting in the web API.
+- When two are selected, rotate the pair across every possible chain-position combination, prefer distinct A-string atoms, and reserve the correct minimum operation cost for both A-string and ordinary positions. Depth-two chains may consist of two A-string atoms; explicit seed chains and standalone A-string candidates remain unchanged.
+- Add regression coverage for two-A-string chains, position coverage, depth-two behavior, CLI forwarding, and UI selection.
+
 ## 2026-12-09
 
 ### Stage-2 A-string position coverage and final export headers

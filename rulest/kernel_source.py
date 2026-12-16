@@ -885,6 +885,105 @@ __kernel void celf_compact_seen_bitmap(
     }}
 }}
 
+// Build CELF's indexed TARGET hash table entirely in device memory. The
+// slot-ID array is initialized to -1 before this kernel runs. A 32-bit CAS
+// claims each slot; the 64-bit FNV fingerprint and reverse target->slot map
+// are written by the winning work-item. Kernel completion is the publication
+// barrier before any lookup kernel consumes these arrays.
+__kernel void celf_build_target_hash_table(
+    __global const uchar *target_bytes,
+    __global const ulong *target_offsets,
+    __global const int *target_lengths,
+    __global ulong *target_hashes,
+    volatile __global int *slot_target_ids,
+    __global int *target_slots,
+    __global int *build_stats,
+    const int target_count,
+    const uint table_mask,
+    const int max_record_len)
+{{
+    uint target_id = (uint)get_global_id(0);
+    if (target_id >= (uint)target_count) return;
+    int record_len = target_lengths[target_id];
+    if (record_len <= 0 || record_len > max_record_len) return;
+
+    atomic_inc((volatile __global int *)(build_stats + 2)); // eligible rows
+    ulong offset = target_offsets[target_id];
+    ulong key = (ulong)14695981039346656037UL;
+    for (int i = 0; i < record_len; i++) {{
+        key ^= (ulong)target_bytes[offset + (ulong)i];
+        key *= (ulong)1099511628211UL;
+    }}
+
+    uint slot = (uint)(celf_mix64(key) & (ulong)table_mask);
+    for (uint probe = 0U; probe <= table_mask; probe++) {{
+        int previous = atomic_cmpxchg(
+            (volatile __global int *)(slot_target_ids + slot), -1, (int)target_id);
+        if (previous == -1) {{
+            target_hashes[slot] = key;
+            target_slots[target_id] = (int)slot;
+            atomic_inc((volatile __global int *)(build_stats + 0)); // inserted
+            return;
+        }}
+        slot = (slot + 1U) & table_mask;
+    }}
+    atomic_inc((volatile __global int *)(build_stats + 1)); // insertion failures
+}}
+
+// Derive the immutable occupied bitmap from the finished slot-ID table. One
+// work-item owns a complete 32-slot word, so no atomics are needed here.
+__kernel void celf_build_occupied_bitmap(
+    __global const int *slot_target_ids,
+    __global uint *occupied,
+    const int table_size,
+    const int bitmap_words)
+{{
+    int word_index = (int)get_global_id(0);
+    if (word_index >= bitmap_words) return;
+    uint bits = 0U;
+    uint base_slot = (uint)word_index * 32U;
+    for (uint bit = 0U; bit < 32U; bit++) {{
+        uint slot = base_slot + bit;
+        if (slot < (uint)table_size && slot_target_ids[slot] >= 0)
+            bits |= (1U << bit);
+    }}
+    occupied[word_index] = bits;
+}}
+
+// Map scored table slots back to original target IDs without keeping a
+// table-sized slot->ID mirror in host RAM.
+__kernel void celf_gather_target_ids(
+    __global const int *slot_target_ids,
+    __global const int *slots,
+    __global int *target_ids_out,
+    const int count,
+    const int table_size)
+{{
+    int gid = (int)get_global_id(0);
+    if (gid >= count) return;
+    int slot = slots[gid];
+    target_ids_out[gid] = (slot >= 0 && slot < table_size) ? slot_target_ids[slot] : -1;
+}}
+
+// Clear active bits by original target ID using the GPU-resident reverse map.
+__kernel void celf_clear_active_target_ids(
+    __global uint *active,
+    __global const int *target_slots,
+    __global const int *target_ids,
+    const int count,
+    const int target_count)
+{{
+    int gid = (int)get_global_id(0);
+    if (gid >= count) return;
+    int target_id = target_ids[gid];
+    if (target_id < 0 || target_id >= target_count) return;
+    int slot = target_slots[target_id];
+    if (slot < 0) return;
+    uint slot_u = (uint)slot;
+    uint mask = 1U << (slot_u & 31U);
+    atomic_and((volatile __global int *)(active + (slot_u >> 5)), (int)(~mask));
+}}
+
 __kernel void celf_clear_active_slots(
     __global uint *active, __global const int *slots, const int n_slots)
 {{

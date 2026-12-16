@@ -45,8 +45,12 @@ def _run_probe(command: str, args: list[str], timeout: int = 8) -> dict[str, Any
         return {"available": True, "path": executable, "output": f"Probe failed: {type(exc).__name__}: {exc}"}
 
 
-def collect_gpu_diagnostics() -> dict[str, Any]:
-    """Return structured diagnostics without raising on missing drivers/packages."""
+def collect_gpu_diagnostics(*, include_probes: bool = True) -> dict[str, Any]:
+    """Return structured diagnostics without raising on missing drivers/packages.
+
+    ``include_probes=False`` keeps live UI preflight requests quick by skipping
+    optional vendor CLI probes; OpenCL device/memory properties are still read.
+    """
     result: dict[str, Any] = {
         "system": platform.system(),
         "system_release": platform.release(),
@@ -100,6 +104,11 @@ def collect_gpu_diagnostics() -> dict[str, Any]:
                         vendor = _safe_info(device, cl, cl.device_info.VENDOR, getattr(device, "vendor", "Unknown vendor"))
                         units = _safe_info(device, cl, cl.device_info.MAX_COMPUTE_UNITS, None)
                         memory = _safe_info(device, cl, cl.device_info.GLOBAL_MEM_SIZE, None)
+                        max_alloc_key = getattr(cl.device_info, "MAX_MEM_ALLOC_SIZE", None)
+                        max_allocation = (
+                            _safe_info(device, cl, max_alloc_key, None)
+                            if max_alloc_key is not None else None
+                        )
                         entry = {
                             "index": len(result["devices"]),
                             "name": str(name),
@@ -108,6 +117,7 @@ def collect_gpu_diagnostics() -> dict[str, Any]:
                             "platform": platform_entry["name"],
                             "compute_units": int(units) if units is not None else None,
                             "global_memory_bytes": int(memory) if memory is not None else None,
+                            "max_mem_alloc_bytes": int(max_allocation) if max_allocation is not None else None,
                         }
                         result["devices"].append(entry)
                         result["gpu_count" if label == "GPU" else "cpu_count"] += 1
@@ -117,18 +127,18 @@ def collect_gpu_diagnostics() -> dict[str, Any]:
     # Extra probes are supporting evidence only; OpenCL enumeration remains the
     # source of truth for devices the engine can actually use.
     system = result["system"]
-    if system == "Windows":
+    if include_probes and system == "Windows":
         result["probes"]["nvidia-smi"] = _run_probe(
             "nvidia-smi", ["--query-gpu=name,driver_version", "--format=csv,noheader"]
         )
         result["probes"]["clinfo"] = _run_probe("clinfo", ["--list"])
-    elif system == "Linux":
+    elif include_probes and system == "Linux":
         result["probes"]["nvidia-smi"] = _run_probe(
             "nvidia-smi", ["--query-gpu=name,driver_version", "--format=csv,noheader"]
         )
         result["probes"]["clinfo"] = _run_probe("clinfo", ["--list"])
         result["probes"]["rocminfo"] = _run_probe("rocminfo", [], timeout=10)
-    elif system == "Darwin":
+    elif include_probes and system == "Darwin":
         result["probes"]["system_profiler"] = _run_probe(
             "system_profiler", ["SPDisplaysDataType"]
         )
@@ -176,8 +186,10 @@ def main() -> int:
     print(f"OpenCL platforms: {len(report['opencl_platforms'])}")
     for item in report["devices"]:
         mem = item["global_memory_bytes"]
-        mem_text = f", {mem / (1024 ** 3):.1f} GB" if mem else ""
-        print(f"  {item['index']}: {item['name']} ({item['type']}) - {item['vendor']}{mem_text}")
+        mem_text = f", {mem / (1024 ** 3):.1f} GiB" if mem else ""
+        alloc = item.get("max_mem_alloc_bytes")
+        alloc_text = f", max allocation {alloc / (1024 ** 3):.2f} GiB" if alloc else ""
+        print(f"  {item['index']}: {item['name']} ({item['type']}) - {item['vendor']}{mem_text}{alloc_text}")
     if report["opencl_error"]:
         print(f"OpenCL error: {report['opencl_error']}")
     print(f"\nSTATUS: {report['summary']}")

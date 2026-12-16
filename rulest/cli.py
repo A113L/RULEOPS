@@ -163,7 +163,9 @@ def main():
     stage2.add_argument('--stage2-a-chain-atom-limit', type=int, default=None, metavar='N',
                         help='Maximum A-string atoms sampled for random Stage-2 chain composition; 0 = all eligible atoms. Explicit seed-chain atoms are always retained. Default: 8192.')
     stage2.add_argument('--stage2-a-chain-fraction', type=float, default=None, metavar='P',
-                        help='Requested fraction of Stage-2 generation attempts reserved for a chain with an intermediate A-string atom (0.0–1.0; effective share is capped at 0.50). Default: 0.15.')
+                        help='Requested fraction of Stage-2 generation attempts reserved for a chain with A-string atom(s) (0.0–1.0; effective share is capped at 0.50). Default: 0.15.')
+    stage2.add_argument('--stage2-a-chain-max-a-strings', type=int, choices=(1, 2), default=None, metavar='N',
+                        help='Number of A-string atoms composed into reserved random Stage-2 chains: 1 or 2. Default: 1. Applies only to random A-bearing chains; explicit seed chains are unchanged.')
     sel = ap.add_argument_group('Rule Selection (post-processing)')
     sel.add_argument('-M', '--select-mode', choices=['frequency', 'greedy'], default='greedy',
                       help="greedy (default): CELF marginal-coverage selection against the real TARGET wordlist. "
@@ -237,6 +239,8 @@ def main():
         if not 0.0 <= args.stage2_a_chain_fraction <= 1.0:
             ap.error('--stage2-a-chain-fraction must be between 0.0 and 1.0')
         os.environ['RULEST_STAGE2_A_CHAIN_FRACTION'] = str(args.stage2_a_chain_fraction)
+    if args.stage2_a_chain_max_a_strings is not None:
+        os.environ['RULEST_STAGE2_A_CHAIN_MAX_A_STRINGS'] = str(args.stage2_a_chain_max_a_strings)
 
     if args.select_cost_profile is not None and not args.select_cost_profile.is_file():
         log_error(f"--select-cost-profile not found: {args.select_cost_profile}")

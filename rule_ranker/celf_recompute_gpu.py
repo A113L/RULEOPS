@@ -913,12 +913,12 @@ class _ResidentWordlistMixin:
     self._host_fallback_words_g = None.
     """
 
-    # Global GPU memory budget is aligned with RULEST: at most 85% of the
-    # reported device memory may be planned for GPU residency, leaving 15%
-    # headroom for the driver, display workload and other GPU processes.
-    # Actual allocations still have to succeed; on failure the wordlist
-    # transparently falls back to the host-resident upload path.
-    _GPU_RESIDENT_WORDLIST_FRACTION = 0.85
+    # Global GPU memory budget is aligned with RULEST: at most 98% of the
+    # reported device memory may be planned for GPU residency, leaving 2%
+    # nominal headroom for the driver, display workload and other GPU processes.
+    # OpenCL reports total rather than portable live-free memory. Actual allocations
+    # still have to succeed; on failure the wordlist falls back to host uploads.
+    _GPU_RESIDENT_WORDLIST_FRACTION = 0.98
 
     def _resident_chunk_words(self, total_words=None):
         """Choose a larger resident chunk without a preliminary wordlist pass.

@@ -106,6 +106,13 @@ def _gpu_worker_entry(device_spec, params, cmd_q, res_q, hb_q):
                     result = getattr(eng, name)
                 else:
                     fn = getattr(eng, method)
+                    if method == 'run_seed_extraction_pass' and kwargs.pop('_progress_events', False):
+                        def _forward_progress(count, phase):
+                            try:
+                                res_q.put(('__progress__', int(count), str(phase)))
+                            except Exception:
+                                pass
+                        kwargs['_progress_callback'] = _forward_progress
                     result = fn(*args, **kwargs)
                 res_q.put((call_id, 'ok', result))
             except Exception as e:
@@ -163,6 +170,7 @@ class ProcessEngineProxy:
         self._compiled = False
         self._rules_ready = False
         self._last_heartbeat = None
+        self._progress_callback = None
         self._hb_drain_stop = None
         self._hb_drain_thread = None
 
@@ -212,8 +220,11 @@ class ProcessEngineProxy:
         def _drain():
             while not stop_evt.is_set():
                 try:
-                    self._hb_q.get(timeout=1.0)
-                    self._last_heartbeat = time.time()
+                    heartbeat = self._hb_q.get(timeout=1.0)
+                    self._last_heartbeat = (
+                        float(heartbeat) if isinstance(heartbeat, (int, float))
+                        else time.time()
+                    )
                 except Exception:
                     pass
         t = threading.Thread(target=_drain, daemon=True, name=f'hb-drain-{self.device_spec}')
@@ -296,6 +307,14 @@ class ProcessEngineProxy:
                     reply = None
                 if reply is not None:
                     tag, status, payload = reply
+                    if tag == '__progress__':
+                        callback = self._progress_callback
+                        if callback is not None:
+                            try:
+                                callback(int(status), str(payload))
+                            except Exception:
+                                pass
+                        continue
                     if tag != call_id:
                         continue  # stale reply from an earlier, since-abandoned call
                     if status == 'ok':
@@ -391,19 +410,33 @@ class ProcessEngineProxy:
         return result or Counter()
 
     def run_seed_extraction_pass(self, base_words, sbd, bloom_filter, phase1_rules, _silent=False,
-                                  _position=None, _label=None, extra_seed_chains=None):
-        return self._call(
-            'run_seed_extraction_pass', base_words, sbd, bloom_filter, phase1_rules,
-            _silent=_silent, _position=_position, _label=_label,
-            extra_seed_chains=extra_seed_chains,
-        ) or Counter()
+                                  _position=None, _label=None, extra_seed_chains=None,
+                                  max_depth=None, _stage_s_shard=(0, 1),
+                                  _progress_callback=None):
+        self._progress_callback = _progress_callback
+        try:
+            result = self._call(
+                'run_seed_extraction_pass', base_words, sbd, bloom_filter, phase1_rules,
+                _silent=_silent, _position=_position, _label=_label,
+                extra_seed_chains=extra_seed_chains, max_depth=max_depth,
+                _stage_s_shard=_stage_s_shard,
+                _progress_events=_progress_callback is not None,
+            )
+        finally:
+            self._progress_callback = None
+        # Preserve None so the coordinator can detect an incomplete GPU shard
+        # and retry through the compatibility path instead of silently
+        # accepting a partial Stage-S result.
+        return result if result is not None else None
 
     def process_all_words_chain_rules(self, base_words, rules, max_depth, bloom_filter,
                                        single_counter, seed_chains=None, prebuilt_sbd=None, _silent=False,
-                                       _position=None, _label=None):
+                                       _position=None, _label=None, _chain_gen_limits=None,
+                                       _generation_stream_id=0, _include_explicit=True):
         r = self._call('process_all_words_chain_rules', base_words, rules, max_depth, bloom_filter,
-                        single_counter, seed_chains=seed_chains, prebuilt_sbd=prebuilt_sbd, _silent=_silent,
-                        _position=_position, _label=_label)
+                        single_counter, seed_chains=seed_chains, prebuilt_sbd=None, _silent=_silent,
+                        _position=_position, _label=_label, _chain_gen_limits=_chain_gen_limits,
+                        _generation_stream_id=_generation_stream_id, _include_explicit=_include_explicit)
         if r is not None: self._compiled = True; self._bloom_ready = True; self._rules_ready = True
         return r or Counter()
 
@@ -417,9 +450,14 @@ class ProcessEngineProxy:
                            _position=_position, _label=_label) or Counter()
 
     def _run_chains_count_only(self, base_words, chains, desc="  CHAINS  ", _silent=False,
-                               _position=None, _label=None):
-        return self._call('_run_chains_count_only', base_words, chains, desc, _silent,
-                          _position=_position, _label=_label) or Counter()
+                               _position=None, _label=None, _reuse_base_cache=False):
+        kwargs = {'_position': _position, '_label': _label}
+        worker_base_words = base_words
+        if _reuse_base_cache:
+            kwargs['_reuse_base_cache'] = True
+            worker_base_words = []
+        return self._call('_run_chains_count_only', worker_base_words, chains, desc, _silent,
+                          **kwargs) or Counter()
 
     def set_base_words(self, words):
         # Stage-S and Stage-2 evaluation reuse the cached flattened copy in the

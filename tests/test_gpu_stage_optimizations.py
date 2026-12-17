@@ -6,6 +6,58 @@ from pathlib import Path
 import numpy as np
 
 
+def test_opencl_buffer_read_uses_host_array_size_without_byte_count(monkeypatch):
+    from types import SimpleNamespace
+
+    from rulest import gpu_engine as gpu_engine_module
+
+    calls = []
+
+    class FakeEvent:
+        def wait(self):
+            calls.append(("wait",))
+
+    def enqueue_copy(queue, host_array, device_buffer):
+        calls.append((queue, host_array, device_buffer))
+        host_array[:] = np.arange(host_array.size, dtype=host_array.dtype)
+        return FakeEvent()
+
+    monkeypatch.setattr(
+        gpu_engine_module, "cl",
+        SimpleNamespace(enqueue_copy=enqueue_copy),
+    )
+
+    queue = object()
+    device_buffer = object()
+    host_array = np.empty(7, dtype=np.uint32)
+    returned = gpu_engine_module._read_opencl_buffer(
+        queue, device_buffer, host_array,
+    )
+
+    assert returned is host_array
+    assert host_array.tolist() == list(range(7))
+    assert calls == [(queue, host_array, device_buffer), ("wait",)]
+
+
+def test_stage_s_and_stage2_partial_readbacks_use_host_sized_copies():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "rulest" / "gpu_engine.py").read_text(encoding="utf-8")
+
+    stage2_start = source.index("def _generate_and_count_stage2_batch(")
+    stage2_end = source.index("def _stage2_gpu_candidate_capacity(", stage2_start)
+    stage2_source = source[stage2_start:stage2_end]
+    assert stage2_source.count("_read_opencl_buffer(") == 3
+    assert "byte_count=" not in stage2_source
+
+    stage_s_start = source.index("def _run_stage_s_gpu_native(")
+    stage_s_end = source.find("\n    def ", stage_s_start + 5)
+    if stage_s_end < 0:
+        stage_s_end = len(source)
+    stage_s_source = source[stage_s_start:stage_s_end]
+    assert stage_s_source.count("_read_opencl_buffer(") == 3
+    assert "byte_count=" not in stage_s_source
+
+
 def test_chain_count_only_streams_bounded_slices_and_preserves_duplicate_keys():
     from rulest.gpu_engine import GPUEngine
 
@@ -139,8 +191,11 @@ def test_single_rule_kernel_accepts_word_start_and_chain_stages_route_to_count_o
     assert "int ri = (int)get_global_id(1);" in single_kernel
     assert "(global_x, global_y), (self.local_work_size, 1)" in gpu_engine
     assert "def _run_chains_count_only(" in gpu_engine
-    assert "counter = self._run_chains_count_only(base_words, multi" in gpu_engine
-    assert "counter = self._run_chains_count_only(base_words, chains" in gpu_engine
+    assert "for depth in d_levels:" in gpu_engine
+    assert "itertools.islice(iterator, chain_batch_size)" in gpu_engine
+    assert "def _process_stage2_gpu_native(" in gpu_engine
+    assert "self.kernel_stage2_generate.set_args(" in gpu_engine
+    assert "self.kernel_stage2_compact.set_args(" in gpu_engine
 
 
 def test_count_only_kernel_has_no_per_hit_text_output_buffer():
@@ -175,6 +230,16 @@ def test_remote_gpu_proxy_exposes_count_only_chain_sweep():
         ("_run_chains_count_only", ["base"], ["u c"], "  STAGE 2 ", False),
         {"_position": 1, "_label": "GPU1"},
     )]
+
+    proxy._call = lambda *args, **kwargs: calls.append((args, kwargs)) or expected
+    proxy._run_chains_count_only(
+        ["large-base"], ["u c"], "  SEED PASS ", False,
+        _reuse_base_cache=True,
+    )
+    assert calls[-1] == (
+        ("_run_chains_count_only", [], ["u c"], "  SEED PASS ", False),
+        {"_position": None, "_label": None, "_reuse_base_cache": True},
+    )
 
 
 def test_hot_gpu_kernels_use_in_place_buffers_and_2d_indexing():
@@ -303,3 +368,73 @@ def test_single_rule_kernel_profiling_counts_current_tile_without_reset(monkeypa
     assert profile.calls == 1
     assert profile.items == 14  # 7 BASE words × 2 rules in this tile
     assert reset_calls == []
+
+
+def test_stage2_gpu_candidate_capacity_respects_workspace_and_single_allocation_limits():
+    from rulest.gpu_engine import GPUEngine
+
+    engine = GPUEngine.__new__(GPUEngine)
+    engine._cached_free_vram = 256 * 1024 * 1024
+    engine._cached_max_alloc = 32 * 1024 * 1024
+    capacity = engine._stage2_gpu_candidate_capacity(2_000_000, 8)
+    assert 0 < capacity < 2_000_000
+
+    engine._cached_free_vram = 0
+    engine._cached_max_alloc = 0
+    assert engine._stage2_gpu_candidate_capacity(1234, 8) == 1234
+
+
+def test_gpu_native_generators_keep_candidate_expansion_off_the_host():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "rulest" / "kernel_source.py").read_text(encoding="utf-8")
+    engine = (root / "rulest" / "gpu_engine.py").read_text(encoding="utf-8")
+
+    a_start = source.index("__kernel void generate_a_string_rules_gpu(")
+    a_end = source.index("__kernel void find_a_string_rules_gpu(", a_start)
+    a_kernel = source[a_start:a_end]
+    assert "candidate >= npayloads * 37" in a_kernel
+    assert "position_code > 36 - payload_len" in a_kernel
+    assert "bloom_a_string(" in a_kernel
+
+    stage2_start = source.index("__kernel void generate_stage2_chains_gpu(")
+    stage2_end = source.index("__kernel void compact_stage2_positive_chains(", stage2_start)
+    stage2_kernel = source[stage2_start:stage2_end]
+    assert "atomic_cmpxchg(dedup_table + slot_index" in stage2_kernel
+    assert "persistent_sequences" in stage2_kernel
+    assert "stage2_pick_atom(" in stage2_kernel
+
+    assert "def _generate_and_count_stage2_batch(" in engine
+    assert "def _stage2_gpu_candidate_capacity(" in engine
+    assert "self.kernel_stage2_generate.set_args(" in engine
+    assert "self.kernel_stage2_compact.set_args(" in engine
+
+
+def test_multigpu_single_worker_streams_stage_s_batches_without_sending_full_sbd():
+    from types import SimpleNamespace
+    from rulest.multi_gpu import MultiGPUEngine
+
+    received = []
+    engine = SimpleNamespace(
+        bloom_buf=object(), program=object(), queue=None, disabled=False,
+        device=SimpleNamespace(name="NVIDIA test device"),
+        params={"CHAINS_PER_BATCH": 256},
+        prepare_atomic_rule_pool=lambda atoms: received.append(("pool", tuple(atoms))),
+        set_base_words=lambda _words: True,
+    )
+
+    def run_count(base_words, chains, desc, silent, **kwargs):
+        received.append(("batch", len(chains), kwargs.get("_reuse_base_cache")))
+        return Counter({"seed-hit": len(chains)})
+
+    engine._run_chains_count_only = run_count
+    multi = MultiGPUEngine({"CHAINS_PER_BATCH": 256})
+    multi.engines = [engine]
+
+    seeds = {2: {f"l ${index:03d}" for index in range(600)}}
+    result = multi.run_seed_extraction_pass(
+        ["base"], seeds, object(), ["l", "u"], extra_seed_chains=["l u"],
+    )
+
+    assert result == Counter({"seed-hit": 600})
+    assert [entry[1] for entry in received if entry[0] == "batch"] == [256, 256, 88]
+    assert all(entry[2] is True for entry in received if entry[0] == "batch")

@@ -37,6 +37,68 @@ from .tokenstrip_hashset import FlatHashSet64
 
 # 0 means no global rule-count cap; positive values remain optional user limits.
 DEFAULT_TOKEN_STRIP_MAX_RULES = 0
+_STAGE0_AUTO_WORKER_CAP = 8
+_STAGE0_RAM_PER_WORKER = 512 * 1024 * 1024
+
+
+def _stage0_available_memory_bytes():
+    """Return a conservative available-memory estimate, honoring cgroups."""
+    cgroup_available = None
+    for limit_path, current_path in (
+        ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
+        ("/sys/fs/cgroup/memory/memory.limit_in_bytes",
+         "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+    ):
+        try:
+            limit_text = open(limit_path, "r", encoding="ascii").read().strip()
+            current_text = open(current_path, "r", encoding="ascii").read().strip()
+            if limit_text != "max":
+                limit = int(limit_text)
+                current = int(current_text)
+                if 0 < limit < (1 << 60):
+                    cgroup_available = max(0, limit - current)
+                    break
+        except (OSError, ValueError):
+            continue
+
+    system_available = None
+    try:
+        system_available = (
+            int(os.sysconf("SC_AVPHYS_PAGES"))
+            * int(os.sysconf("SC_PAGE_SIZE"))
+        )
+    except (AttributeError, OSError, ValueError):
+        pass
+
+    if cgroup_available is not None and system_available is not None:
+        return min(cgroup_available, system_available)
+    return cgroup_available if cgroup_available is not None else system_available
+
+
+def resolve_token_strip_workers(requested=0):
+    """Resolve Stage-0 workers without oversubscribing RAM on large hosts.
+
+    An explicit positive value is honored. Automatic mode is capped at eight
+    workers and additionally limited by cgroup-aware available RAM.
+    """
+    requested = int(requested or 0)
+    if requested > 0:
+        return safe_worker_count(requested)
+
+    try:
+        cpu_count = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpu_count = mp.cpu_count()
+    cap = max(1, int(os.environ.get(
+        "RULEST_TOKEN_STRIP_AUTO_WORKERS", _STAGE0_AUTO_WORKER_CAP
+    )))
+    workers = max(1, min(int(cpu_count or 1), cap))
+    available = _stage0_available_memory_bytes()
+    if available is not None:
+        memory_workers = max(1, int(available // _STAGE0_RAM_PER_WORKER))
+        workers = min(workers, memory_workers)
+    return safe_worker_count(workers)
+
 
 # ---------------------------------------------------------------------------
 # Compact Bloom filter for base-wordlist membership (Stage 0 only)
@@ -691,7 +753,7 @@ def _generate_toggle_chain_seeds(max_depth):
 def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=4,
                               max_prefix_len=4, max_suffix_len=4, max_leet_ambiguity=3,
                               workers=0, chunk_size=0, bloom_mb=0, start_method=None,
-                              max_rules=DEFAULT_TOKEN_STRIP_MAX_RULES):
+                              max_rules=DEFAULT_TOKEN_STRIP_MAX_RULES, return_set=False):
     """Extract Stage-0 rules using shared-memory word and membership buffers.
 
     Target tasks contain only ``(start, stop)`` word-index ranges.  When the
@@ -705,11 +767,11 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
     """
     if max_depth <= 0:
         max_depth = MAX_HASHCAT_CHAIN
-    n_workers = safe_worker_count(workers or mp.cpu_count())
+    n_workers = resolve_token_strip_workers(workers)
     n_words = len(target_words)
     max_rules = max(0, int(max_rules))
     if n_words == 0:
-        return []
+        return set() if return_set else []
     if start_method is None:
         start_method = "fork" if hasattr(os, "fork") else "spawn"
     if chunk_size <= 0:
@@ -718,50 +780,22 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
     # large overshoot past the configured global rule budget.
     chunk_size = max(1, min(int(chunk_size), 512))
 
-    # The previous fast RULEST path used CPython's native set[str] for exact
-    # membership. Its hashing/probing runs in optimized C, whereas FlatHashSet64
-    # computes every FNV fingerprint in a Python character loop. On POSIX/fork,
-    # a native set is inherited copy-on-write by workers (no per-worker copy),
-    # so prefer it when there is enough headroom. Keep the compact shared table
-    # as the low-RAM and spawn-platform fallback.
+    # Prefer the loader's compact shared membership index for SharedWordList.
+    # Do NOT promote a large shared wordlist to ``set[str]`` automatically:
+    # that conversion temporarily keeps the packed corpus, its fingerprint
+    # table and millions of new Python string objects alive at once. The old
+    # host-wide SC_AVPHYS_PAGES heuristic also ignored cgroup/container limits
+    # and could therefore approve a conversion that exceeded the real RAM
+    # budget. Callers that deliberately provide a Python set still use it.
     existing_shared = getattr(base_set, "membership_index", None) if bloom_mb == 0 else None
     membership_from_base = existing_shared is not None
     membership_owned = False
     membership = None
-    native_set_budget_ok = False
-    if (bloom_mb == 0 and start_method == "fork" and os.name == "posix"
-            and not isinstance(base_set, FlatHashSet64)):
-        try:
-            available_pages = int(os.sysconf("SC_AVPHYS_PAGES"))
-            page_size = int(os.sysconf("SC_PAGE_SIZE"))
-            available_bytes = available_pages * page_size
-            # Approximate set slots + Python string objects + a safety reserve.
-            estimated_bytes = len(base_set) * 128 + 512 * 1024 * 1024
-            native_set_budget_ok = available_bytes >= estimated_bytes
-        except (AttributeError, OSError, ValueError):
-            native_set_budget_ok = False
 
     if (bloom_mb == 0 and isinstance(base_set, (set, frozenset))
             and (start_method == "fork" or len(base_set) <= 100_000)):
         membership = base_set
         mode_str = f"Python exact set ({len(membership):,} words)"
-    elif native_set_budget_ok:
-        try:
-            membership = set(base_set)
-            mode_str = f"Python exact set ({len(membership):,} words; fork/COW fast path)"
-        except MemoryError:
-            membership = None
-    if membership is not None:
-        # The loader's compact index is no longer needed once the native set
-        # has been built; free its shared segment before the worker pool starts.
-        if existing_shared is not None and membership is not existing_shared:
-            try:
-                existing_shared.close(unlink=True)
-            finally:
-                try:
-                    base_set.membership_index = None
-                except Exception:
-                    pass
     else:
         membership = existing_shared
         if membership is None and isinstance(base_set, FlatHashSet64) and bloom_mb == 0:
@@ -770,7 +804,10 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
             membership, mode_str = _build_membership(base_set, bloom_mb=bloom_mb)
             membership_owned = True
         elif isinstance(membership, FlatHashSet64):
-            mode_str = f"shared exact hash table ({len(membership):,} words, {membership.size_bytes / 1024 / 1024:.1f} MiB)"
+            mode_str = (
+                f"shared exact hash table ({len(membership):,} words, "
+                f"{membership.size_bytes / 1024 / 1024:.1f} MiB; no Python set expansion)"
+            )
         elif isinstance(membership, BloomFilter):
             mode_str = f"shared Bloom filter ({membership.size_bytes / 1024 / 1024:.1f} MiB)"
         else:
@@ -879,7 +916,9 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
                 base_set.membership_index = None
         worker_state.p0_worker_base_set = set()
 
-    return sorted(found) if max_rules <= 0 else sorted(found)[:max_rules]
+    if max_rules > 0 and len(found) > max_rules:
+        found = set(sorted(found)[:max_rules])
+    return found if return_set else sorted(found)
 
 def _log_token_strip_stats(n_words, rules, inject_sbd):
     if not rules:

@@ -518,9 +518,50 @@ __kernel void find_single_rules_gpu(
     if (!same && ol > 0 && bloom(bf, ow, ol)) atomic_inc(hit_counts + ri);
 }}
 
-// Dedicated Stage-S A-string path. The host pre-decodes each unique payload
-// once per batch; each work-item hashes the virtual BASE-prefix + payload +
-// BASE-suffix byte sequence directly without parsing or materializing output.
+// Dedicated Stage-S A-string path.
+// GPU-native Stage-S A-string expansion. Each row represents one payload
+// and each column represents one of its 36 positional insertions or append.
+// Invalid positions are rejected on-device, so the host no longer creates
+// one Python rule string (or position/index pair) for every payload position.
+__kernel void generate_a_string_rules_gpu(
+    __global const unsigned char *bw, __global const int *bo, __global const int *bl,
+    __global const unsigned char *payload_bytes,
+    __global const int *payload_offsets, __global const int *payload_lengths,
+    __global const uchar *bf, const int word_start, const int nw,
+    const int npayloads, __global volatile uint *hit_counts)
+{{
+    int wi = word_start + (int)get_global_id(0);
+    int candidate = (int)get_global_id(1);
+    if (wi >= word_start + nw || candidate >= npayloads * 37) return;
+
+    int payload_index = candidate / 37;
+    int position_code = candidate - payload_index * 37;
+    int payload_len = payload_lengths[payload_index];
+    if (payload_len <= 0 || payload_len > 31) return;
+
+    int wl = bl[wi];
+    if (wl <= 0 || wl + payload_len >= MAX_OUTPUT_LEN) return;
+    int insert_pos;
+    if (position_code == 36) {{
+        insert_pos = wl; // Hashcat 'z': append
+    }} else {{
+        // Positions 0..(36 - payload_len) keep the last inserted byte at
+        // or before index 35. Other position columns are invalid for this
+        // payload and never reach the Bloom test.
+        if (position_code > 36 - payload_len) return;
+        insert_pos = position_code;
+    }}
+
+    int base_offset = bo[wi];
+    int payload_offset = payload_offsets[payload_index];
+    if (bloom_a_string(
+        bf, bw, base_offset, wl, payload_bytes, payload_offset,
+        payload_len, insert_pos
+    )) atomic_inc(hit_counts + candidate);
+}}
+
+// Compatibility path for callers that already supply a pre-expanded A-rule
+// batch. New Stage-S runs use generate_a_string_rules_gpu above.
 __kernel void find_a_string_rules_gpu(
     __global const unsigned char *bw, __global const int *bo, __global const int *bl,
     __global const unsigned char *payload_bytes,
@@ -547,6 +588,251 @@ __kernel void find_a_string_rules_gpu(
             bf, bw, base_offset, wl, payload_bytes, payload_offset,
             payload_len, insert_pos
         )) atomic_inc(hit_counts + ri);
+    }}
+}}
+
+// Compact device-side random chain generation for Stage 2. Atom lists are
+// grouped by operation cost and accompanied by cumulative bucket offsets,
+// allowing each work-item to sample uniformly from atoms that fit the
+// remaining Hashcat 31-operation budget without scanning the full pool.
+inline uint stage2_rng_next(__private uint *state) {{
+    uint value = *state;
+    value ^= value << 13;
+    value ^= value >> 17;
+    value ^= value << 5;
+    if (value == 0U) value = 0xA341316CU;
+    *state = value;
+    return value;
+}}
+
+inline int stage2_pick_atom(
+    __global const int *atoms,
+    __global const int *prefix,
+    const int max_cost,
+    __private uint *state,
+    __private int *picked_cost)
+{{
+    int cap = max_cost;
+    if (cap > 31) cap = 31;
+    if (cap < 1) return -1;
+    int eligible = prefix[cap];
+    if (eligible <= 0) return -1;
+    uint draw = stage2_rng_next(state) % (uint)eligible;
+    int low = 1, high = cap;
+    while (low < high) {{
+        int middle = (low + high) >> 1;
+        if (prefix[middle] > (int)draw) high = middle;
+        else low = middle + 1;
+    }}
+    int before = (low > 1) ? prefix[low - 1] : 0;
+    *picked_cost = low;
+    return atoms[before + ((int)draw - before)];
+}}
+
+__kernel void generate_stage2_chains_gpu(
+    __global const int *ordinary_atoms, __global const int *ordinary_prefix,
+    __global const int *a_atoms, __global const int *a_prefix,
+    __global const int *hot_atoms, __global const int *hot_prefix,
+    __global const int *hot_a_atoms, __global const int *hot_a_prefix,
+    __global const int *all_atoms, __global const int *all_prefix,
+    __global const int *rule_lengths,
+    const int depth, const int max_depth, const int candidate_count,
+    const int max_a_atoms, const float a_fraction, const int hot_attempts,
+    const uint seed, const int ordinary_count, const int a_count,
+    const int all_count, const int hot_count, const int hot_a_count,
+    const int min_ordinary_cost, const int min_a_cost,
+    __global volatile uint *dedup_table, const int dedup_table_size,
+    __global volatile uint *unique_count, const int persistent_capacity,
+    __global int *persistent_sequences, __global int *persistent_depths,
+    __global int *out_sequences, __global int *out_depths)
+{{
+    int gid = (int)get_global_id(0);
+    if (gid >= candidate_count) return;
+    out_depths[gid] = 0;
+    __global int *row = out_sequences + (long)gid * max_depth;
+    for (int slot = 0; slot < max_depth; slot++) row[slot] = -1;
+    if (depth < 1 || depth > max_depth || all_count <= 0) return;
+
+    uint state = seed ^ ((uint)(gid + 1) * 0x9E3779B9U) ^ ((uint)depth * 0x85EBCA6BU);
+    if (state == 0U) state = 0xC2B2AE35U;
+
+    int requested_a = max_a_atoms;
+    if (requested_a > depth) requested_a = depth;
+    if (requested_a > a_count) requested_a = a_count;
+    int force_a = 0;
+    if (depth >= 2 && requested_a > 0 &&
+        (ordinary_count > 0 || requested_a == depth)) {{
+        float fraction = a_fraction;
+        if (fraction < 0.0f) fraction = 0.0f;
+        if (fraction > 0.5f) fraction = 0.5f;
+        float draw_fraction = (float)(stage2_rng_next(&state) & 0x00FFFFFFU) / 16777216.0f;
+        force_a = draw_fraction < fraction;
+    }}
+
+    int a_pos0 = -1, a_pos1 = -1;
+    if (force_a && requested_a == 1) {{
+        a_pos0 = gid % depth;
+    }} else if (force_a && requested_a >= 2) {{
+        int combinations = (depth * (depth - 1)) / 2;
+        int selected = gid % combinations;
+        for (int first = 0; first < depth - 1 && a_pos0 < 0; first++) {{
+            int row_count = depth - first - 1;
+            if (selected < row_count) {{
+                a_pos0 = first;
+                a_pos1 = first + 1 + selected;
+            }} else selected -= row_count;
+        }}
+    }}
+
+    int sampler_uses_ordinary = ordinary_count > 0;
+    int sampler_min_cost = sampler_uses_ordinary ? min_ordinary_cost : min_a_cost;
+    int hot_position = -1;
+    int hot_a_position = -1;
+    if (gid < hot_attempts && force_a && hot_a_count > 0) hot_a_position = a_pos0;
+    if (gid < hot_attempts && hot_count > 0) {{
+        int ordinary_slots = depth - (force_a ? requested_a : 0);
+        if (ordinary_slots > 0) {{
+            int selected_slot = (int)(stage2_rng_next(&state) % (uint)ordinary_slots);
+            for (int slot = 0; slot < depth; slot++) {{
+                int is_a_slot = force_a && (slot == a_pos0 || slot == a_pos1);
+                if (!is_a_slot) {{
+                    if (selected_slot == 0) {{ hot_position = slot; break; }}
+                    selected_slot--;
+                }}
+            }}
+        }}
+    }}
+
+    int remaining = 31;
+    int serialized_len = 0;
+    int selected_a0 = -1, selected_a1 = -1;
+    for (int slot = 0; slot < depth; slot++) {{
+        int is_a_slot = force_a && (slot == a_pos0 || slot == a_pos1);
+        int future_a = 0;
+        if (force_a) {{
+            if (a_pos0 > slot) future_a++;
+            if (a_pos1 > slot) future_a++;
+        }}
+        int slots_after = depth - slot - 1;
+        int future_ordinary = slots_after - future_a;
+        int reserve;
+        int atom = -1;
+        int atom_cost = 0;
+
+        if (is_a_slot) {{
+            reserve = future_a * min_a_cost + future_ordinary * min_ordinary_cost;
+            int cap = remaining - reserve;
+            for (int retry = 0; retry < 17; retry++) {{
+                if (slot == hot_a_position && hot_a_count > 0)
+                    atom = stage2_pick_atom(hot_a_atoms, hot_a_prefix, cap, &state, &atom_cost);
+                else
+                    atom = stage2_pick_atom(a_atoms, a_prefix, cap, &state, &atom_cost);
+                if (atom < 0 || (atom != selected_a0 && atom != selected_a1)) break;
+            }}
+        }} else {{
+            if (force_a) reserve = future_a * min_a_cost + future_ordinary * min_ordinary_cost;
+            else reserve = slots_after * sampler_min_cost;
+            int cap = remaining - reserve;
+            if (slot == hot_position) {{
+                atom = stage2_pick_atom(hot_atoms, hot_prefix, cap, &state, &atom_cost);
+                if (atom < 0) {{
+                    if (sampler_uses_ordinary)
+                        atom = stage2_pick_atom(ordinary_atoms, ordinary_prefix, cap, &state, &atom_cost);
+                    else
+                        atom = stage2_pick_atom(all_atoms, all_prefix, cap, &state, &atom_cost);
+                }}
+            }} else {{
+                if (sampler_uses_ordinary)
+                    atom = stage2_pick_atom(ordinary_atoms, ordinary_prefix, cap, &state, &atom_cost);
+                else
+                    atom = stage2_pick_atom(all_atoms, all_prefix, cap, &state, &atom_cost);
+            }}
+        }}
+        if (atom < 0 || atom_cost < 1 || atom_cost > remaining) return;
+        if (slot > 0) serialized_len++;
+        serialized_len += rule_lengths[atom];
+        if (serialized_len > MAX_CHAIN_STRING_LEN - 1) return;
+        row[slot] = atom;
+        remaining -= atom_cost;
+        if (is_a_slot) {{
+            if (selected_a0 < 0) selected_a0 = atom;
+            else selected_a1 = atom;
+        }}
+    }}
+    out_depths[gid] = depth;
+
+    // Device-side open-addressing deduplication. The table stores a global
+    // persistent-row index, so comparisons remain valid across generator
+    // launches. 0 means empty; UINT_MAX is a short-lived insertion lock.
+    mem_fence(CLK_GLOBAL_MEM_FENCE);
+    uint hash = 2166136261U ^ (uint)depth;
+    for (int slot = 0; slot < depth; slot++) {{
+        hash ^= (uint)row[slot];
+        hash *= 16777619U;
+    }}
+    if (hash == 0U) hash = 1U;
+    uint slot_index = hash & (uint)(dedup_table_size - 1);
+    int inserted = 0;
+    for (int probe = 0; probe < dedup_table_size; probe++) {{
+        uint previous = atomic_cmpxchg(dedup_table + slot_index, 0U, 0xFFFFFFFFU);
+        if (previous == 0U) {{
+            uint persistent_index = atomic_inc(unique_count);
+            if (persistent_index >= (uint)persistent_capacity) {{
+                atomic_xchg(dedup_table + slot_index, 0U);
+                out_depths[gid] = 0;
+                return;
+            }}
+            persistent_depths[persistent_index] = depth;
+            for (int slot = 0; slot < max_depth; slot++) {{
+                persistent_sequences[(long)persistent_index * max_depth + slot] =
+                    (slot < depth) ? row[slot] : -1;
+            }}
+            mem_fence(CLK_GLOBAL_MEM_FENCE);
+            atomic_xchg(dedup_table + slot_index, persistent_index + 1U);
+            inserted = 1;
+            break;
+        }}
+        if (previous == 0xFFFFFFFFU) {{
+            // Another work-item owns this slot. Wait until it publishes its
+            // persistent row before comparing the actual full sequence.
+            do {{ previous = atomic_add(dedup_table + slot_index, 0U); }}
+            while (previous == 0xFFFFFFFFU);
+        }}
+        if (previous != 0U) {{
+            int previous_index = (int)previous - 1;
+            int equal = previous_index >= 0 && persistent_depths[previous_index] == depth;
+            for (int slot = 0; slot < depth && equal; slot++) {{
+                if (persistent_sequences[(long)previous_index * max_depth + slot] != row[slot]) equal = 0;
+            }}
+            if (equal) {{
+                out_depths[gid] = 0;
+                return;
+            }}
+        }}
+        slot_index = (slot_index + 1U) & (uint)(dedup_table_size - 1);
+    }}
+    if (!inserted) out_depths[gid] = 0;
+}}
+
+// Compact only Bloom-positive, deduplicated candidates before the small D2H
+// transfer. The host never receives the full generated Stage-2 candidate set.
+__kernel void compact_stage2_positive_chains(
+    __global const int *sequences, __global const int *depths,
+    __global const int *hit_counts, const int candidate_count,
+    const int max_depth, __global int *compact_sequences,
+    __global int *compact_depths, __global int *compact_counts,
+    __global volatile uint *compact_count)
+{{
+    int gid = (int)get_global_id(0);
+    if (gid >= candidate_count || depths[gid] <= 0 || hit_counts[gid] <= 0) return;
+    uint output_index = atomic_inc(compact_count);
+    if (output_index >= (uint)candidate_count) return;
+    int depth = depths[gid];
+    compact_depths[output_index] = depth;
+    compact_counts[output_index] = hit_counts[gid];
+    for (int slot = 0; slot < max_depth; slot++) {{
+        compact_sequences[(long)output_index * max_depth + slot] =
+            (slot < depth) ? sequences[(long)gid * max_depth + slot] : -1;
     }}
 }}
 
@@ -589,6 +875,181 @@ __kernel void find_rule_chains_gpu(
             foundw[idx] = wi;
         }}
     }}
+}}
+
+// Deterministic Stage-S Cartesian family expansion.  The host supplies only
+// per-slot token choices and compact descriptor metadata; this kernel maps a
+// candidate ordinal to its exact atom-index sequence without constructing any
+// Python rule strings or materializing the Cartesian products in host RAM.
+__kernel void generate_stage_s_seed_batch_gpu(
+    __global const int *choice_values,
+    __global const int *slot_choice_offsets,
+    __global const int *slot_choice_counts,
+    __global const int *descriptor_slot_offsets,
+    __global const int *descriptor_depths,
+    __global const ulong *descriptor_prefix,
+    const int descriptor_count, const ulong candidate_start, const ulong candidate_stride,
+    const int candidate_count, const int max_depth,
+    __global const int *rule_lengths,
+    __global int *out_sequences, __global int *out_depths)
+{{
+    int gid = (int)get_global_id(0);
+    if (gid >= candidate_count) return;
+    __global int *row = out_sequences + (long)gid * max_depth;
+    for (int slot = 0; slot < max_depth; slot++) row[slot] = -1;
+    out_depths[gid] = 0;
+
+    ulong candidate = candidate_start + (ulong)gid * candidate_stride;
+    int low = 0, high = descriptor_count;
+    while (low < high) {{
+        int mid = low + ((high - low) >> 1);
+        if (descriptor_prefix[mid + 1] <= candidate) low = mid + 1;
+        else high = mid;
+    }}
+    int descriptor = low;
+    if (descriptor >= descriptor_count) return;
+
+    int depth = descriptor_depths[descriptor];
+    if (depth < 1 || depth > max_depth) return;
+    ulong ordinal = candidate - descriptor_prefix[descriptor];
+    int first_slot = descriptor_slot_offsets[descriptor];
+    int serialized_len = depth - 1;
+    for (int slot = 0; slot < depth; slot++) {{
+        int slot_index = first_slot + slot;
+        int radix = slot_choice_counts[slot_index];
+        if (radix <= 0) return;
+        int selected = (int)(ordinal % (ulong)radix);
+        ordinal /= (ulong)radix;
+        int atom = choice_values[slot_choice_offsets[slot_index] + selected];
+        if (atom < 0) return;
+        serialized_len += rule_lengths[atom];
+        row[slot] = atom;
+    }}
+    // Match the source rule-line bound before it reaches the chain kernel.
+    if (serialized_len > MAX_CHAIN_STRING_LEN - 1) {{
+        for (int slot = 0; slot < max_depth; slot++) row[slot] = -1;
+        return;
+    }}
+    out_depths[gid] = depth;
+}}
+
+// Date and extended date/special families (Stage-S E/Q). The host uploads
+// only a compact table of unique numeric date values and a few family
+// descriptors. Each work-item expands one date/option tuple directly into
+// atomic rule indices, keeping the large candidate inventory on the device.
+__kernel void generate_stage_s_date_batch_gpu(
+    __global const uchar *date_digits,
+    __global const int *descriptor_date_starts,
+    __global const int *descriptor_date_counts,
+    __global const int *descriptor_date_lengths,
+    __global const int *descriptor_modes,
+    __global const int *descriptor_prefix_counts,
+    __global const int *descriptor_auxa_offsets,
+    __global const int *descriptor_auxa_counts,
+    __global const int *descriptor_auxb_offsets,
+    __global const int *descriptor_auxb_counts,
+    __global const ulong *descriptor_prefix,
+    __global const int *auxa_values,
+    __global const int *auxb_values,
+    __global const int *digit_prefix_ids,
+    __global const int *digit_suffix_ids,
+    __global const int *bracket_ids,
+    const int descriptor_count,
+    const ulong candidate_start,
+    const ulong candidate_stride,
+    const int candidate_count,
+    const int max_depth,
+    __global const int *rule_lengths,
+    __global int *out_sequences,
+    __global int *out_depths)
+{{
+    int gid = (int)get_global_id(0);
+    if (gid >= candidate_count) return;
+    __global int *row = out_sequences + (long)gid * max_depth;
+    for (int i = 0; i < max_depth; i++) row[i] = -1;
+    out_depths[gid] = 0;
+
+    ulong candidate = candidate_start + (ulong)gid * candidate_stride;
+    int low = 0, high = descriptor_count;
+    while (low < high) {{
+        int mid = low + ((high - low) >> 1);
+        if (descriptor_prefix[mid + 1] <= candidate) low = mid + 1;
+        else high = mid;
+    }}
+    int descriptor = low;
+    if (descriptor >= descriptor_count) return;
+
+    int date_count = descriptor_date_counts[descriptor];
+    int date_len = descriptor_date_lengths[descriptor];
+    int mode = descriptor_modes[descriptor];
+    int prefix_count = descriptor_prefix_counts[descriptor];
+    int auxa_count = descriptor_auxa_counts[descriptor];
+    int auxb_count = descriptor_auxb_counts[descriptor];
+    if (date_count <= 0 || date_len < 4 || date_len > 8 || auxa_count <= 0 || auxb_count <= 0) return;
+
+    ulong ordinal = candidate - descriptor_prefix[descriptor];
+    ulong options_per_date = (ulong)auxa_count * (ulong)auxb_count;
+    int date_offset = (int)(ordinal / options_per_date);
+    ulong option = ordinal % options_per_date;
+    if (date_offset < 0 || date_offset >= date_count) return;
+    int auxa_index = (int)(option / (ulong)auxb_count);
+    int auxb_index = (int)(option % (ulong)auxb_count);
+    int auxa = auxa_values[descriptor_auxa_offsets[descriptor] + auxa_index];
+    int auxb = auxb_values[descriptor_auxb_offsets[descriptor] + auxb_index];
+
+    int depth = date_len;
+    if (mode == 2 || mode == 3) depth += 1;
+    else if (mode == 10 || mode == 11 || mode == 12) depth += 2;
+    else if (mode == 4 || mode == 5) depth += prefix_count;
+    else if (mode >= 6 && mode <= 9) depth += 1;
+    if (depth < 2 || depth > max_depth) return;
+
+    int pos = 0;
+    if (mode == 2 || mode == 3 || mode == 11 || mode == 12) row[pos++] = auxa;
+    if (mode == 7 || mode == 9 || mode == 10) row[pos++] = auxa;
+    else if (mode == 12) row[pos++] = auxb;
+    if (mode == 4 || mode == 5) {{
+        for (int i = 0; i < prefix_count; i++) {{
+            int bit = (auxa >> i) & 1;
+            row[pos++] = bracket_ids[bit];
+        }}
+    }}
+
+    // Prefix-oriented forms reverse the date and use ^digit atoms.
+    int prefix_mode = (mode == 1 || mode == 3 || mode == 5 || mode == 7 || mode == 9 || mode == 12);
+    int date_index = descriptor_date_starts[descriptor] + date_offset;
+    for (int i = 0; i < date_len; i++) {{
+        int source_pos = prefix_mode ? (date_len - 1 - i) : i;
+        int digit = (int)date_digits[(long)date_index * 8 + source_pos];
+        if (digit < 0 || digit > 9) {{
+            for (int j = 0; j < max_depth; j++) row[j] = -1;
+            return;
+        }}
+        row[pos++] = prefix_mode ? digit_prefix_ids[digit] : digit_suffix_ids[digit];
+    }}
+
+    // Suffix/prefix special variants and the sampled Q6/Q7 combinations.
+    if (mode == 6 || mode == 8) row[pos++] = auxa;
+    else if (mode == 10 || mode == 11) row[pos++] = auxb;
+
+    if (pos != depth) {{
+        for (int j = 0; j < max_depth; j++) row[j] = -1;
+        return;
+    }}
+    int serialized_len = depth - 1;
+    for (int i = 0; i < depth; i++) {{
+        int atom = row[i];
+        if (atom < 0) {{
+            for (int j = 0; j < max_depth; j++) row[j] = -1;
+            return;
+        }}
+        serialized_len += rule_lengths[atom];
+    }}
+    if (serialized_len > MAX_CHAIN_STRING_LEN - 1) {{
+        for (int i = 0; i < max_depth; i++) row[i] = -1;
+        return;
+    }}
+    out_depths[gid] = depth;
 }}
 
 // Count-only variant for Stage S and Stage 2 exact verification.

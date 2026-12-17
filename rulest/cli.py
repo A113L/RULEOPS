@@ -12,7 +12,6 @@ import shutil
 import argparse
 import atexit
 import datetime
-import multiprocessing as mp
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -21,7 +20,7 @@ import numpy as np
 from . import state
 from .common import (
     print_banner, _print_controls, log_info, log_warn, log_error,
-    bold, cyan, green, yellow, red, dim, _kb, safe_worker_count, set_global_seed,
+    bold, cyan, green, yellow, red, dim, _kb, set_global_seed,
     MAX_HASHCAT_CHAIN, BUILTIN_PROBES, EarlyExitRequested, split_rule_chain,
     HashcatRuleValidator, is_aggressive_truncation_rule,
 )
@@ -31,7 +30,7 @@ from .a_string_family import (
     DEFAULT_STAGE_S_A_STRING_MAX_RULES,
     load_a_string_payload_file,
 )
-from .token_strip import DEFAULT_TOKEN_STRIP_MAX_RULES
+from .token_strip import DEFAULT_TOKEN_STRIP_MAX_RULES, resolve_token_strip_workers
 from .multi_gpu import MultiGPUEngine
 from .minimize import minimize_by_signature
 from .selection import select_rules_by_marginal_coverage
@@ -149,7 +148,8 @@ def main():
     pt.add_argument('--token-strip-max-prefix', type=int, default=4)
     pt.add_argument('--token-strip-max-suffix', type=int, default=4)
     pt.add_argument('--token-strip-min-leet-amb', type=int, default=3)
-    pt.add_argument('--token-strip-workers', type=int, default=0)
+    pt.add_argument('--token-strip-workers', type=int, default=0,
+                    help='Worker processes (0 = automatic; Stage 0 auto mode is capped at 8 and by available RAM).')
     pt.add_argument('--token-strip-chunk-size', type=int, default=0)
     pt.add_argument('--token-strip-max-rules', type=int, default=DEFAULT_TOKEN_STRIP_MAX_RULES, metavar='N',
                     help='Optional maximum unique ordinary Stage-0 Token-Strip rules; 0 (default) means unlimited. A-string candidates are generated separately in Stage S.')
@@ -380,7 +380,7 @@ def main():
             bloom_desc = 'auto'
         else:
             bloom_desc = f'{bloom_desc}MB'
-        log_info(f"  {bold(cyan('STAGE 0'))}  : {green('enabled')} — CPU exact-match (core+insert)  min-stem={args.token_strip_min_stem}  prefix={args.token_strip_max_prefix}  suffix={args.token_strip_max_suffix}  leet-amb={args.token_strip_min_leet_amb}  workers={safe_worker_count(args.token_strip_workers or mp.cpu_count())}  bloom={bloom_desc}  {_inj}  {_EXCL}")
+        log_info(f"  {bold(cyan('STAGE 0'))}  : {green('enabled')} — CPU exact-match (core+insert)  min-stem={args.token_strip_min_stem}  prefix={args.token_strip_max_prefix}  suffix={args.token_strip_max_suffix}  leet-amb={args.token_strip_min_leet_amb}  workers={resolve_token_strip_workers(args.token_strip_workers)}  bloom={bloom_desc}  {_inj}  {_EXCL}")
     else:
         log_info(f"  {bold(dim('STAGE 0'))}  : {red('disabled')}")
 

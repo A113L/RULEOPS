@@ -354,6 +354,23 @@ def _fmt_speed(n, unit="combos"):
     if n >= 1_000: return f"{n/1_000:.1f}K {unit}/s"
     return f"{n:.0f} {unit}/s"
 
+def _stage_s_speed_postfix(processed_chains, base_words, elapsed):
+    """Return Stage-S candidate and BASE×candidate throughput fields.
+
+    ``processed_chains`` counts fully completed candidate chains. Each chain
+    is tested against every BASE word, so ``spd`` reports actual BASE×chain
+    comparisons per second rather than Bloom-positive hits per second.
+    """
+    elapsed = max(float(elapsed), 1e-9)
+    processed_chains = max(0, int(processed_chains))
+    base_words = max(0, int(base_words))
+    combos_per_second = (processed_chains * base_words) / elapsed
+    chains_per_second = processed_chains / elapsed
+    return {
+        "spd": green(_fmt_speed(combos_per_second)),
+        "chains/s": _fmt_speed(chains_per_second, "chains"),
+    }
+
 def log_info(msg): print(msg)
 def log_debug(msg):
     if state.VERBOSE: print(f"{dim('[dbg]')} {msg}")

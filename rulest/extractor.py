@@ -7,7 +7,7 @@ family), and Stage 2 (rule-chain GPU search) into one
 """
 import time
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 
 from . import worker_state, state
 from .common import (
@@ -153,8 +153,11 @@ class GPUExtractor:
             return _validated_counts()
         rules = self.rules_gen.generate_gpu_compatible_rules()
         ts_singles = []
-        ts_chains = []
-        ts_sbd = defaultdict(set)
+        # Keep Stage-0 multi-rule seeds in one membership structure. The old
+        # ts_chains list + per-depth ts_sbd sets duplicated references to the
+        # same rule strings and inflated the Stage-0 peak on large corpora.
+        s0_chain_set = set()
+        topn_seed_chains = []
         builtin_set = set(rules)
         all_seeds = self.load_seed_rules()
         self._custom_seeds_snapshot = set(all_seeds)
@@ -182,21 +185,25 @@ class GPUExtractor:
                                                    workers=self.token_strip_workers,
                                                    chunk_size=self.token_strip_chunk_size,
                                                    bloom_mb=self.token_strip_bloom_mb,
-                                                   max_rules=self.token_strip_max_rules)
+                                                   max_rules=self.token_strip_max_rules,
+                                                   return_set=True)
                 if _kb.poll():
                     log_warn("[S0] Early exit — skipping later stages after preserving completed Stage 0 work")
                     stage_profiler.note("STAGE 0 — Token-Strip", extra="partial: early exit")
                     return _validated_counts()
                 for r in ts_all:
                     d = len(split_rule_chain(r))
-                    if d==1: ts_singles.append(r)
+                    if d == 1:
+                        ts_singles.append(r)
+                    elif 2 <= d <= self.user_max_depth:
+                        s0_chain_set.add(r)
                     else:
-                        if d <= self.user_max_depth:
-                            ts_chains.append(r)
-                            ts_sbd[d].add(r)
-                        else:
-                            log_debug(f"[S0] Dropping chain depth {d} > user max depth {self.user_max_depth}: {r}")
+                        log_debug(f"[S0] Dropping chain depth {d} > user max depth {self.user_max_depth}: {r}")
                 _log_token_strip_stats(len(target_words), ts_all, inject_sbd=self.builtin_seeds)
+                # Release the complete Stage-0 result set as soon as its rules
+                # have been partitioned; downstream stages retain only the
+                # singles list and unique multi-chain set they actually need.
+                del ts_all
                 if self.user_max_depth >= 2:
                     toggle_max_depth = min(12, self.user_max_depth)
                     toggle = _generate_toggle_chain_seeds(toggle_max_depth)
@@ -204,15 +211,22 @@ class GPUExtractor:
                         if _kb.poll():
                             break
                         d = len(split_rule_chain(tc))
-                        if d>=2 and d <= self.user_max_depth:
-                            ts_chains.append(tc)
-                            ts_sbd.setdefault(d,set()).add(tc)
-                            n_s0_chains_to_stage2 += 1
+                        if 2 <= d <= self.user_max_depth:
+                            s0_chain_set.add(tc)
                 ts_extra_singles = [r for r in ts_singles if r not in builtin_set]
-                if ts_chains:
-                    all_seeds = list(all_seeds) + ts_chains
-                n_s0_chains_to_stage2 += len(ts_chains)
+                if s0_chain_set:
+                    # No intermediate ts_chains list or per-depth defaultdict.
+                    all_seeds.extend(s0_chain_set)
+                n_s0_chains_to_stage2 = len(s0_chain_set)
                 _s0t.set_count(len(target_words))
+
+        if self.token_strip:
+            log_info(
+                f"[PIPELINE] STAGE 0 complete: {len(ts_singles):,} single-rule candidates, "
+                f"{len(s0_chain_set):,} unique multi-rule chains; next: GPU initialization / Bloom build"
+            )
+        else:
+            log_info("[PIPELINE] STAGE 0 disabled; proceeding to GPU initialization / Bloom build")
 
         if _kb.poll():
             log_warn("[QUIT] Stage 0 finished at a safe boundary — skipping GPU stages")
@@ -228,32 +242,36 @@ class GPUExtractor:
             and self.device_spec != 'all'
             and ',' in self.device_spec
         )
-        if self.device_spec == 'all' or is_explicit_multi:
-            if is_explicit_multi:
-                # User (or the RCR GUI) passed an explicit comma-separated
-                # device list, e.g. "--device 0,1". Use exactly those specs
-                # instead of auto-discovering every GPU on the system.
-                specs = [s.strip() for s in self.device_spec.split(',') if s.strip()]
-                if not specs:
-                    log_error(f"[GPU]  No valid device IDs parsed from '{self.device_spec}'"); return all_counts
-            else:
-                gpu_devs = get_all_gpu_only_devices()
-                if not gpu_devs:
-                    log_error("[GPU]  No GPU devices found for --device all"); return all_counts
-                all_devs = get_all_devices()
-                specs = [str(i) for i, (_p, d) in enumerate(all_devs) if d in gpu_devs]
-            if len(specs) > 1:
-                self.gpu_engine = MultiGPUEngine(self.params)
-                if not self.gpu_engine.initialize_gpu(specs):
-                    return all_counts
+        line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
+        log_info("[PIPELINE] Preparing OpenCL device context(s)")
+        with ActivityHeartbeat("[GPU] Initializing OpenCL device(s)", interval=1.0, line_mode=line_mode):
+            if self.device_spec == 'all' or is_explicit_multi:
+                if is_explicit_multi:
+                    # User (or the RCR GUI) passed an explicit comma-separated
+                    # device list, e.g. "--device 0,1". Use exactly those specs
+                    # instead of auto-discovering every GPU on the system.
+                    specs = [s.strip() for s in self.device_spec.split(',') if s.strip()]
+                    if not specs:
+                        log_error(f"[GPU]  No valid device IDs parsed from '{self.device_spec}'"); return all_counts
+                else:
+                    gpu_devs = get_all_gpu_only_devices()
+                    if not gpu_devs:
+                        log_error("[GPU]  No GPU devices found for --device all"); return all_counts
+                    all_devs = get_all_devices()
+                    specs = [str(i) for i, (_p, d) in enumerate(all_devs) if d in gpu_devs]
+                if len(specs) > 1:
+                    self.gpu_engine = MultiGPUEngine(self.params)
+                    if not self.gpu_engine.initialize_gpu(specs):
+                        return all_counts
+                else:
+                    self.gpu_engine = GPUEngine(self.params)
+                    if not self.gpu_engine.initialize_gpu(specs[0] if specs else None):
+                        return all_counts
             else:
                 self.gpu_engine = GPUEngine(self.params)
-                if not self.gpu_engine.initialize_gpu(specs[0] if specs else None):
+                if not self.gpu_engine.initialize_gpu(self.device_spec):
                     return all_counts
-        else:
-            self.gpu_engine = GPUEngine(self.params)
-            if not self.gpu_engine.initialize_gpu(self.device_spec):
-                return all_counts
+        log_info("[PIPELINE] OpenCL device context ready; preparing TARGET Bloom filter")
         if _kb.poll():
             log_warn("[QUIT] GPU initialized — stopping before bloom-filter preparation")
             return _validated_counts()
@@ -286,28 +304,28 @@ class GPUExtractor:
                 log_info(
                     f"[TOPN]   Analysing {len(sample):,} target passwords → up to {max_seeds_label} seeds ({budget_mode} budget)"
                 )
-                topn_raw = generate_seeds(
-                    sample,
-                    max_seeds=self.topn_max_seeds,
-                    complementary=self.topn_complementary,
-                    adaptive=self.topn_adaptive,
-                    pcfg_profile=self.topn_profile,
-                )
+                line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
+                with ActivityHeartbeat(
+                    f"[TOPN] Analysing {len(sample):,} target words and generating seed candidates",
+                    interval=1.0, line_mode=line_mode,
+                ):
+                    topn_raw = generate_seeds(
+                        sample,
+                        max_seeds=self.topn_max_seeds,
+                        complementary=self.topn_complementary,
+                        adaptive=self.topn_adaptive,
+                        pcfg_profile=self.topn_profile,
+                    )
 
                 known = set(all_seeds)
                 known.update(ts_singles)
-                known.update(ts_chains)
-                for _d, _chains in ts_sbd.items():
-                    known.update(_chains)
                 known.update(builtin_set)
                 known.update(ts_extra_singles)
 
                 topn_new = []
                 n_dup_s0 = 0
                 n_dup_other = 0
-                s0_known = set(ts_singles) | set(ts_chains)
-                for _d, _chains in ts_sbd.items():
-                    s0_known.update(_chains)
+                s0_known = set(ts_singles) | s0_chain_set
                 for rule in topn_raw:
                     if rule in s0_known:
                         n_dup_s0 += 1
@@ -391,7 +409,7 @@ class GPUExtractor:
                             if inject_cap > 0 and n_chain >= inject_cap:
                                 n_chain_capped += 1
                                 continue
-                            ts_sbd[depth].add(rule)
+                            topn_seed_chains.append(rule)
                             all_seeds.append(rule)
                             topn_injected_set.add(rule)
                             n_chain += 1
@@ -410,10 +428,7 @@ class GPUExtractor:
             except Exception as exc:
                 log_warn(f"[TOPN]   In-memory generation failed: {exc}")
 
-        # Stage-0 chain set for Stage 2 accounting
-        s0_chain_set = set(ts_chains)
-        for _d, _chains in ts_sbd.items():
-            s0_chain_set.update(_chains)
+        # s0_chain_set was built once during Stage 0; no secondary buckets are needed.
 
         extra_seeds = [s for s in all_seeds if len(split_rule_chain(s)) <= 1]
         extra_valid = [s for s in extra_seeds if s not in builtin_set]
@@ -459,12 +474,18 @@ class GPUExtractor:
             log_warn("[QUIT] Skipping bloom-filter build")
             return _validated_counts()
         log_info("[GPU]  Building bloom filter on GPU …")
-        with stage_profiler.track("Bloom filter build", unit="word") as _bft:
-            if not self.gpu_engine.compile_kernel(): return all_counts
-            bloom_filter = self.gpu_engine.generate_bloom_filter_gpu(target_words)
-            self.gpu_engine.upload_bloom_filter(bloom_filter)
-            _bft.set_count(len(target_words))
-            self._note_gpu_phase("Bloom filter build")
+        line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
+        with ActivityHeartbeat(
+            "[GPU] Compiling extraction kernels and building TARGET Bloom filter",
+            interval=1.0, line_mode=line_mode,
+        ):
+            with stage_profiler.track("Bloom filter build", unit="word") as _bft:
+                if not self.gpu_engine.compile_kernel(): return all_counts
+                bloom_filter = self.gpu_engine.generate_bloom_filter_gpu(target_words)
+                self.gpu_engine.upload_bloom_filter(bloom_filter)
+                _bft.set_count(len(target_words))
+                self._note_gpu_phase("Bloom filter build")
+        log_info("[PIPELINE] TARGET Bloom filter is resident; handing off to STAGE 1")
 
         if _kb.poll():
             log_warn("[QUIT] Bloom filter ready — skipping Stage 1 and later stages")
@@ -480,6 +501,10 @@ class GPUExtractor:
             self._note_gpu_phase("STAGE 1 — Single Rule Search")
         t1 = time.time()
         all_counts.update(single)
+        log_info(
+            f"[PIPELINE] STAGE 1 complete: {len(single):,} unique Bloom-positive rules; "
+            "next: STAGE S seed extraction"
+        )
         if _kb.poll():
             log_warn("[QUIT] Stage 1 stopped at a safe batch boundary — saving its completed results")
             return _validated_counts()
@@ -492,6 +517,7 @@ class GPUExtractor:
         stage_s_has_work = self.builtin_seeds or bool(self.a_string_payloads)
         if stage_s_has_work and not _kb.poll():
             log_section("STAGE S — Seed Extraction (families A-Q + A-String insertion)")
+            log_info("[PIPELINE] Entered STAGE S; A-string scan and GPU-native seed-family stream will run in sequence")
             with stage_profiler.track("STAGE S — Seed Extraction") as _sst:
                 stage_s_rule_count = 0
                 custom_payloads = limit_a_string_payloads(
@@ -581,90 +607,144 @@ class GPUExtractor:
                     else:
                         log_info("[A-STRING] No valid A-string payloads selected")
 
+                log_info(
+                    f"[PIPELINE] A-string phase finished: {len(a_string_hits):,} Bloom-positive rules; "
+                    "moving to built-in and external seed families"
+                )
+                external_seed_chains = []
                 if self.builtin_seeds:
-                    _line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
+                    # Keep Stage-S family construction GPU-native: only the
+                    # compact Cartesian manifest and streamed fixed/date rows
+                    # are sent to workers. Do not materialize the old million-
+                    # entry defaultdict(set) in the parent process.
+                    n_s0_total = len(s0_chain_set)
+                    n_topn_total = len(topn_seed_chains)
+                    line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
                     with ActivityHeartbeat(
-                        "[STAGE S] Building numeric/pattern seed families",
-                        interval=1.0, line_mode=_line_mode,
-                    ):
-                        sbd = self.gpu_engine.build_numeric_seed_families(max_depth=seed_pass_depth)
-                    if _kb.poll():
-                        log_warn("[SEED] Early exit during seed-family generation — skipping seed GPU scan")
-                    elif ts_sbd:
-                        # ts_sbd holds Stage 0 chains and in-run Top-N chains; split
-                        # the log so Top-N is not mislabelled as STAGE 0 only.
-                        n_s0_new = 0
-                        n_topn_new = 0
-                        n_s0_total = 0
-                        n_topn_total = 0
-                        for depth, chains in ts_sbd.items():
-                            bucket = sbd.setdefault(depth, set())
-                            for chain in chains:
-                                is_topn = chain in topn_injected_set
-                                if is_topn:
-                                    n_topn_total += 1
-                                else:
-                                    n_s0_total += 1
-                                before = len(bucket)
-                                bucket.add(chain)
-                                if len(bucket) > before:
-                                    if is_topn:
-                                        n_topn_new += 1
-                                    else:
-                                        n_s0_new += 1
-                        n_s0_dupes = n_s0_total - n_s0_new
-                        n_topn_dupes = n_topn_total - n_topn_new
-                        if n_s0_new or n_s0_total:
-                            dupe_s0 = f"  ({n_s0_dupes:,} already in builtin families)" if n_s0_dupes else ""
-                            log_info(
-                                f"[SEED]    STAGE 0 injected {bold(cyan(str(n_s0_new)))} chain(s) "
-                                f"into STAGE S sbd{dupe_s0}"
-                            )
-                        if n_topn_new or n_topn_total:
-                            dupe_tn = f"  ({n_topn_dupes:,} already in builtin/S0)" if n_topn_dupes else ""
-                            log_info(
-                                f"[SEED]    Top-N injected {bold(cyan(str(n_topn_new)))} chain(s) "
-                                f"into STAGE S sbd{dupe_tn}"
-                            )
-
-                    # Custom/file-based seed chains remain a separate source
-                    # from the literal A-string payload input.
-                    if seed_chains and not _kb.poll():
-                        n_file_injected = 0
-                        n_file_total = 0
-                        for chain in seed_chains:
-                            if chain in topn_injected_set:
-                                continue
+                        "[STAGE S] Preparing external seed stream (Stage 0 / Top-N / seed files)",
+                        interval=1.0, line_mode=line_mode,
+                    ) as activity:
+                        custom_seed_chains = []
+                        custom_source = self._custom_seeds_snapshot
+                        for position, chain in enumerate(custom_source):
+                            if position % 4096 == 0:
+                                activity.set_desc(
+                                    f"[STAGE S] Filtering custom seed sources | checked={position:,}/{len(custom_source):,}"
+                                )
+                                if _kb.poll():
+                                    break
                             depth = len(split_rule_chain(chain))
-                            if depth > seed_pass_depth:
-                                continue
-                            n_file_total += 1
-                            bucket = sbd.setdefault(depth, set())
-                            before = len(bucket)
-                            bucket.add(chain)
-                            if len(bucket) > before:
-                                n_file_injected += 1
-                        if n_file_injected:
-                            n_file_dupes = n_file_total - n_file_injected
-                            dupe_str2 = f"  ({n_file_dupes:,} already present)" if n_file_dupes else ""
-                            log_info(f"[SEED]    Custom/seed-file injected {bold(cyan(str(n_file_injected)))} chain(s) into STAGE S sbd{dupe_str2}")
+                            if 1 < depth <= seed_pass_depth:
+                                custom_seed_chains.append(chain)
+                        n_file_total = len(custom_seed_chains)
 
-                    if not _kb.quit_requested:
-                        custom_seed_chains = [
-                            chain for chain in self._custom_seeds_snapshot
-                            if 1 < len(split_rule_chain(chain)) <= seed_pass_depth
-                        ]
-                        seed_hits = self.gpu_engine.run_seed_extraction_pass(
-                            base_words, sbd, bloom_filter, rules_phase1,
-                            extra_seed_chains=custom_seed_chains,
+                        # Build the external stream from the single retained source
+                        # containers; do not reconstruct and retain another per-
+                        # depth mapping of the same Stage-0/Top-N strings.
+                        activity.set_desc(
+                            f"[STAGE S] Merging source chains | Stage-0={n_s0_total:,}, Top-N={n_topn_total:,}, files={n_file_total:,}",
+                            force=True,
                         )
-                        all_counts.update(seed_hits)
+                        for source_name, source in (("Stage-0", s0_chain_set), ("Top-N", topn_seed_chains)):
+                            if _kb.poll():
+                                break
+                            for position, chain in enumerate(source):
+                                if position % 8192 == 0 and _kb.poll():
+                                    break
+                                depth = len(split_rule_chain(chain))
+                                if 1 < depth <= seed_pass_depth:
+                                    external_seed_chains.append(chain)
+                            activity.set_desc(
+                                f"[STAGE S] Merged {source_name} source | rows={len(external_seed_chains):,}"
+                            )
+                        external_seed_chains.extend(custom_seed_chains)
+                        activity.set_desc(
+                            f"[STAGE S] Removing duplicate external chains | candidates={len(external_seed_chains):,}",
+                            force=True,
+                        )
+                        external_seed_chains = list(dict.fromkeys(external_seed_chains))
+                        activity.set_desc(
+                            f"[STAGE S] External seed stream ready | unique={len(external_seed_chains):,}",
+                            force=True,
+                        )
+
+                    if n_s0_total:
+                        log_info(
+                            f"[SEED]    STAGE 0 supplied {bold(cyan(str(n_s0_total)))} chain(s) "
+                            "to the GPU-native Stage-S stream"
+                        )
+                    if n_topn_total:
+                        log_info(
+                            f"[SEED]    Top-N supplied {bold(cyan(str(n_topn_total)))} chain(s) "
+                            "to the GPU-native Stage-S stream"
+                        )
+                    if n_file_total:
+                        log_info(
+                            f"[SEED]    Seed files supplied {bold(cyan(str(n_file_total)))} chain(s) "
+                            "to the GPU-native Stage-S stream"
+                        )
+                    if custom_seed_chains:
+                        log_info(
+                            f"[SEED]    Custom seeds supplied {bold(cyan(str(len(custom_seed_chains))))} "
+                            "chain(s) to the GPU-native Stage-S stream"
+                        )
+
+                    sbd = {}
+                    if not _kb.quit_requested:
+                        log_info(
+                            "[SEED]    Building compact family manifest; Cartesian numeric/pattern "
+                            "and date families are enumerated by OpenCL; only source-provided chains are streamed"
+                        )
+                        log_info(
+                            f"[PIPELINE] Dispatching STAGE S GPU-native work: "
+                            f"depth<=d{seed_pass_depth}, external={len(external_seed_chains):,} chains"
+                        )
+                        seed_hits = self.gpu_engine.run_seed_extraction_pass(
+                            base_words, None, bloom_filter, rules_phase1,
+                            extra_seed_chains=external_seed_chains,
+                            max_depth=seed_pass_depth,
+                        )
+                        if seed_hits is None:
+                            # Never silently drop a shard if a GPU cannot compile
+                            # or execute the new native Stage-S kernel. Fall back
+                            # to the established CPU-built SBD representation;
+                            # this is slower and more RAM hungry, but preserves
+                            # result coverage on older/unsupported OpenCL devices.
+                            log_warn(
+                                "[SEED] GPU-native Stage S did not complete; "
+                                "using the compatibility seed-family builder"
+                            )
+                            sbd = self.gpu_engine.build_numeric_seed_families(
+                                max_depth=seed_pass_depth
+                            ) or {}
+                            for chain in external_seed_chains:
+                                parts = split_rule_chain(chain)
+                                if (2 <= len(parts) <= seed_pass_depth
+                                        and HashcatRuleValidator.validate_rule_for_gpu(chain)):
+                                    sbd.setdefault(len(parts), set()).add(chain)
+                            if not _kb.poll():
+                                seed_hits = self.gpu_engine.run_seed_extraction_pass(
+                                    base_words, sbd, bloom_filter, rules_phase1,
+                                    extra_seed_chains=external_seed_chains,
+                                )
+                        if seed_hits:
+                            all_counts.update(seed_hits)
                 else:
                     sbd = {}
                     log_info("[SEED] Built-in numeric/pattern seed families skipped; user A-string payload scan remains enabled")
 
-                _sst.set_count(sum(len(v) for v in sbd.values()) + stage_s_rule_count, unit="rule/chain")
+                _sst.set_count(len(external_seed_chains) + stage_s_rule_count, unit="rule/chain")
                 self._note_gpu_phase("STAGE S — Seed Extraction")
+                log_info(
+                    f"[PIPELINE] STAGE S complete: A-string={len(a_string_hits):,} Bloom-positive, "
+                    f"external sources={len(external_seed_chains):,}; next: STAGE 2 preparation"
+                )
+            # Stage S no longer materializes deterministic seed-family sets.
+            # Keep the defensive clear for legacy/fallback callers before
+            # allocating Stage-2 buffers.
+            if sbd:
+                sbd.clear()
+                sbd = {}
             ts = time.time()
         else:
             if _kb.quit_requested:
@@ -683,7 +763,13 @@ class GPUExtractor:
 
         self.params['MAX_CHAIN_DEPTH'] = self.user_max_depth
         self.gpu_engine.params = self.params
-        stage2_gpu_ready = self.gpu_engine.compile_kernel(force=True)
+        log_info(f"[PIPELINE] Preparing STAGE 2 GPU kernels for max depth {self.user_max_depth}")
+        line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
+        with ActivityHeartbeat(
+            f"[STAGE 2] Recompiling OpenCL kernels for max depth {self.user_max_depth}",
+            interval=1.0, line_mode=line_mode,
+        ):
+            stage2_gpu_ready = self.gpu_engine.compile_kernel(force=True)
         if not stage2_gpu_ready:
             log_warn("Failed to recompile kernel for Stage 2 depth")
         # If this is a MultiGPUEngine and every device ended up disabled (e.g. a
@@ -754,16 +840,30 @@ class GPUExtractor:
             # reads CHAIN_GEN_LIMIT_* as 0, generates ~no chains, and STAGE 2
             # finishes suspiciously fast with an almost-empty result.
             self.gpu_engine.params = self.params
+            log_info(
+                f"[PIPELINE] Dispatching STAGE 2: {len(rules_phase2):,} atomic pool entries, "
+                f"{len(seed_chains):,} explicit seed chains, {sum(depth_budgets.values()):,} generated-chain budget"
+            )
             with stage_profiler.track("STAGE 2 — Rule Chain Search", unit="chain") as _s2t:
-                chains = self.gpu_engine.process_all_words_chain_rules(base_words, rules_phase2, self.user_max_depth,
-                                                                       bloom_filter, single, seed_chains=seed_chains,
-                                                                       prebuilt_sbd=sbd)
+                chains = self.gpu_engine.process_all_words_chain_rules(
+                    base_words, rules_phase2, self.user_max_depth,
+                    bloom_filter, single, seed_chains=seed_chains,
+                )
                 _s2t.set_count(sum(depth_budgets.values()))
                 self._note_gpu_phase("STAGE 2 — Rule Chain Search")
             all_counts.update(chains)
+            log_info(
+                f"[PIPELINE] STAGE 2 complete: {len(chains):,} unique Bloom-positive chains; "
+                f"total accumulated rules={len(all_counts):,}"
+            )
         else:
             reason = "early exit" if _kb.poll() else ("no usable GPU" if no_gpu_left else "--max-depth 1")
             stage_profiler.note("STAGE 2 — Rule Chain Search", extra=f"skipped: {reason}")
+            log_info(f"[PIPELINE] STAGE 2 skipped: {reason}")
 
-
-        return _validated_counts()
+        final_counts = _validated_counts()
+        log_info(
+            f"[PIPELINE] Extraction pipeline finished: {len(final_counts):,} validated rules; "
+            "all completed stages handed off successfully"
+        )
+        return final_counts

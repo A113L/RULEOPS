@@ -22,7 +22,7 @@ from tqdm import tqdm
 from .common import (
     log_info, log_warn, log_error, log_debug, bold, green, cyan, _kb,
     STANDARD_PROGRESS_BAR_FORMAT,
-    fnv1a_32, HashcatRuleValidator, _fmt_speed, set_global_seed,
+    fnv1a_32, HashcatRuleValidator, _fmt_speed, _stage_s_speed_postfix, set_global_seed,
     MAX_WORD_LEN, MAX_RULE_LEN, MAX_OUTPUT_LEN, MAX_CHAIN_STRING_LEN,
     MAX_HASHCAT_CHAIN, BLOOM_HASH_FUNCTIONS, HOT_RULE_RATIO,
     MAX_ATTEMPTS_MULTIPLIER, _BLOOM_ALREADY_ON_GPU,
@@ -38,6 +38,10 @@ from .chain_pool import (
 )
 from .hashing import table_size_for_count
 from .kernel_source import GPU_KERNEL_TEMPLATE
+from .stage_s_gpu import (
+    build_stage_s_gpu_manifest, build_stage_s_date_manifest,
+    count_stage_s_fixed_sequences, iter_stage_s_fixed_sequences,
+)
 from .progress import ActivityHeartbeat  # CELF_PROGRESS_DIAGNOSTICS_PATCH_V2
 from .celf_utils import target_ids_from_seen_words
 from .profiling import GpuPhaseProfile
@@ -49,6 +53,25 @@ class _KernelBuildTimeout(Exception):
     """Raised by GPUEngine._safe_build_program when the OpenCL driver's
     build() call doesn't return within the watchdog timeout."""
     pass
+
+
+def _read_opencl_buffer(queue, device_buffer, host_array):
+    """Read a device buffer into an exactly-sized, contiguous NumPy array.
+
+    PyOpenCL's buffer-to-host ``enqueue_copy`` overload infers the transfer
+    size from ``host_array.nbytes``.  It does not accept ``byte_count`` (that
+    keyword belongs to the buffer-to-buffer overload), so callers must size
+    the destination array to the number of bytes they want to read.
+    """
+    if not isinstance(host_array, np.ndarray):
+        raise TypeError("host_array must be a NumPy ndarray")
+    if not host_array.flags.c_contiguous or not host_array.flags.writeable:
+        raise ValueError("host_array must be writable and C-contiguous")
+    event = cl.enqueue_copy(queue, host_array, device_buffer)
+    if event is not None:
+        event.wait()
+    return host_array
+
 
 class GPUEngine:
     def __init__(self, params):
@@ -72,6 +95,11 @@ class GPUEngine:
         self._rules_version = 0
         self.kernel_single = None
         self.kernel_a_string = None
+        self.kernel_a_string_generate = None
+        self.kernel_stage2_generate = None
+        self.kernel_stage2_compact = None
+        self.kernel_stage_s_generate = None
+        self.kernel_stage_s_dates = None
         self.kernel_chain = None
         self.kernel_chain_count = None
         self.kernel_bloom = None
@@ -238,6 +266,11 @@ class GPUEngine:
              self.kernel_celf_clear_target_ids) = cached
             self.kernel_chain_count = getattr(self.program, 'count_rule_chains_gpu', None)
             self.kernel_a_string = getattr(self.program, 'find_a_string_rules_gpu', None)
+            self.kernel_a_string_generate = getattr(self.program, 'generate_a_string_rules_gpu', None)
+            self.kernel_stage2_generate = getattr(self.program, 'generate_stage2_chains_gpu', None)
+            self.kernel_stage2_compact = getattr(self.program, 'compact_stage2_positive_chains', None)
+            self.kernel_stage_s_generate = getattr(self.program, 'generate_stage_s_seed_batch_gpu', None)
+            self.kernel_stage_s_dates = getattr(self.program, 'generate_stage_s_date_batch_gpu', None)
             self._compiled_depth = current_depth
             log_info(f"[GPU]  Reusing cached kernel for depth {current_depth} (skipping rebuild)")
             return self.program
@@ -295,7 +328,7 @@ class GPUEngine:
             self.disabled = True
             self.context = None
             self.queue = None
-            self.program = self.kernel_single = self.kernel_a_string = self.kernel_chain = self.kernel_chain_count = self.kernel_bloom = self.kernel_verify = None
+            self.program = self.kernel_single = self.kernel_a_string = self.kernel_a_string_generate = self.kernel_stage2_generate = self.kernel_stage2_compact = self.kernel_stage_s_generate = self.kernel_stage_s_dates = self.kernel_chain = self.kernel_chain_count = self.kernel_bloom = self.kernel_verify = None
             self.kernel_celf_score = self.kernel_celf_clear = None
             self.kernel_celf_compact = None
             self.kernel_celf_build_target_table = None
@@ -307,6 +340,11 @@ class GPUEngine:
         self.program = prog
         self.kernel_single = prog.find_single_rules_gpu
         self.kernel_a_string = prog.find_a_string_rules_gpu
+        self.kernel_a_string_generate = getattr(prog, 'generate_a_string_rules_gpu', None)
+        self.kernel_stage2_generate = getattr(prog, 'generate_stage2_chains_gpu', None)
+        self.kernel_stage2_compact = getattr(prog, 'compact_stage2_positive_chains', None)
+        self.kernel_stage_s_generate = getattr(prog, 'generate_stage_s_seed_batch_gpu', None)
+        self.kernel_stage_s_dates = getattr(prog, 'generate_stage_s_date_batch_gpu', None)
         self.kernel_chain = prog.find_rule_chains_gpu
         self.kernel_chain_count = prog.count_rule_chains_gpu
         self.kernel_bloom = prog.build_bloom_filter_gpu
@@ -346,7 +384,7 @@ class GPUEngine:
             self._rules_buf_key = None
             self.gpu_rules = []
             self.rule_index = {}
-            self.program = self.kernel_single = self.kernel_a_string = self.kernel_chain = self.kernel_chain_count = self.kernel_bloom = self.kernel_verify = None
+            self.program = self.kernel_single = self.kernel_a_string = self.kernel_a_string_generate = self.kernel_stage2_generate = self.kernel_stage2_compact = self.kernel_stage_s_generate = self.kernel_stage_s_dates = self.kernel_chain = self.kernel_chain_count = self.kernel_bloom = self.kernel_verify = None
             self.kernel_celf_score = self.kernel_celf_clear = None
             self.kernel_celf_compact = None
             self.kernel_celf_build_target_table = None
@@ -373,7 +411,7 @@ class GPUEngine:
         # Clear state
         self.bloom_buf = self._rules_buf = self._rules_offsets_buf = self._rules_lengths_buf = None
         self._rules_buf_key = None  # force re-upload of rules after reset
-        self.program = self.kernel_single = self.kernel_a_string = self.kernel_chain = self.kernel_chain_count = self.kernel_bloom = self.kernel_verify = None
+        self.program = self.kernel_single = self.kernel_a_string = self.kernel_a_string_generate = self.kernel_stage2_generate = self.kernel_stage2_compact = self.kernel_stage_s_generate = self.kernel_stage_s_dates = self.kernel_chain = self.kernel_chain_count = self.kernel_bloom = self.kernel_verify = None
         self.kernel_celf_score = self.kernel_celf_clear = None
         self.kernel_celf_compact = None
         self.kernel_celf_build_target_table = None
@@ -757,6 +795,7 @@ class GPUEngine:
         except Exception:
             self._base_words_owner = None
             raise
+        return True
 
     def release_word_cache(self):
         """Release cached base-word views before releasing their SharedMemory owner.
@@ -1049,6 +1088,119 @@ class GPUEngine:
                 except Exception:
                     pass
 
+    def _run_a_string_generator_kernel(self, bd, payloads, *, _base_buffers=None,
+                                       _word_start=0, _profile=None):
+        """Expand payload positions and test them entirely on the GPU.
+
+        Only payload bytes and one offset/length pair per payload cross the
+        host/device boundary. The 36 positional insertions plus append are
+        represented by a fixed device-side candidate grid; the host receives
+        only per-candidate Bloom-positive counters and serializes those hits.
+        """
+        if not self.context or not self.queue or not self.kernel_a_string_generate:
+            return None
+        from utilities.hashcat_rule_ops import build_hashcat_string_insert_rule
+
+        payloads = [bytes(value) for value in (payloads or ())]
+        if not payloads:
+            return Counter()
+        payload_offsets = []
+        payload_lengths = []
+        payload_blob = bytearray()
+        for payload in payloads:
+            payload_offsets.append(len(payload_blob))
+            payload_lengths.append(len(payload))
+            payload_blob.extend(payload)
+
+        payload_array = np.frombuffer(bytes(payload_blob), dtype=np.uint8)
+        offsets_array = np.asarray(payload_offsets, dtype=np.int32)
+        lengths_array = np.asarray(payload_lengths, dtype=np.int32)
+        n_candidates = len(payloads) * 37
+        n_words = int(bd.get("num_words", 0))
+        if n_words <= 0 or n_candidates <= 0:
+            return Counter()
+
+        mf = cl.mem_flags
+        bufs = []
+        alloc_t0 = time.perf_counter() if _profile is not None else None
+        try:
+            def B(arr, flags=mf.READ_ONLY):
+                buf = cl.Buffer(self.context, flags | mf.COPY_HOST_PTR, hostbuf=arr)
+                bufs.append(buf)
+                return buf
+
+            if _base_buffers is not None:
+                bb, bbo, bbl = _base_buffers
+            else:
+                bb = B(bd["words_flat"])
+                bbo = B(bd["word_offsets"])
+                bbl = B(bd["word_lengths"])
+
+            payload_buf = B(payload_array)
+            payload_offsets_buf = B(offsets_array)
+            payload_lengths_buf = B(lengths_array)
+            count_buf = B(np.zeros(n_candidates, dtype=np.uint32), mf.READ_WRITE)
+            host_alloc_s = time.perf_counter() - alloc_t0 if _profile is not None else 0.0
+
+            kernel_events = []
+            h2d_events = []
+            d2h_events = []
+            enqueue_t0 = time.perf_counter() if _profile is not None else None
+            global_x = ((n_words + self.local_work_size - 1) // self.local_work_size) * self.local_work_size
+            self.kernel_a_string_generate.set_args(
+                bb, bbo, bbl, payload_buf, payload_offsets_buf, payload_lengths_buf,
+                self.bloom_buf,
+                np.int32(_word_start if _base_buffers is not None else 0),
+                np.int32(n_words), np.int32(len(payloads)), count_buf,
+            )
+            event = cl.enqueue_nd_range_kernel(
+                self.queue, self.kernel_a_string_generate,
+                (global_x, n_candidates), (self.local_work_size, 1),
+            )
+            if _profile is not None:
+                kernel_events.append(event)
+                host_enqueue_s = time.perf_counter() - enqueue_t0
+                wait_t0 = time.perf_counter()
+            if not self._safe_queue_finish():
+                self._reset_gpu(RuntimeError("queue.finish() timed out during GPU-native A-string generation"))
+                return None
+            wait_wall_s = time.perf_counter() - wait_t0 if _profile is not None else 0.0
+            counts = np.zeros(n_candidates, dtype=np.uint32)
+            copy_event = cl.enqueue_copy(self.queue, counts, count_buf)
+            copy_event.wait()
+            if _profile is not None:
+                d2h_events.append(copy_event)
+                _profile.add_call(
+                    items=n_words * n_candidates, host_alloc=host_alloc_s,
+                    host_enqueue=host_enqueue_s, wait=wait_wall_s,
+                    kernel_events=kernel_events, h2d_events=h2d_events,
+                    d2h_events=d2h_events,
+                )
+
+            hits = Counter()
+            for payload_index, payload in enumerate(payloads):
+                valid_position_max = 36 - len(payload)
+                base_index = payload_index * 37
+                for position_code in range(37):
+                    if position_code != 36 and position_code > valid_position_max:
+                        continue
+                    count = int(counts[base_index + position_code])
+                    if count:
+                        position = None if position_code == 36 else position_code
+                        rule = build_hashcat_string_insert_rule(position, payload)
+                        hits[rule] += count
+            return hits
+        except Exception as exc:
+            log_warn(f"GPU-native A-string generator error: {exc}")
+            self._reset_gpu(exc)
+            return None
+        finally:
+            for buf in bufs:
+                try:
+                    buf.release()
+                except Exception:
+                    pass
+
     def process_a_string_family(self, base_words, payloads, bloom_filter, *,
                                 max_rules=DEFAULT_STAGE_S_A_STRING_MAX_RULES, batch_size=8_192, _silent=False):
         """Evaluate curated A payloads through a specialized, streamed kernel.
@@ -1099,9 +1251,105 @@ class GPUEngine:
         base_batch_default = max(1, int(self.params.get("WORDS_PER_BATCH", 5_000)))
         max_work_items = max(262_144, int(self.params.get("SINGLE_MAX_WORK_ITEMS", 8_000_000)))
         batch_size = max(A_STRING_MAX_RULES_PER_PAYLOAD, int(batch_size))
+
+        if getattr(self, "kernel_a_string_generate", None) is not None:
+            from .a_string_family import a_string_rule_count
+
+            payloads_per_batch = max(1, batch_size // A_STRING_MAX_RULES_PER_PAYLOAD)
+            result = Counter()
+            total_combos = total_rules * len(base_words)
+            processed_combos = 0
+            progress_started = time.perf_counter()
+            profile = GpuPhaseProfile() if os.environ.get("RULEST_CELF_PROFILE") == "1" else None
+            self._last_gpu_phase_profile = profile
+            pbar = tqdm(
+                total=total_combos, desc=green("  STAGE S [A-STRING GPU GEN] "), unit="combo",
+                ncols=shutil.get_terminal_size((80, 24)).columns,
+                bar_format=STANDARD_PROGRESS_BAR_FORMAT, disable=_silent, leave=True,
+            )
+            try:
+                for payload_start in range(0, len(payloads), payloads_per_batch):
+                    if _kb.poll():
+                        break
+                    payload_batch = payloads[payload_start:payload_start + payloads_per_batch]
+                    batch_rule_count = sum(a_string_rule_count(payload) for payload in payload_batch)
+                    candidate_work_items = max(1, len(payload_batch) * A_STRING_MAX_RULES_PER_PAYLOAD)
+                    word_batch_size = max(
+                        1, min(base_batch_default, max_work_items // candidate_work_items),
+                    )
+                    batch_hits = Counter()
+                    batch_failed = False
+                    for word_start in range(0, len(base_words), word_batch_size):
+                        if _kb.poll():
+                            break
+                        word_end = min(word_start + word_batch_size, len(base_words))
+                        if resident_base_buffers is not None:
+                            bd = {"num_words": word_end - word_start}
+                        elif preflattened:
+                            bd = self.get_word_batch_data(word_start, word_end)
+                        else:
+                            bd = self.prepare_words_data(base_words[word_start:word_end])
+                        hits = self._run_a_string_generator_kernel(
+                            bd, payload_batch, _base_buffers=resident_base_buffers,
+                            _word_start=word_start, _profile=profile,
+                        )
+                        if hits is None:
+                            batch_failed = True
+                            break
+                        batch_hits.update(hits)
+
+                    if batch_failed:
+                        # Restart the not-yet-committed payload suffix through
+                        # the compatibility interpreter if the driver rejects
+                        # the new generator. Previous payload batches remain valid.
+                        remaining_payloads = payloads[payload_start:]
+                        fallback_hits = Counter()
+                        for rule_batch in iter_a_string_rule_batches(
+                            remaining_payloads,
+                            max_rules=count_a_string_rules(remaining_payloads),
+                            batch_size=batch_size,
+                        ):
+                            fallback_hits.update(self.process_all_words_single_rule(
+                                base_words, rule_batch, bloom_filter, _silent=True,
+                                _reuse_base_cache=False, _reuse_bloom_filter=True,
+                                _log_summary=False, _stage_label="STAGE S A-STRING fallback",
+                            ))
+                        result.update(fallback_hits)
+                        processed_combos += count_a_string_rules(remaining_payloads) * len(base_words)
+                        pbar.update(total_combos - pbar.n)
+                        elapsed = max(1e-9, time.perf_counter() - progress_started)
+                        pbar.set_postfix({
+                            "payloads": cyan(f"{len(payloads):,}"),
+                            "rules": cyan(f"{total_rules:,}"),
+                            "hits": cyan(f"{sum(result.values()):,}"),
+                            "spd": green(_fmt_speed(processed_combos / elapsed)),
+                        }, refresh=False)
+                        break
+
+                    result.update(batch_hits)
+                    delta = batch_rule_count * len(base_words)
+                    processed_combos += delta
+                    pbar.update(delta)
+                    elapsed = max(1e-9, time.perf_counter() - progress_started)
+                    pbar.set_postfix({
+                        "payloads": cyan(f"{min(payload_start + len(payload_batch), len(payloads)):,}"),
+                        "rules": cyan(f"{min(total_rules, total_rules - count_a_string_rules(payloads[payload_start + len(payload_batch):])):,}"),
+                        "hits": cyan(f"{sum(result.values()):,}"),
+                        "spd": green(_fmt_speed(processed_combos / elapsed)),
+                    }, refresh=False)
+            finally:
+                pbar.close()
+            log_info(
+                f"[SEED-A]  {bold(green(str(len(result))))} unique A-string rules passed bloom filter "
+                f"({total_rules:,} candidates expanded on GPU; "
+                f"{min(processed_combos, total_combos):,}/{total_combos:,} combinations scanned)"
+            )
+            return result
+
         result = Counter()
         total_combos = total_rules * len(base_words)
         processed_combos = 0
+        progress_started = time.perf_counter()
         profile = GpuPhaseProfile() if os.environ.get("RULEST_CELF_PROFILE") == "1" else None
         self._last_gpu_phase_profile = profile
         pbar = tqdm(
@@ -1147,6 +1395,12 @@ class GPUEngine:
                         remaining_combos = nr * len(remaining_words)
                         processed_combos += remaining_combos
                         pbar.update(remaining_combos)
+                        elapsed = max(1e-9, time.perf_counter() - progress_started)
+                        pbar.set_postfix({
+                            "rules": cyan(f"{min(total_rules, processed_combos // max(1, len(base_words))):,}"),
+                            "hits": cyan(f"{sum(result.values()):,}"),
+                            "spd": green(_fmt_speed(processed_combos / elapsed)),
+                        }, refresh=False)
                         break
                     if hits:
                         batch_hits.update(hits)
@@ -1154,9 +1408,11 @@ class GPUEngine:
                     processed_combos += delta
                     pbar.update(delta)
                 result.update(batch_hits)
+                elapsed = max(1e-9, time.perf_counter() - progress_started)
                 pbar.set_postfix({
                     "rules": cyan(f"{min((batch_index + 1) * batch_size, total_rules):,}"),
                     "hits": cyan(f"{sum(result.values()):,}"),
+                    "spd": green(_fmt_speed(processed_combos / elapsed)),
                 }, refresh=False)
         finally:
             pbar.close()
@@ -1365,8 +1621,11 @@ class GPUEngine:
             cost = cost_by_rule.get(rule)
             if cost is None:
                 continue
-            target = hot_a_string_buckets if rule in a_string_rules else hot_buckets
-            target[cost].append(rule)
+            if rule in a_string_rules:
+                if a_chain_atom_set is None or rule in a_chain_atom_set:
+                    hot_a_string_buckets[cost].append(rule)
+            else:
+                hot_buckets[cost].append(rule)
             hot_all_atom_buckets[cost].append(rule)
 
         def _weighted_picker(buckets):
@@ -1412,6 +1671,419 @@ class GPUEngine:
             "min_cost": valid_costs[0] if valid_costs else 32,
             "min_a_string_cost": a_costs[0] if a_costs else 32,
         }
+
+    def _stage2_bucket_arrays(self, costs, buckets):
+        """Map prepared cost buckets to compact GPU atom-index arrays."""
+        by_cost = {int(cost): bucket for cost, bucket in zip(costs, buckets)}
+        flat = []
+        prefix = np.zeros(32, dtype=np.int32)
+        for cost in range(1, 32):
+            for rule in by_cost.get(cost, ()):
+                index = self.rule_index.get(rule)
+                if index is not None:
+                    flat.append(int(index))
+            prefix[cost] = len(flat)
+        atom_array = np.asarray(flat if flat else [0], dtype=np.int32)
+        return atom_array, prefix, len(flat)
+
+    def _generate_and_count_stage2_batch(self, base_words, depth, count, bucket_data, *,
+                                         seed, hot_attempts, max_a_atoms, a_fraction,
+                                         dedup_buf, dedup_size, unique_count_buf,
+                                         persistent_sequences_buf, persistent_depths_buf):
+        """Generate, deduplicate, Bloom-check and compact Stage-2 chains on-device.
+
+        Only positive, unique chains are transferred back to the host. Candidate
+        sequences remain in VRAM between the generator and count kernels.
+        """
+        if count <= 0 or not self.context or not self.queue:
+            return None
+        max_depth = max(1, int(self.params.get('MAX_CHAIN_DEPTH', depth)))
+        mf = cl.mem_flags
+        bufs = []
+        try:
+            def B(arr, flags=mf.READ_ONLY):
+                value = np.asarray(arr, dtype=np.int32)
+                if value.size == 0:
+                    value = np.zeros(1, dtype=np.int32)
+                buf = cl.Buffer(self.context, flags | mf.COPY_HOST_PTR, hostbuf=value)
+                bufs.append(buf)
+                return buf
+
+            ordinary_buf = B(bucket_data['ordinary_atoms'])
+            ordinary_prefix_buf = B(bucket_data['ordinary_prefix'])
+            a_buf = B(bucket_data['a_atoms'])
+            a_prefix_buf = B(bucket_data['a_prefix'])
+            hot_buf = B(bucket_data['hot_atoms'])
+            hot_prefix_buf = B(bucket_data['hot_prefix'])
+            hot_a_buf = B(bucket_data['hot_a_atoms'])
+            hot_a_prefix_buf = B(bucket_data['hot_a_prefix'])
+            all_buf = B(bucket_data['all_atoms'])
+            all_prefix_buf = B(bucket_data['all_prefix'])
+            rb, rbo, rbl = self._get_rules_buffers(mf)
+            sequences_buf = cl.Buffer(self.context, mf.READ_WRITE, max(4, count * max_depth * 4))
+            depths_buf = cl.Buffer(self.context, mf.READ_WRITE, max(4, count * 4))
+            hit_counts_buf = cl.Buffer(
+                self.context, mf.READ_WRITE | mf.COPY_HOST_PTR,
+                hostbuf=np.zeros(count, dtype=np.int32),
+            )
+            compact_sequences_buf = cl.Buffer(
+                self.context, mf.WRITE_ONLY, max(4, count * max_depth * 4),
+            )
+            compact_depths_buf = cl.Buffer(self.context, mf.WRITE_ONLY, max(4, count * 4))
+            compact_counts_buf = cl.Buffer(self.context, mf.WRITE_ONLY, max(4, count * 4))
+            compact_count_buf = cl.Buffer(
+                self.context, mf.READ_WRITE | mf.COPY_HOST_PTR,
+                hostbuf=np.zeros(1, dtype=np.uint32),
+            )
+            bufs.extend((sequences_buf, depths_buf, hit_counts_buf,
+                         compact_sequences_buf, compact_depths_buf,
+                         compact_counts_buf, compact_count_buf))
+
+            self.kernel_stage2_generate.set_args(
+                ordinary_buf, ordinary_prefix_buf,
+                a_buf, a_prefix_buf,
+                hot_buf, hot_prefix_buf,
+                hot_a_buf, hot_a_prefix_buf,
+                all_buf, all_prefix_buf,
+                rbl,
+                np.int32(depth), np.int32(max_depth), np.int32(count),
+                np.int32(max_a_atoms), np.float32(a_fraction), np.int32(hot_attempts),
+                np.uint32(int(seed) & 0xFFFFFFFF),
+                np.int32(bucket_data['ordinary_count']), np.int32(bucket_data['a_count']),
+                np.int32(bucket_data['all_count']), np.int32(bucket_data['hot_count']),
+                np.int32(bucket_data['hot_a_count']),
+                np.int32(bucket_data['min_ordinary_cost']), np.int32(bucket_data['min_a_cost']),
+                dedup_buf, np.int32(dedup_size), unique_count_buf, np.int32(count),
+                persistent_sequences_buf, persistent_depths_buf,
+                sequences_buf, depths_buf,
+            )
+            global_size = ((count + self.local_work_size - 1) // self.local_work_size) * self.local_work_size
+            cl.enqueue_nd_range_kernel(
+                self.queue, self.kernel_stage2_generate,
+                (global_size,), (self.local_work_size,),
+            )
+
+            # Make sure BASE is packed once, then either use resident device
+            # buffers or upload bounded BASE slices without moving candidates.
+            n_words_total = (len(self._base_words_precomputed[1])
+                             if self._base_words_precomputed is not None else len(base_words))
+            if n_words_total <= 0:
+                return Counter()
+            resident_base = self._ensure_base_word_device_buffers()
+            word_batch_size = max(1, int(self.params.get('WORD_SUB_BATCH', 20_000)))
+            if resident_base:
+                word_bufs = self._base_word_device_buffers
+                for word_start in range(0, n_words_total, word_batch_size):
+                    if _kb.poll():
+                        break
+                    n_words = min(word_batch_size, n_words_total - word_start)
+                    global_x = ((n_words + self.local_work_size - 1) // self.local_work_size) * self.local_work_size
+                    self.kernel_chain_count.set_args(
+                        word_bufs[0], word_bufs[1], word_bufs[2], rb, rbo, rbl,
+                        sequences_buf, depths_buf, self.bloom_buf,
+                        np.int32(word_start), np.int32(n_words), np.int32(count),
+                        np.int32(max_depth), hit_counts_buf,
+                    )
+                    cl.enqueue_nd_range_kernel(
+                        self.queue, self.kernel_chain_count,
+                        (global_x, count), (self.local_work_size, 1),
+                    )
+            else:
+                for word_start in range(0, n_words_total, word_batch_size):
+                    if _kb.poll():
+                        break
+                    word_end = min(word_start + word_batch_size, n_words_total)
+                    bd = (self.get_word_batch_data(word_start, word_end)
+                          if self._base_words_precomputed is not None
+                          else self.prepare_words_data(base_words[word_start:word_end]))
+                    word_bufs = (B(bd['words_flat'], mf.READ_ONLY),
+                                 B(bd['word_offsets'], mf.READ_ONLY),
+                                 B(bd['word_lengths'], mf.READ_ONLY))
+                    n_words = word_end - word_start
+                    global_x = ((n_words + self.local_work_size - 1) // self.local_work_size) * self.local_work_size
+                    self.kernel_chain_count.set_args(
+                        word_bufs[0], word_bufs[1], word_bufs[2], rb, rbo, rbl,
+                        sequences_buf, depths_buf, self.bloom_buf,
+                        np.int32(0), np.int32(n_words), np.int32(count),
+                        np.int32(max_depth), hit_counts_buf,
+                    )
+                    cl.enqueue_nd_range_kernel(
+                        self.queue, self.kernel_chain_count,
+                        (global_x, count), (self.local_work_size, 1),
+                    )
+                    for buf in word_bufs:
+                        try:
+                            buf.release()
+                        except Exception:
+                            pass
+                    for buf in word_bufs:
+                        if buf in bufs:
+                            bufs.remove(buf)
+
+            self.kernel_stage2_compact.set_args(
+                sequences_buf, depths_buf, hit_counts_buf,
+                np.int32(count), np.int32(max_depth),
+                compact_sequences_buf, compact_depths_buf, compact_counts_buf,
+                compact_count_buf,
+            )
+            cl.enqueue_nd_range_kernel(
+                self.queue, self.kernel_stage2_compact,
+                (global_size,), (self.local_work_size,),
+            )
+            if not self._safe_queue_finish():
+                self._reset_gpu(RuntimeError('queue.finish() timed out during GPU-native Stage-2 pipeline'))
+                return None
+
+            compact_count_host = np.zeros(1, dtype=np.uint32)
+            cl.enqueue_copy(self.queue, compact_count_host, compact_count_buf).wait()
+            n_positive = min(int(compact_count_host[0]), count)
+            if n_positive <= 0:
+                return Counter()
+            compact_rows = np.empty((n_positive, max_depth), dtype=np.int32)
+            compact_depths = np.empty(n_positive, dtype=np.int32)
+            compact_hits = np.empty(n_positive, dtype=np.int32)
+            _read_opencl_buffer(self.queue, compact_sequences_buf, compact_rows)
+            _read_opencl_buffer(self.queue, compact_depths_buf, compact_depths)
+            _read_opencl_buffer(self.queue, compact_counts_buf, compact_hits)
+
+            result = Counter()
+            for row, row_depth, hit_count in zip(compact_rows, compact_depths, compact_hits):
+                row_depth = int(row_depth)
+                chain = ' '.join(self.gpu_rules[int(index)] for index in row[:row_depth])
+                if chain and int(hit_count) > 0:
+                    result[chain] += int(hit_count)
+            return result
+        except Exception as exc:
+            log_warn(f"[S2] GPU-native generation/count/compact failed: {exc}")
+            self._reset_gpu(exc)
+            return None
+        finally:
+            for buf in bufs:
+                try:
+                    buf.release()
+                except Exception:
+                    pass
+
+    def _stage2_gpu_candidate_capacity(self, requested, max_depth):
+        """Bound persistent Stage-2 GPU workspaces before allocating them.
+
+        OpenCL does not expose portable live-free-VRAM telemetry, so this is a
+        conservative planning guard over RULEST's configured device budget,
+        plus the driver's maximum single-allocation limit. It reserves most of
+        the device budget for BASE, Bloom, CELF and other persistent buffers.
+        """
+        requested = max(1, int(requested))
+        max_depth = max(1, int(max_depth))
+        free_budget = int(getattr(self, "_cached_free_vram", 0) or 0)
+        max_alloc = int(getattr(self, "_cached_max_alloc", 0) or 0)
+        if free_budget <= 0 and callable(getattr(self, "get_free_vram", None)):
+            try:
+                free_budget = int(self.get_free_vram() or 0)
+            except Exception:
+                free_budget = 0
+        if max_alloc <= 0 and callable(getattr(self, "get_max_allocation", None)):
+            try:
+                max_alloc = int(self.get_max_allocation() or 0)
+            except Exception:
+                max_alloc = 0
+
+        try:
+            budget_fraction = float(os.environ.get("RULEST_STAGE2_GPU_VRAM_FRACTION", "0.20"))
+        except (TypeError, ValueError):
+            budget_fraction = 0.20
+        budget_fraction = min(0.40, max(0.05, budget_fraction))
+        workspace_budget = int(free_budget * budget_fraction) if free_budget > 0 else 0
+        def allocation_sizes(candidate_count):
+            batch_count = min(65_536, candidate_count)
+            target_table = max(1024, int(candidate_count * 1.5))
+            dedup_size = 1 << (target_table - 1).bit_length()
+            persistent_bytes = candidate_count * (max_depth * 4 + 4) + dedup_size * 4
+            batch_bytes = batch_count * (max_depth * 8 + 16)
+            largest = max(
+                candidate_count * max_depth * 4,
+                candidate_count * 4,
+                dedup_size * 4,
+                batch_count * max_depth * 4,
+                batch_count * 4,
+            )
+            return persistent_bytes + batch_bytes, largest, dedup_size
+
+        capacity = requested
+        while capacity > 1:
+            total_bytes, largest_bytes, dedup_size = allocation_sizes(capacity)
+            if ((workspace_budget <= 0 or total_bytes <= workspace_budget)
+                    and (max_alloc <= 0 or largest_bytes <= max_alloc)):
+                break
+            capacity = max(1, capacity // 2)
+        total_bytes, largest_bytes, dedup_size = allocation_sizes(capacity)
+        if workspace_budget > 0 and total_bytes > workspace_budget:
+            return 0
+        if max_alloc > 0 and largest_bytes > max_alloc:
+            return 0
+        if capacity < requested:
+            log_warn(
+                f"[S2] GPU-native candidate budget reduced from {requested:,} to {capacity:,} "
+                f"for depth {max_depth} by the Stage-2 workspace estimate "
+                f"({total_bytes / (1024 ** 2):.0f} MiB; {budget_fraction:.0%} of configured VRAM budget). "
+                "OpenCL does not report portable live-free VRAM."
+            )
+        return capacity
+
+    def _generate_stage2_gpu_chains(self, base_words, depth, count, prepared, *,
+                                    exclude_chains=None, stream_id=0, _silent=False):
+        """Generate, deduplicate and Bloom-check Stage-2 chains entirely on GPU."""
+        if count <= 0:
+            return Counter()
+        if not self.kernel_stage2_generate or not self.kernel_stage2_compact:
+            return None
+
+        requested_count = int(count)
+        count = self._stage2_gpu_candidate_capacity(
+            requested_count, int(self.params.get('MAX_CHAIN_DEPTH', depth)),
+        )
+        if count <= 0:
+            log_warn(f"[S2] GPU-native depth {depth} skipped: Stage-2 workspace exceeds the configured VRAM budget")
+            return Counter()
+
+        ordinary_atoms, ordinary_prefix, ordinary_count = self._stage2_bucket_arrays(
+            prepared['valid_costs'], prepared['valid_buckets'],
+        )
+        a_atoms, a_prefix, a_count = self._stage2_bucket_arrays(
+            prepared['a_string_costs'], prepared['a_string_buckets'],
+        )
+        all_atoms, all_prefix, all_count = self._stage2_bucket_arrays(
+            prepared['all_costs'], prepared['all_buckets'],
+        )
+        if ordinary_count:
+            hot_costs, hot_buckets = prepared['hot_costs'], prepared['hot_buckets']
+            hot_a_costs, hot_a_buckets = prepared['hot_a_string_costs'], prepared['hot_a_string_buckets']
+            min_ordinary_cost = int(prepared['min_cost'])
+        else:
+            hot_costs, hot_buckets = prepared['hot_all_costs'], prepared['hot_all_buckets']
+            hot_a_costs, hot_a_buckets = [], []
+            min_ordinary_cost = int(prepared['all_costs'][0]) if prepared['all_costs'] else 32
+        hot_atoms, hot_prefix, hot_count = self._stage2_bucket_arrays(hot_costs, hot_buckets)
+        hot_a_atoms, hot_a_prefix, hot_a_count = self._stage2_bucket_arrays(hot_a_costs, hot_a_buckets)
+        if not all_count:
+            return Counter()
+
+        try:
+            a_fraction = float(os.environ.get('RULEST_STAGE2_A_CHAIN_FRACTION', '0.15'))
+        except (TypeError, ValueError):
+            a_fraction = 0.15
+        if not 0.0 <= a_fraction <= 1.0:
+            a_fraction = 0.15
+        try:
+            max_a_atoms = int(os.environ.get('RULEST_STAGE2_A_CHAIN_MAX_A_STRINGS', '1'))
+        except (TypeError, ValueError):
+            max_a_atoms = 1
+        if max_a_atoms not in (1, 2):
+            max_a_atoms = 1
+
+        min_a_cost = int(prepared['min_a_string_cost'])
+        min_all_cost = int(prepared['all_costs'][0]) if prepared['all_costs'] else 32
+        bucket_data = {
+            'ordinary_atoms': ordinary_atoms, 'ordinary_prefix': ordinary_prefix,
+            'a_atoms': a_atoms, 'a_prefix': a_prefix,
+            'hot_atoms': hot_atoms, 'hot_prefix': hot_prefix,
+            'hot_a_atoms': hot_a_atoms, 'hot_a_prefix': hot_a_prefix,
+            'all_atoms': all_atoms, 'all_prefix': all_prefix,
+            'ordinary_count': ordinary_count, 'a_count': a_count,
+            'all_count': all_count, 'hot_count': hot_count, 'hot_a_count': hot_a_count,
+            'min_ordinary_cost': min_ordinary_cost,
+            'min_a_cost': min_a_cost if a_count else min_all_cost,
+        }
+
+        # Open-addressing table persists across generator launches, so duplicate
+        # sequences are filtered on-device across the complete depth budget.
+        target_table = max(1024, int(count * 1.5))
+        dedup_size = 1 << (target_table - 1).bit_length()
+        mf = cl.mem_flags
+        dedup_buf = cl.Buffer(
+            self.context, mf.READ_WRITE | mf.COPY_HOST_PTR,
+            hostbuf=np.zeros(dedup_size, dtype=np.uint32),
+        )
+        unique_count_buf = cl.Buffer(
+            self.context, mf.READ_WRITE | mf.COPY_HOST_PTR,
+            hostbuf=np.zeros(1, dtype=np.uint32),
+        )
+        persistent_sequences_buf = cl.Buffer(
+            self.context, mf.READ_WRITE, max(4, count * max(1, int(self.params.get('MAX_CHAIN_DEPTH', depth))) * 4),
+        )
+        persistent_depths_buf = cl.Buffer(
+            self.context, mf.READ_WRITE, max(4, count * 4),
+        )
+        seen_positive = set(exclude_chains or ())
+        result = Counter()
+        attempts_total = 0
+        max_attempts = max(count, count * MAX_ATTEMPTS_MULTIPLIER)
+        hot_target = int(count * HOT_RULE_RATIO) if (hot_count or hot_a_count) else 0
+        seed_base = self.params.get('RNG_SEED')
+        if seed_base is None:
+            seed_base = random.getrandbits(32)
+        seed_base = (int(seed_base) + int(stream_id) * 0x9E3779B1 + int(depth) * 0x85EBCA6B) & 0xFFFFFFFF
+        if seed_base == 0:
+            seed_base = 0xA341316C
+
+        generated_unique = 0
+        try:
+            for phase_target, use_hot in ((hot_target, True), (count, False)):
+                phase_attempts = 0
+                while generated_unique < phase_target and phase_attempts < max_attempts:
+                    if _kb.poll():
+                        break
+                    remaining = count - generated_unique
+                    request = min(65_536, max(1, remaining))
+                    request = min(request, max_attempts - attempts_total)
+                    if request <= 0:
+                        break
+                    seed = (seed_base + attempts_total * 0x9E3779B9) & 0xFFFFFFFF
+                    batch_hits = self._generate_and_count_stage2_batch(
+                        base_words, depth, request, bucket_data,
+                        seed=seed, hot_attempts=request if use_hot else 0,
+                        max_a_atoms=max_a_atoms, a_fraction=a_fraction,
+                        dedup_buf=dedup_buf, dedup_size=dedup_size,
+                        unique_count_buf=unique_count_buf,
+                        persistent_sequences_buf=persistent_sequences_buf,
+                        persistent_depths_buf=persistent_depths_buf,
+                    )
+                    if batch_hits is None:
+                        return None
+                    for chain, hits in batch_hits.items():
+                        if chain not in seen_positive:
+                            result[chain] += int(hits)
+                    attempts_total += request
+                    phase_attempts += request
+                    generated_host = np.zeros(1, dtype=np.uint32)
+                    cl.enqueue_copy(self.queue, generated_host, unique_count_buf).wait()
+                    generated_unique = min(int(generated_host[0]), count)
+                    if generated_unique >= count or _kb.poll():
+                        break
+                if generated_unique >= count or _kb.poll():
+                    break
+        finally:
+            try:
+                dedup_buf.release()
+            except Exception:
+                pass
+            try:
+                unique_count_buf.release()
+            except Exception:
+                pass
+            try:
+                persistent_sequences_buf.release()
+            except Exception:
+                pass
+            try:
+                persistent_depths_buf.release()
+            except Exception:
+                pass
+
+        log_info(
+            f"[S2]    GPU chain generation d{depth}: {generated_unique:,}/{count:,} unique sequences "
+            f"from {attempts_total:,} attempts; Bloom-positive={len(result):,}"
+        )
+        return result
 
     def _gen_random_chains(self, depth, count, valid, hot, existing, new_set,
                            *, prepared=None, activity=None, stats=None):
@@ -1946,16 +2618,382 @@ class GPUEngine:
         return dict(sbd)
 
 
+    def _run_stage_s_gpu_native(self, base_words, bloom_filter, *, max_depth=None,
+                                extra_seed_chains=None, _silent=False,
+                                _position=None, _label=None, _stage_s_shard=(0, 1),
+                                _progress_callback=None):
+        """Generate deterministic Stage-S Cartesian families on-device.
+
+        Compact Cartesian and date manifests cross the host/device boundary.
+        OpenCL expands all deterministic built-in A-Q families into atom
+        indices; only externally supplied seed chains are streamed as bounded
+        index batches. The full SBD string sets are never materialized in RAM.
+        """
+        max_depth = max(1, int(max_depth or self.params.get('MAX_CHAIN_DEPTH', 2)))
+        shard_index, shard_count = _stage_s_shard or (0, 1)
+        shard_count = max(1, int(shard_count))
+        shard_index = int(shard_index) % shard_count
+        if self.bloom_buf is None:
+            self.upload_bloom_filter(bloom_filter)
+        if not self.program and not self.compile_kernel():
+            log_warn("[SEED] GPU Stage-S kernel compilation failed; requesting compatibility fallback")
+            return None
+        if not self.kernel_stage_s_generate or not self.kernel_stage2_compact or not self.kernel_chain_count:
+            log_warn("[SEED] GPU Stage-S generator unavailable; retaining legacy seed-family path")
+            return None
+
+        # A generator can only be traversed once. Keep iterable inputs replayable
+        # because manifest construction, exact progress counting and bounded
+        # fixed-seed streaming each inspect the same source rows. Normal callers
+        # pass a list/tuple, so this does not duplicate their underlying strings.
+        if extra_seed_chains is None:
+            extra_seed_chains = ()
+        elif iter(extra_seed_chains) is extra_seed_chains:
+            extra_seed_chains = tuple(extra_seed_chains)
+
+        line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
+        with ActivityHeartbeat(
+            "[STAGE S] Building compact GPU-native family manifest",
+            interval=1.0, line_mode=line_mode,
+        ) as activity:
+            activity.set_desc("[STAGE S] Enumerating Cartesian family descriptors")
+            manifest = build_stage_s_gpu_manifest(max_depth, extra_seed_chains)
+            activity.set_desc("[STAGE S] Preparing compact date-family descriptors", force=True)
+            date_manifest = build_stage_s_date_manifest(max_depth, manifest['atom_index'])
+            atoms = manifest['atoms']
+            activity.set_desc(
+                f"[STAGE S] Manifest ready | atoms={len(atoms):,}, "
+                f"Cartesian={manifest['cartesian_count']:,}, dates={date_manifest['candidate_count']:,}",
+                force=True,
+            )
+            fixed_total = count_stage_s_fixed_sequences(
+                max_depth, manifest['atom_index'], extra_seed_chains
+            )
+            activity.set_desc(
+                f"[STAGE S] Workload counted | external={fixed_total:,} chains",
+                force=True,
+            )
+        if date_manifest['descriptor_count'] and not self.kernel_stage_s_dates:
+            log_warn("[SEED] GPU Stage-S date kernel unavailable; requesting compatibility fallback")
+            return None
+        if not atoms:
+            log_info("[SEED] No valid Stage-S atom choices")
+            return Counter()
+        log_info(
+            f"[SEED] GPU-native manifest ready: atoms={len(atoms):,}, "
+            f"Cartesian={manifest['cartesian_count']:,}, dates={date_manifest['candidate_count']:,}, "
+            f"external={fixed_total:,}"
+        )
+        with ActivityHeartbeat(
+            f"[STAGE S] Preparing GPU atom and BASE buffers | atoms={len(atoms):,}",
+            interval=1.0, line_mode=line_mode,
+        ) as activity:
+            self.prepare_atomic_rule_pool(atoms)
+            activity.set_desc("[STAGE S] Uploading compact atom/date descriptors")
+            rb, rbo, rbl = self._get_rules_buffers(cl.mem_flags)
+            activity.set_desc("[STAGE S] Making BASE words resident on GPU")
+            try:
+                self.set_base_words(base_words)
+            except OverflowError as exc:
+                self._base_words_precomputed = None
+                self._base_words_owner = None
+                log_warn(f"[SEED] Full BASE flatten unavailable ({exc}); using bounded word uploads")
+
+        n_words_total = (len(self._base_words_precomputed[1])
+                         if self._base_words_precomputed is not None else len(base_words))
+        if n_words_total <= 0:
+            return Counter()
+        resident_base = self._ensure_base_word_device_buffers()
+        word_batch_size = max(1, int(self.params.get('WORD_SUB_BATCH', 20_000)))
+        chain_batch_size = max(256, min(8_192, int(self.params.get('CHAINS_PER_BATCH', 2_000))))
+        max_depth = int(self.params.get('MAX_CHAIN_DEPTH', max_depth))
+        max_depth = max(1, max_depth)
+
+        mf = cl.mem_flags
+        device_buffers = []
+
+        def host_buffer(array, flags=mf.READ_ONLY):
+            arr = np.ascontiguousarray(array)
+            if arr.nbytes == 0:
+                arr = np.zeros(1, dtype=arr.dtype if arr.dtype != np.dtype('O') else np.int32)
+            buf = cl.Buffer(self.context, flags | mf.COPY_HOST_PTR, hostbuf=arr)
+            device_buffers.append(buf)
+            return buf
+
+        try:
+            choice_values_buf = host_buffer(manifest['choice_values'])
+            slot_offsets_buf = host_buffer(manifest['slot_offsets'])
+            slot_counts_buf = host_buffer(manifest['slot_counts'])
+            descriptor_slot_offsets_buf = host_buffer(manifest['descriptor_slot_offsets'])
+            descriptor_depths_buf = host_buffer(manifest['descriptor_depths'])
+            descriptor_prefix_buf = host_buffer(manifest['descriptor_prefix'])
+
+            # Date family E/Q is also expanded on-device. The host transfers
+            # only a compact unique-date table and 20-30 family descriptors.
+            date_buffer_names = (
+                'date_chars', 'descriptor_starts', 'descriptor_counts',
+                'descriptor_lengths', 'descriptor_modes', 'descriptor_prefix_counts',
+                'descriptor_auxa_offsets', 'descriptor_auxa_counts',
+                'descriptor_auxb_offsets', 'descriptor_auxb_counts',
+                'descriptor_prefix', 'auxa_values', 'auxb_values',
+                'digit_prefix_ids', 'digit_suffix_ids', 'bracket_ids',
+            )
+            date_buffers = {name: host_buffer(date_manifest[name]) for name in date_buffer_names}
+
+            seq_buf = cl.Buffer(self.context, mf.READ_WRITE, max(4, chain_batch_size * max_depth * 4))
+            depth_buf = cl.Buffer(self.context, mf.READ_WRITE, max(4, chain_batch_size * 4))
+            counts_buf = cl.Buffer(self.context, mf.READ_WRITE, max(4, chain_batch_size * 4))
+            compact_seq_buf = cl.Buffer(self.context, mf.WRITE_ONLY, max(4, chain_batch_size * max_depth * 4))
+            compact_depth_buf = cl.Buffer(self.context, mf.WRITE_ONLY, max(4, chain_batch_size * 4))
+            compact_counts_buf = cl.Buffer(self.context, mf.WRITE_ONLY, max(4, chain_batch_size * 4))
+            compact_count_buf = cl.Buffer(self.context, mf.READ_WRITE, 4)
+            device_buffers.extend((seq_buf, depth_buf, counts_buf, compact_seq_buf,
+                                   compact_depth_buf, compact_counts_buf, compact_count_buf))
+
+            result = Counter()
+            positive_seen = set()
+            processed = 0
+            total_hits = 0
+            descriptor_total = int(manifest['cartesian_count'])
+            date_total = int(date_manifest['candidate_count'])
+            # Candidate ordinals are striped over shards. Compute each shard's
+            # exact workload up front so progress has a denominator and ETA.
+            shard_descriptor_count = max(
+                0, (descriptor_total - shard_index + shard_count - 1) // shard_count
+            ) if shard_index < descriptor_total else 0
+            shard_date_count = max(
+                0, (date_total - shard_index + shard_count - 1) // shard_count
+            ) if shard_index < date_total else 0
+            shard_fixed_count = max(
+                0, (fixed_total - shard_index + shard_count - 1) // shard_count
+            ) if shard_index < fixed_total else 0
+            progress_total = shard_descriptor_count + shard_date_count + shard_fixed_count
+            progress_started = time.perf_counter()
+            desc = f"  STAGE S [{_label}] " if _label else "  STAGE S "
+            with tqdm(total=progress_total, desc=green(desc), unit="chain",
+                      ncols=shutil.get_terminal_size((80, 24)).columns,
+                      bar_format=STANDARD_PROGRESS_BAR_FORMAT, disable=_silent,
+                      position=_position, leave=True) as pbar:
+
+                def report_progress(batch_count, phase):
+                    if batch_count <= 0:
+                        return
+                    if not _silent:
+                        pbar.update(batch_count)
+                        elapsed = time.perf_counter() - progress_started
+                        speed_fields = _stage_s_speed_postfix(processed, n_words_total, elapsed)
+                        pbar.set_postfix(
+                            phase=phase, rules=f"{len(result):,}",
+                            hits=f"{total_hits:,}", **speed_fields, refresh=False,
+                        )
+                    if _progress_callback is not None:
+                        _progress_callback(batch_count, phase)
+
+                def count_and_collect(batch_count):
+                    nonlocal total_hits
+                    if batch_count <= 0:
+                        return
+                    # Clear counters and compact count while preserving the
+                    # generated sequence buffers on the device.
+                    zero = np.zeros(batch_count, dtype=np.int32)
+                    cl.enqueue_copy(self.queue, counts_buf, zero, is_blocking=False)
+                    cl.enqueue_copy(self.queue, compact_count_buf, np.zeros(1, dtype=np.uint32), is_blocking=False)
+
+                    for word_start in range(0, n_words_total, word_batch_size):
+                        if _kb.poll():
+                            break
+                        n_words = min(word_batch_size, n_words_total - word_start)
+                        if resident_base:
+                            word_bufs = self._base_word_device_buffers
+                            local_word_start = word_start
+                            temp_words = None
+                        else:
+                            word_end = word_start + n_words
+                            bd = (self.get_word_batch_data(word_start, word_end)
+                                  if self._base_words_precomputed is not None
+                                  else self.prepare_words_data(base_words[word_start:word_end]))
+                            temp_words = (
+                                host_buffer(bd['words_flat']),
+                                host_buffer(bd['word_offsets']),
+                                host_buffer(bd['word_lengths']),
+                            )
+                            word_bufs = temp_words
+                            local_word_start = 0
+                        global_x = ((n_words + self.local_work_size - 1) // self.local_work_size) * self.local_work_size
+                        self.kernel_chain_count.set_args(
+                            word_bufs[0], word_bufs[1], word_bufs[2], rb, rbo, rbl,
+                            seq_buf, depth_buf, self.bloom_buf,
+                            np.int32(local_word_start), np.int32(n_words), np.int32(batch_count),
+                            np.int32(max_depth), counts_buf,
+                        )
+                        word_event = cl.enqueue_nd_range_kernel(
+                            self.queue, self.kernel_chain_count,
+                            (global_x, batch_count), (self.local_work_size, 1),
+                        )
+                        if temp_words:
+                            word_event.wait()
+                            for buf in temp_words:
+                                try:
+                                    buf.release()
+                                except Exception:
+                                    pass
+                                if buf in device_buffers:
+                                    device_buffers.remove(buf)
+
+                    self.kernel_stage2_compact.set_args(
+                        seq_buf, depth_buf, counts_buf, np.int32(batch_count), np.int32(max_depth),
+                        compact_seq_buf, compact_depth_buf, compact_counts_buf, compact_count_buf,
+                    )
+                    global_size = ((batch_count + self.local_work_size - 1) // self.local_work_size) * self.local_work_size
+                    cl.enqueue_nd_range_kernel(self.queue, self.kernel_stage2_compact,
+                                               (global_size,), (self.local_work_size,))
+                    if not self._safe_queue_finish():
+                        raise RuntimeError("OpenCL queue failed during Stage-S batch")
+                    positive_count = np.zeros(1, dtype=np.uint32)
+                    cl.enqueue_copy(self.queue, positive_count, compact_count_buf).wait()
+                    n_positive = min(int(positive_count[0]), batch_count)
+                    if n_positive <= 0:
+                        return
+                    compact_sequences = np.empty(n_positive * max_depth, dtype=np.int32)
+                    compact_depths = np.empty(n_positive, dtype=np.int32)
+                    compact_counts = np.empty(n_positive, dtype=np.int32)
+                    _read_opencl_buffer(self.queue, compact_seq_buf, compact_sequences)
+                    _read_opencl_buffer(self.queue, compact_depth_buf, compact_depths)
+                    _read_opencl_buffer(self.queue, compact_counts_buf, compact_counts)
+                    rows = compact_sequences.reshape(n_positive, max_depth)
+                    for row, depth, hits in zip(rows, compact_depths, compact_counts):
+                        depth = int(depth)
+                        if depth <= 0 or int(hits) <= 0:
+                            continue
+                        chain = " ".join(self.gpu_rules[int(idx)] for idx in row[:depth])
+                        if chain not in positive_seen:
+                            positive_seen.add(chain)
+                            result[chain] = int(hits)
+                    total_hits += int(np.sum(compact_counts, dtype=np.int64))
+
+                # The Cartesian products are enumerated by OpenCL. Candidate
+                # batches are deliberately modest so the BASE x chain grid
+                # remains bounded on smaller devices.
+                pbar.set_description(green(f"  STAGE S [CARTESIAN] [{_label}] " if _label else "  STAGE S [CARTESIAN] "))
+                for local_start in range(0, shard_descriptor_count, chain_batch_size):
+                    if _kb.poll():
+                        break
+                    batch_count = min(chain_batch_size, shard_descriptor_count - local_start)
+                    candidate_start = shard_index + local_start * shard_count
+                    self.kernel_stage_s_generate.set_args(
+                        choice_values_buf, slot_offsets_buf, slot_counts_buf,
+                        descriptor_slot_offsets_buf, descriptor_depths_buf,
+                        descriptor_prefix_buf, np.int32(manifest['descriptor_count']),
+                        np.uint64(candidate_start), np.uint64(shard_count),
+                        np.int32(batch_count), np.int32(max_depth), rbl,
+                        seq_buf, depth_buf,
+                    )
+                    global_size = ((batch_count + self.local_work_size - 1) // self.local_work_size) * self.local_work_size
+                    cl.enqueue_nd_range_kernel(self.queue, self.kernel_stage_s_generate,
+                                               (global_size,), (self.local_work_size,))
+                    count_and_collect(batch_count)
+                    processed += batch_count
+                    report_progress(batch_count, "cartesian")
+
+                # E/Q date and date+special families are generated directly
+                # by OpenCL from the uploaded compact date table.
+                if date_total and not _kb.poll():
+                    pbar.set_description(green(f"  STAGE S [DATES] [{_label}] " if _label else "  STAGE S [DATES] "))
+                    for local_start in range(0, shard_date_count, chain_batch_size):
+                        if _kb.poll():
+                            break
+                        batch_count = min(chain_batch_size, shard_date_count - local_start)
+                        candidate_start = shard_index + local_start * shard_count
+                        self.kernel_stage_s_dates.set_args(
+                            date_buffers['date_chars'],
+                            date_buffers['descriptor_starts'],
+                            date_buffers['descriptor_counts'],
+                            date_buffers['descriptor_lengths'],
+                            date_buffers['descriptor_modes'],
+                            date_buffers['descriptor_prefix_counts'],
+                            date_buffers['descriptor_auxa_offsets'],
+                            date_buffers['descriptor_auxa_counts'],
+                            date_buffers['descriptor_auxb_offsets'],
+                            date_buffers['descriptor_auxb_counts'],
+                            date_buffers['descriptor_prefix'],
+                            date_buffers['auxa_values'], date_buffers['auxb_values'],
+                            date_buffers['digit_prefix_ids'], date_buffers['digit_suffix_ids'],
+                            date_buffers['bracket_ids'],
+                            np.int32(date_manifest['descriptor_count']),
+                            np.uint64(candidate_start), np.uint64(shard_count),
+                            np.int32(batch_count), np.int32(max_depth), rbl, seq_buf, depth_buf,
+                        )
+                        global_size = ((batch_count + self.local_work_size - 1) // self.local_work_size) * self.local_work_size
+                        cl.enqueue_nd_range_kernel(self.queue, self.kernel_stage_s_dates,
+                                                   (global_size,), (self.local_work_size,))
+                        count_and_collect(batch_count)
+                        processed += batch_count
+                        report_progress(batch_count, "dates")
+
+                # User/Stage-0/Top-N seed chains are the only Stage-S rows
+                # prepared on the host. Convert bounded batches to atom indices;
+                # all deterministic A-Q generation and BASE/Bloom evaluation
+                # stays on the GPU.
+                if not _kb.poll():
+                    pbar.set_description(green(f"  STAGE S [EXTERNAL] [{_label}] " if _label else "  STAGE S [EXTERNAL] "))
+                    for fixed_batch in iter_stage_s_fixed_sequences(
+                        max_depth, manifest['atom_index'], extra_seed_chains or (),
+                        batch_size=chain_batch_size,
+                        shard_index=shard_index, shard_count=shard_count,
+                    ):
+                        if _kb.poll():
+                            break
+                        batch_count = int(fixed_batch.shape[0])
+                        if not batch_count:
+                            continue
+                        cl.enqueue_copy(self.queue, seq_buf, np.ascontiguousarray(fixed_batch), is_blocking=False)
+                        fixed_depths = np.count_nonzero(fixed_batch >= 0, axis=1).astype(np.int32)
+                        cl.enqueue_copy(self.queue, depth_buf, fixed_depths, is_blocking=False)
+                        count_and_collect(batch_count)
+                        processed += batch_count
+                        report_progress(batch_count, "external")
+
+            if processed != progress_total and not _kb.poll():
+                log_warn(
+                    f"[SEED] Stage-S progress total mismatch: processed {processed:,}/"
+                    f"{progress_total:,} candidates; check family manifest accounting"
+                )
+
+            log_info(
+                f"[SEED] GPU-native Stage S complete: {processed:,} compact candidates, "
+                f"{len(result):,} unique Bloom-positive chains, "
+                f"{total_hits:,} batch-positive counts "
+                f"(Cartesian={descriptor_total:,}, date={date_total:,})"
+            )
+            return result
+        except Exception as exc:
+            log_warn(f"[SEED] GPU-native Stage-S path failed: {exc}")
+            self._reset_gpu(exc)
+            return None
+        finally:
+            for buf in device_buffers:
+                try:
+                    buf.release()
+                except Exception:
+                    pass
+
     def run_seed_extraction_pass(self, base_words, sbd, bloom_filter, phase1_rules, _silent=False,
-                                  _position=None, _label=None, extra_seed_chains=None):
+                                  _position=None, _label=None, extra_seed_chains=None,
+                                  max_depth=None, _stage_s_shard=(0, 1),
+                                  _progress_callback=None):
+        if sbd is None:
+            return self._run_stage_s_gpu_native(
+                base_words, bloom_filter, max_depth=max_depth,
+                extra_seed_chains=extra_seed_chains, _silent=_silent,
+                _position=_position, _label=_label, _stage_s_shard=_stage_s_shard,
+                _progress_callback=_progress_callback,
+            )
         if self.bloom_buf is None: self.upload_bloom_filter(bloom_filter)
         if not self.program:
             if not self.compile_kernel(): return Counter()
-        multi = []
-        for depth, chains in sorted(sbd.items()):
-            if depth >= 2:
-                multi.extend(chains)
-        if not multi:
+        d_levels = sorted(depth for depth in sbd if depth >= 2 and sbd[depth])
+        total = sum(len(sbd[depth]) for depth in d_levels)
+        if not total:
             log_info("[SEED]    No multi-depth seeds")
             return Counter()
         # Stage-S A-string candidates are evaluated by their own bounded family
@@ -1975,17 +3013,53 @@ class GPUEngine:
         )
         log_info(
             f"[SEED]    Prepared {len(self.gpu_rules):,} source atom(s) "
-            f"for {len(multi):,} seed chains{custom_note}"
+            f"for {total:,} seed chains{custom_note}"
         )
-        total = sum(len(v) for d,v in sbd.items() if d>=2)
-        d_levels = sorted(d for d in sbd if d>=2)
         depth_range_str = (f"d{d_levels[0]}–d{d_levels[-1]}" if len(d_levels) > 1
                            else (f"d{d_levels[0]}" if d_levels else "none"))
         log_info(f"[SEED]    Numeric seed pass: {total:,} chains across {len(d_levels)} depth level(s) ({depth_range_str})")
         _profile = GpuPhaseProfile() if os.environ.get("RULEST_CELF_PROFILE") == "1" else None
         self._last_gpu_phase_profile = _profile
-        counter = self._run_chains_count_only(base_words, multi, "  SEED PASS ", _silent,
-                                               _position=_position, _label=_label, _profile=_profile)
+        counter = Counter()
+        base_cache_ready = False
+        set_base_words = getattr(self, "set_base_words", None)
+        if callable(set_base_words):
+            try:
+                set_base_words(base_words)
+                base_cache_ready = True
+            except OverflowError as exc:
+                log_warn(f"[SEED] Full BASE flatten unavailable ({exc}); using bounded word uploads")
+        params = getattr(self, "params", {})
+        chain_batch_size = max(256, int(params.get("CHAINS_PER_BATCH", 2_000)))
+        processed = 0
+        ncols = shutil.get_terminal_size((80, 24)).columns
+        # Keep Stage-S family sets intact for exact de-duplication, but never
+        # flatten all depths into a second million-entry Python list. A single
+        # aggregate bar replaces the old one-bar-per-one-batch output.
+        with tqdm(total=total, desc=green("  SEED PASS "), unit="chain", ncols=ncols,
+                  bar_format=STANDARD_PROGRESS_BAR_FORMAT, disable=_silent,
+                  position=_position, leave=True) as pbar:
+            for depth in d_levels:
+                iterator = iter(sbd[depth])
+                while True:
+                    batch = list(itertools.islice(iterator, chain_batch_size))
+                    if not batch:
+                        break
+                    part = self._run_chains_count_only(
+                        base_words, batch, "  SEED PASS ", True,
+                        _position=_position, _label=_label, _profile=_profile,
+                        _reuse_base_cache=base_cache_ready,
+                    )
+                    counter.update(part)
+                    processed += len(batch)
+                    pbar.update(len(batch))
+                    pbar.set_postfix(rules=len(counter), hits=sum(counter.values()), refresh=False)
+                    if processed % (chain_batch_size * 10) == 0:
+                        log_info(f"[SEED]    GPU seed batches: {processed:,}/{total:,} chains dispatched")
+                    if _kb.poll():
+                        break
+                if _kb.poll():
+                    break
         log_info(f"[SEED]    {bold(green(str(len(counter))))} unique seed chains passed bloom filter")
         return counter
 
@@ -2129,20 +3203,173 @@ class GPUEngine:
         )
         return list(chains)
 
+    def _process_stage2_gpu_native(self, base_words, rules, max_depth, single_counter,
+                                   seed_chains=None, *, chain_gen_limits=None,
+                                   stream_id=0, include_explicit=True, _silent=False,
+                                   _position=None, _label=None):
+        """Prepare Stage 2 on CPU, then generate/deduplicate/check candidates on GPU.
+
+        Host-side work is restricted to validating the atomic source pool,
+        preparing cost-index tables and serializing Bloom-positive output chains.
+        Candidate generation, chain deduplication and BASE Bloom counting remain
+        in the GPU pipeline.
+        """
+        if not (getattr(self, "context", None) and getattr(self, "queue", None)
+                and getattr(self, "kernel_chain_count", None)
+                and getattr(self, "kernel_stage2_generate", None)
+                and getattr(self, "kernel_stage2_compact", None)):
+            return None
+        max_depth = min(int(max_depth), MAX_HASHCAT_CHAIN)
+        if max_depth < 2:
+            return Counter()
+        if self.bloom_buf is None:
+            return None
+
+        phase_started = time.perf_counter()
+        seed_chains = tuple(seed_chains or ())
+        single_counter = single_counter or Counter()
+        line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
+        with ActivityHeartbeat("[STAGE 2] Preparing GPU-native chain pipeline", interval=1.0,
+                               line_mode=line_mode) as activity:
+            valid = []
+            for position, rule in enumerate(rules or ()):
+                if position % 4096 == 0:
+                    if _kb.poll():
+                        return Counter()
+                    activity.set_desc(
+                        f"[STAGE 2] Validating source atoms | checked={position:,}/{len(rules):,}"
+                    )
+                if HashcatRuleValidator.validate_rule_for_gpu(rule):
+                    valid.append(rule)
+            if not valid:
+                return Counter()
+
+            valid_set = set(valid)
+            found_s = set(single_counter.keys())
+            hot = [rule for rule in valid if rule in found_s]
+            self._last_generated_atomic_rules = collect_atomic_rule_tokens(valid)
+
+            # Imported explicit seed chains stay compatible with the legacy
+            # source-pool rules: each token must be present in the validated
+            # atomic universe and the complete chain must pass validation.
+            explicit_chains = set(valid)
+            seed_atoms_added = 0
+            for position, chain in enumerate(seed_chains):
+                if position % 4096 == 0 and _kb.poll():
+                    return Counter()
+                parts = split_rule_chain(chain)
+                if (len(parts) >= 2 and all(part in valid_set for part in parts)
+                        and HashcatRuleValidator.validate_rule_for_gpu(chain)):
+                    explicit_chains.add(chain)
+                    for part in parts:
+                        if part not in found_s and part not in hot and seed_atoms_added < 4096:
+                            hot.append(part)
+                            seed_atoms_added += 1
+
+            a_atoms = sum(1 for rule in valid if contains_a_string_operator(rule))
+            a_seed_chains = sum(1 for chain in seed_chains if contains_a_string_operator(chain))
+            log_info(
+                f"[S2]    Atomic pool: {len(valid):,} valid atoms "
+                f"({len(valid) - a_atoms:,} ordinary, {a_atoms:,} Bloom-positive A-string); "
+                f"explicit chain seeds={len(seed_chains):,} (A-containing={a_seed_chains:,})"
+            )
+            log_info(
+                f"[S2]    GPU-native pipeline: hot atoms={len(hot):,}, "
+                f"seed atoms added={seed_atoms_added:,}"
+            )
+
+            try:
+                a_chain_limit = max(0, int(os.environ.get('RULEST_STAGE2_A_CHAIN_ATOM_LIMIT', '8192')))
+            except (TypeError, ValueError):
+                a_chain_limit = 8192
+            a_chain_atoms = self._select_stage2_a_chain_atoms(
+                valid, single_counter, seed_chains, max_atoms=a_chain_limit,
+            )
+            prepared = self._build_chain_generation_data(
+                valid, hot, activity=activity, a_chain_atoms=a_chain_atoms,
+            )
+            if not prepared or _kb.poll():
+                return Counter()
+
+        # All GPU indices refer to exactly this validated, compact atom pool.
+        self.prepare_atomic_rule_pool(self._last_generated_atomic_rules)
+        result = Counter()
+        if include_explicit and explicit_chains:
+            explicit_list = sorted(explicit_chains)
+            log_info(f"[S2]    GPU evaluation of {len(explicit_list):,} explicit/atomic chains")
+            result.update(self._run_chains_count_only(
+                base_words, explicit_list, "  STAGE 2 EXPLICIT ", _silent,
+                _position=_position, _label=_label,
+            ))
+        else:
+            try:
+                self.set_base_words(base_words)
+            except OverflowError as exc:
+                log_warn(f"[S2] Full BASE flatten unavailable ({exc}); using bounded GPU uploads")
+
+        for depth in range(2, max_depth + 1):
+            if _kb.poll():
+                break
+            if chain_gen_limits is not None:
+                budget = int(chain_gen_limits.get(depth, 0))
+            else:
+                budget = int(self.params.get(f'CHAIN_GEN_LIMIT_{depth}', 0))
+            if budget <= 0:
+                continue
+            budget = min(budget, len(valid) ** depth)
+            generation_started = time.perf_counter()
+            generated = self._generate_stage2_gpu_chains(
+                base_words, depth, budget, prepared,
+                exclude_chains=explicit_chains, stream_id=stream_id, _silent=_silent,
+            )
+            if generated is None:
+                log_warn(
+                    f"[S2] GPU-native generator failed at depth {depth}; "
+                    "falling back to the compatibility chain-generation path"
+                )
+                return None
+            result.update(generated)
+            log_info(
+                f"[S2]    d{depth} GPU generation/count: {len(generated):,} Bloom-positive "
+                f"chains in {time.perf_counter() - generation_started:.2f}s"
+            )
+
+        a_chain_hits = sum(1 for rule in result if contains_a_string_operator(rule))
+        log_info(
+            f"[S2]    GPU-native Stage 2 complete: {len(result):,} unique Bloom-positive chains; "
+            f"{a_chain_hits:,} contain A-string operations; "
+            f"elapsed={time.perf_counter() - phase_started:.2f}s"
+        )
+        return result
+
     def process_all_words_chain_rules(self, base_words, rules, max_depth, bloom_filter,
                                       single_counter, seed_chains=None, prebuilt_sbd=None, _silent=False,
-                                      _position=None, _label=None):
-        if self.bloom_buf is None: self.upload_bloom_filter(bloom_filter)
+                                      _position=None, _label=None, _chain_gen_limits=None,
+                                      _generation_stream_id=0, _include_explicit=True):
+        if self.bloom_buf is None:
+            self.upload_bloom_filter(bloom_filter)
         if not self.program:
-            if not self.compile_kernel(): return Counter()
+            if not self.compile_kernel():
+                return Counter()
         if not self.rule_index:
-            self.rule_index = {r:i for i,r in enumerate(self.gpu_rules)}
-        chains = self.generate_informed_chains(rules, single_counter, max_depth, seed_chains, prebuilt_sbd)
-        if not chains: return Counter()
-        # Stage 2 chains are generated only from the validated `valid` source
-        # atoms, and imported seeds are checked against that same source set.
-        # Reuse the compact atom universe instead of reparsing every generated
-        # chain (the previous 1.5M-chain scan took ~20s in the supplied run).
+            self.rule_index = {r: i for i, r in enumerate(self.gpu_rules)}
+
+        # Newer OpenCL programs use GPU-native generation + dedup + count. The
+        # legacy CPU generator remains a compatibility fallback for old/cached
+        # program variants and devices without the extra kernels.
+        native = self._process_stage2_gpu_native(
+            base_words, rules, max_depth, single_counter, seed_chains,
+            chain_gen_limits=_chain_gen_limits,
+            stream_id=_generation_stream_id,
+            include_explicit=_include_explicit,
+            _silent=_silent, _position=_position, _label=_label,
+        )
+        if native is not None:
+            return native
+
+        chains = self.generate_informed_chains(rules, single_counter, max_depth, seed_chains, None)
+        if not chains:
+            return Counter()
         line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
         atomic_pool = getattr(self, "_last_generated_atomic_rules", None)
         with ActivityHeartbeat(
@@ -2153,23 +3380,15 @@ class GPUEngine:
                 self.prepare_rule_pool(chains)
             else:
                 self.prepare_atomic_rule_pool(atomic_pool)
-        log_info(
-            f"[S2]    GPU pool ready: chains={len(chains):,}, atomic rules={len(self.gpu_rules):,}"
+        log_warn("[S2] GPU-native generator unavailable; using legacy CPU chain-generation fallback")
+        return self._run_chains_count_only(
+            base_words, chains, "  STAGE 2 ", _silent,
+            _position=_position, _label=_label,
         )
-        _profile = GpuPhaseProfile() if os.environ.get("RULEST_CELF_PROFILE") == "1" else None
-        self._last_gpu_phase_profile = _profile
-        counter = self._run_chains_count_only(base_words, chains, "  STAGE 2 ", _silent,
-                                               _position=_position, _label=_label, _profile=_profile)
-        a_chain_hits = sum(1 for rule in counter if contains_a_string_operator(rule))
-        log_info(
-            f"[S2]    {bold(green(str(len(counter))))} unique chain rules passed bloom filter; "
-            f"{bold(cyan(str(a_chain_hits)))} contain A-string operations"
-        )
-        return counter
 
     def _run_chains_count_only(self, base_words, chains, desc="  CHAINS  ", _silent=False,
                                _position=None, _label=None, _profile=None,
-                               _pool_fallback_attempted=False):
+                               _pool_fallback_attempted=False, _reuse_base_cache=False):
         """Evaluate chains using per-chain GPU counters instead of hit records.
 
         The legacy chain kernel emits one text record plus a word index for
@@ -2189,8 +3408,15 @@ class GPUEngine:
                 _position=_position, _label=_label, _profile=_profile,
             )
 
-        self.set_base_words(base_words)
-        n_words_total = len(self._base_words_precomputed[1])
+        if not _reuse_base_cache or self._base_words_precomputed is None:
+            try:
+                self.set_base_words(base_words)
+            except OverflowError as exc:
+                self._base_words_precomputed = None
+                self._base_words_owner = None
+                log_warn(f"[GPU] Full BASE flatten unavailable ({exc}); using bounded word uploads")
+        n_words_total = (len(self._base_words_precomputed[1])
+                         if self._base_words_precomputed is not None else len(base_words))
         if n_words_total <= 0:
             return Counter()
 
@@ -2240,7 +3466,7 @@ class GPUEngine:
                     return self._run_chains_count_only(
                         base_words, chains, desc, _silent,
                         _position=_position, _label=_label, _profile=_profile,
-                        _pool_fallback_attempted=True,
+                        _pool_fallback_attempted=True, _reuse_base_cache=True,
                     )
                 precomputed = (seqs, depths)
                 if resident_base:
@@ -2255,7 +3481,9 @@ class GPUEngine:
                             interrupted = True
                             break
                         end = min(wi + wsb, n_words_total)
-                        bd = self.get_word_batch_data(wi, end)
+                        bd = (self.get_word_batch_data(wi, end)
+                              if self._base_words_precomputed is not None
+                              else self.prepare_words_data(base_words[wi:end]))
                         part = self._run_chain_count_kernel(
                             bd, cb, precomputed, _profile=_profile,
                         )

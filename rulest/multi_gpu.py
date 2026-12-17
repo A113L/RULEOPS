@@ -7,14 +7,24 @@ import time
 import itertools
 import threading
 import concurrent.futures
+import shutil
 from collections import Counter
 from typing import List
 
-from .common import log_info, log_warn, log_error, bold, green
+from tqdm import tqdm
+
+from .common import (
+    log_info, log_warn, log_error, bold, green, _kb, STANDARD_PROGRESS_BAR_FORMAT,
+    _stage_s_speed_postfix,
+)
 from .gpu_engine import GPUEngine
 from .gpu_worker import ProcessEngineProxy
 from .chain_pool import collect_atomic_rule_tokens
 from .a_string_family import DEFAULT_STAGE_S_A_STRING_MAX_RULES, count_a_string_rules
+from .stage_s_gpu import (
+    build_stage_s_gpu_manifest, build_stage_s_date_manifest,
+    count_stage_s_fixed_sequences,
+)
 
 class MultiGPUEngine:
     """Wraps N GPUEngine instances and splits work across them.
@@ -486,120 +496,261 @@ class MultiGPUEngine:
         return merged
 
     def run_seed_extraction_pass(self, base_words, sbd, bloom_filter, phase1_rules,
-                                 extra_seed_chains=None):
-        if len(self.engines) == 1:
-            return self.engines[0].run_seed_extraction_pass(
-                base_words, sbd, bloom_filter, phase1_rules,
-                extra_seed_chains=extra_seed_chains,
+                                 extra_seed_chains=None, max_depth=None):
+        if sbd is None:
+            self._prune_disabled()
+            if not self.engines:
+                log_error("[SEED]    All GPUs became unresponsive — requesting Stage-S compatibility fallback")
+                return None
+            shard_count = len(self.engines)
+            log_info(
+                f"[SEED]    GPU-native Stage S: dispatching disjoint candidate ordinals "
+                f"to {shard_count} GPU worker(s)"
             )
-        # Pre-extract chains from sbd so we can split them across GPUs
-        multi = []
-        for depth, chains in sorted(sbd.items()):
-            if depth >= 2:
-                multi.extend(chains)
-        if not multi:
+            # Build the same compact manifest on the coordinator solely to
+            # calculate the global denominator. Workers still generate and
+            # check their own disjoint ordinals; no candidate rows are copied.
+            effective_depth = max(1, int(max_depth or self._params.get('MAX_CHAIN_DEPTH', 2)))
+            if extra_seed_chains is None:
+                extra_seed_chains = ()
+            elif iter(extra_seed_chains) is extra_seed_chains:
+                extra_seed_chains = tuple(extra_seed_chains)
+            progress_manifest = build_stage_s_gpu_manifest(effective_depth, extra_seed_chains)
+            progress_dates = build_stage_s_date_manifest(
+                effective_depth, progress_manifest['atom_index']
+            )
+            progress_total = (
+                int(progress_manifest['cartesian_count'])
+                + int(progress_dates['candidate_count'])
+                + count_stage_s_fixed_sequences(
+                    effective_depth, progress_manifest['atom_index'], extra_seed_chains
+                )
+            )
+
+            results = []
+            worker_failed = False
+            progress_lock = threading.Lock()
+            progress_started = time.perf_counter()
+            base_word_count = len(base_words)
+            with tqdm(
+                total=progress_total, desc=green("  STAGE S [MULTI-GPU] "),
+                unit="chain", ncols=shutil.get_terminal_size((80, 24)).columns,
+                bar_format=STANDARD_PROGRESS_BAR_FORMAT, leave=True,
+            ) as pbar:
+                def on_worker_progress(count, phase):
+                    if count <= 0:
+                        return
+                    with progress_lock:
+                        pbar.update(int(count))
+                        elapsed = time.perf_counter() - progress_started
+                        speed_fields = _stage_s_speed_postfix(
+                            pbar.n, base_word_count, elapsed,
+                        )
+                        pbar.set_postfix(phase=phase, **speed_fields, refresh=False)
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=shard_count) as pool:
+                    futures = [pool.submit(
+                        eng.run_seed_extraction_pass,
+                        base_words, None, bloom_filter, phase1_rules,
+                        _silent=True, extra_seed_chains=extra_seed_chains,
+                        max_depth=max_depth, _stage_s_shard=(idx, shard_count),
+                        _progress_callback=on_worker_progress,
+                    ) for idx, eng in enumerate(self.engines)]
+                    for future in futures:
+                        try:
+                            value = future.result()
+                            if value is None:
+                                worker_failed = True
+                            else:
+                                results.append(value)
+                        except Exception as exc:
+                            worker_failed = True
+                            log_warn(f"[SEED] GPU-native worker failed: {exc}")
+            if worker_failed or len(results) != shard_count:
+                log_warn(
+                    "[SEED] GPU-native Stage S did not complete on every shard; "
+                    "requesting compatibility fallback rather than merging partial results"
+                )
+                return None
+            merged = Counter()
+            # The legacy implementation used set buckets. Keep one hit count
+            # per canonical rule when descriptors overlap across family groups.
+            for worker_result in results:
+                for chain, hits in worker_result.items():
+                    if int(hits) > merged.get(chain, 0):
+                        merged[chain] = int(hits)
+            log_info(
+                f"[SEED] GPU-native Stage S complete across {len(results):,}/{shard_count:,} workers: "
+                f"{len(merged):,} unique Bloom-positive chains"
+            )
+            return merged
+
+        # Stream batches through the parent for both single- and multi-GPU
+        # configurations. Passing the full Stage-S dictionary to a single
+        # ProcessEngineProxy would pickle and copy the large set-of-strings
+        # structure into the worker process, undoing the RAM/IPC savings.
+        if not self.engines:
+            log_error("[SEED]    All GPUs became unresponsive — aborting seed pass")
+            return Counter()
+
+        d_levels = sorted(depth for depth in sbd if depth >= 2 and sbd[depth])
+        total = sum(len(sbd[depth]) for depth in d_levels)
+        if not total:
             log_info("[SEED]    No multi-depth seeds")
             return Counter()
-        total = len(multi)
-        d_levels = sorted(d for d in sbd if d >= 2)
         depth_range_str = (f"d{d_levels[0]}–d{d_levels[-1]}" if len(d_levels) > 1
-                           else (f"d{d_levels[0]}" if d_levels else "none"))
-        log_info(f"[SEED]    Numeric seed pass: {total:,} chains across {len(d_levels)} depth level(s) ({depth_range_str})")
-        if len(self.engines) > 1:
-            for eng in self.engines:
-                if eng.queue is not None:
-                    eng._safe_queue_finish()
-            time.sleep(0.5)
-        # Build one compact atom pool from Stage-1 rules plus the relatively
-        # small user seed-file source. This includes custom-only operators,
-        # avoiding the expensive fallback that would otherwise retokenize the
-        # entire ~1.8M Stage-S chain set on each GPU worker.
+                           else f"d{d_levels[0]}")
+        log_info(
+            f"[SEED]    Numeric seed pass: {total:,} chains across "
+            f"{len(d_levels)} depth level(s) ({depth_range_str}); streaming bounded batches"
+        )
+
+        for eng in self.engines:
+            if eng.queue is not None:
+                eng._safe_queue_finish()
+        time.sleep(0.5)
         phase1_atomic_pool = collect_atomic_rule_tokens(
             itertools.chain(phase1_rules or (), extra_seed_chains or ())
         )
+        base_cache_ready = {}
         for eng in self.engines:
             self._ensure_engine_ready(eng, bloom_filter, phase1_atomic_pool, atomic_pool=True)
+            set_base_words = getattr(eng, 'set_base_words', None)
+            base_cache_ready[id(eng)] = False
+            if callable(set_base_words):
+                try:
+                    base_cache_ready[id(eng)] = set_base_words(base_words) is True
+                except OverflowError as exc:
+                    log_warn(f"[SEED] BASE flatten unavailable on worker; using bounded uploads: {exc}")
         self._prune_disabled()
         if not self.engines:
             log_error("[SEED]    All GPUs became unresponsive — aborting seed pass")
             return Counter()
-        if len(self.engines) == 1:
-            result = self.engines[0]._run_chains_count_only(base_words, multi, "  SEED PASS ")
-            log_info(f"[SEED]    {bold(green(str(len(result))))} unique seed chains passed bloom filter")
-            return result
-        # Stage S (seed pass) uses a fixed 75/25 NVIDIA/Intel split rather than
-        # the adaptive throughput-based split, per user request. Stage 2 below
-        # also keeps using weighted_split(kind='chains').
-        chain_slices = self.vendor_ratio_split(multi, {'NVIDIA': 0.75, 'INTEL': 0.25})
-        sizes_str = "/".join(f"{len(s):,}" for s in chain_slices)
-        log_info(f"[GPU]  SEED split across {len(self.engines)} GPUs ({sizes_str} chains; "
-                 f"one progress bar per device)")
-        merged = self._parallel_run(
-            lambda eng, sl: eng._run_chains_count_only(
-                base_words, sl, "  SEED PASS ", False,
-                _position=self.engines.index(eng), _label=self._engine_label(self.engines.index(eng), eng)),
-            chain_slices, kind='chains')
-        log_info(f"[SEED]    {bold(green(str(len(merged))))} unique seed chains passed bloom filter")
-        return merged
+
+        counter = Counter()
+        chain_batch_size = max(256, int(self._params.get('CHAINS_PER_BATCH', 2_000)))
+        processed = 0
+        for depth in d_levels:
+            iterator = iter(sbd[depth])
+            while True:
+                source_batch = list(itertools.islice(iterator, chain_batch_size))
+                if not source_batch:
+                    break
+                # Preserve the established fixed vendor ratio for Stage S.
+                shards = self.vendor_ratio_split(source_batch, {'NVIDIA': 0.75, 'INTEL': 0.25})
+                merged_batch = self._parallel_run(
+                    lambda eng, sl: eng._run_chains_count_only(
+                        base_words, sl, "  SEED PASS ", True,
+                        _position=self.engines.index(eng),
+                        _label=self._engine_label(self.engines.index(eng), eng),
+                        _reuse_base_cache=base_cache_ready.get(id(eng), False),
+                    ),
+                    shards, kind='chains',
+                )
+                counter.update(merged_batch)
+                processed += len(source_batch)
+                if processed % (chain_batch_size * 10) == 0:
+                    log_info(f"[SEED]    GPU seed batches: {processed:,}/{total:,} chains dispatched")
+                if _kb.poll():
+                    break
+            if _kb.poll():
+                break
+        log_info(f"[SEED]    {bold(green(str(len(counter))))} unique seed chains passed bloom filter")
+        return counter
 
     def process_all_words_chain_rules(self, base_words, rules, max_depth, bloom_filter,
-                                       single_counter, seed_chains=None, prebuilt_sbd=None):
-        if len(self.engines) == 1:
-            return self.engines[0].process_all_words_chain_rules(
-                base_words, rules, max_depth, bloom_filter, single_counter, seed_chains, prebuilt_sbd)
-        # Generate chains once on the primary engine, then split across GPUs
-        primary = self.engines[0]
-        if primary.bloom_buf is None:
-            primary.upload_bloom_filter(bloom_filter)
-        if not primary.program:
-            primary.compile_kernel()
-        # Chain generation includes only validated source atoms plus imported
-        # seed chains whose tokens are checked against that source universe.
-        # The primary engine records this compact atom pool during generation;
-        # workers reuse it rather than rescanning their generated chain slices.
-        chains = primary.generate_informed_chains(rules, single_counter, max_depth, seed_chains, prebuilt_sbd)
-        if not chains: return Counter()
-        # Candidate chains are built exclusively from the validated source
-        # atoms; reuse this compact token universe on every GPU rather than
-        # tokenizing each worker's full candidate slice.
-        get_atomic_pool = getattr(primary, "get_generated_atomic_rule_pool", None)
-        atomic_pool = get_atomic_pool() if callable(get_atomic_pool) else getattr(
-            primary, "_last_generated_atomic_rules", None,
-        )
-        if len(self.engines) > 1:
-            for eng in self.engines:
-                if eng.queue is not None:
-                    eng._safe_queue_finish()
-            time.sleep(0.5)
+                                       single_counter, seed_chains=None, prebuilt_sbd=None,
+                                       _chain_gen_limits=None):
+        """Run independent GPU-native Stage-2 generators with disjoint budgets.
+
+        Each worker generates and Bloom-checks its own compact sequence stream;
+        no million-entry Python chain list is generated on GPU0 and serialized
+        back to the parent for later sharding.
+        """
         self._prune_disabled()
-        if not self.engines:
-            log_error("[S2]    All GPUs became unresponsive — aborting chain pass")
+        engines = list(self.engines)
+        if not engines:
+            log_error("[S2]    No usable GPU remaining — aborting chain pass")
             return Counter()
-        if len(self.engines) == 1:
-            only = self.engines[0]
-            self._ensure_engine_ready(
-                only, bloom_filter,
-                atomic_pool if atomic_pool is not None else chains,
-                atomic_pool=atomic_pool is not None,
+
+        if len(engines) == 1:
+            return engines[0].process_all_words_chain_rules(
+                base_words, rules, max_depth, bloom_filter, single_counter,
+                seed_chains=seed_chains, prebuilt_sbd=None,
+                _chain_gen_limits=_chain_gen_limits,
+                _generation_stream_id=0, _include_explicit=True,
             )
-            result = only._run_chains_count_only(base_words, chains, "  STAGE 2 ")
-            log_info(f"[S2]    {bold(green(str(len(result))))} unique chain rules passed bloom filter")
-            return result
-        chain_slices = self.weighted_split(chains, kind='chains')
-        for eng, chain_slice in zip(self.engines, chain_slices):
-            if chain_slice:
-                self._ensure_engine_ready(
-                    eng, bloom_filter,
-                    atomic_pool if atomic_pool is not None else chain_slice,
-                    atomic_pool=atomic_pool is not None,
-                )
-        sizes_str = "/".join(f"{len(s):,}" for s in chain_slices)
-        log_info(f"[GPU]  STAGE 2 split across {len(self.engines)} GPUs ({sizes_str} chains; "
-                 f"one progress bar per device)")
-        merged = self._parallel_run(
-            lambda eng, sl: eng._run_chains_count_only(
-                base_words, sl, "  STAGE 2 ", False,
-                _position=self.engines.index(eng), _label=self._engine_label(self.engines.index(eng), eng)),
-            chain_slices, kind='chains')
-        log_info(f"[S2]    {bold(green(str(len(merged))))} unique chain rules passed bloom filter")
+
+        max_depth = min(int(max_depth), 31)
+        depth_limits = {}
+        for depth in range(2, max_depth + 1):
+            if _chain_gen_limits is not None:
+                depth_limits[depth] = max(0, int(_chain_gen_limits.get(depth, 0)))
+            else:
+                depth_limits[depth] = max(0, int(self._params.get(f'CHAIN_GEN_LIMIT_{depth}', 0)))
+
+        speeds = [self._speed_ema.get((id(eng), 'chains')) for eng in engines]
+        if any(value is not None for value in speeds):
+            known = [value for value in speeds if value is not None]
+            fallback = sorted(known)[len(known) // 2]
+            weights = [max(0.03, float(value if value is not None else fallback)) for value in speeds]
+        else:
+            weights = [1.0] * len(engines)
+        weight_sum = sum(weights) or 1.0
+        weights = [value / weight_sum for value in weights]
+
+        per_engine = [dict() for _ in engines]
+        for depth, total in depth_limits.items():
+            assigned = [int(total * weight) for weight in weights]
+            remainder = total - sum(assigned)
+            # Distribute rounding remainder by fractional weight, stable by GPU index.
+            order = sorted(range(len(engines)), key=lambda idx: (-(total * weights[idx] - assigned[idx]), idx))
+            for idx in order[:remainder]:
+                assigned[idx] += 1
+            for idx, value in enumerate(assigned):
+                per_engine[idx][depth] = value
+
+        labels = [self._engine_label(index, eng) for index, eng in enumerate(engines)]
+        sizes = [sum(shard.values()) for shard in per_engine]
+        log_info(
+            f"[GPU]  STAGE 2 GPU-native generation across {len(engines)} GPUs "
+            f"({', '.join(f'{labels[i]}={sizes[i]:,}' for i in range(len(engines)))})"
+        )
+
+        results = [Counter() for _ in engines]
+        durations = [0.0 for _ in engines]
+        def _run(index, eng):
+            started = time.time()
+            part = eng.process_all_words_chain_rules(
+                base_words, rules, max_depth, bloom_filter, single_counter,
+                seed_chains=seed_chains, prebuilt_sbd=None,
+                _chain_gen_limits=per_engine[index],
+                _generation_stream_id=index,
+                _include_explicit=(index == 0),
+                _position=index, _label=labels[index],
+            )
+            return part or Counter(), time.time() - started
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(engines)) as pool:
+            futures = {pool.submit(_run, index, eng): index for index, eng in enumerate(engines)}
+            for future, index in ((future, futures[future]) for future in futures):
+                try:
+                    results[index], durations[index] = future.result()
+                    self.record_speed(engines[index], 'chains', sizes[index], durations[index])
+                except Exception as exc:
+                    log_warn(f"[GPU]  Stage-2 worker {labels[index]} failed: {exc}")
+
+        merged = Counter()
+        for part in results:
+            # Every worker evaluates the full BASE. Identical chains therefore
+            # carry identical counts; use max rather than summing duplicates.
+            for chain, hits in part.items():
+                if int(hits) > merged.get(chain, 0):
+                    merged[chain] = int(hits)
+
+        self._prune_disabled()
+        log_info(
+            f"[S2]    {bold(green(str(len(merged))))} unique chain rules passed Bloom filter "
+            f"across {len(engines)} GPU-native workers"
+        )
         return merged

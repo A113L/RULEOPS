@@ -157,7 +157,7 @@ def test_spawn_stage0_preserves_latin1_words(tmp_path):
         base.close()
 
 
-def test_shared_wordlist_prefers_native_set_on_fork_when_ram_is_available(tmp_path, monkeypatch):
+def test_shared_wordlist_keeps_compact_membership_on_fork(tmp_path, monkeypatch):
     from rulest.io_utils import load_wordlist
 
     target_file = tmp_path / "targets_native.txt"
@@ -167,6 +167,7 @@ def test_shared_wordlist_prefers_native_set_on_fork_when_ram_is_available(tmp_pa
     targets = load_wordlist(target_file)
     base = load_wordlist(base_file, retain_membership_index=True)
     real_sysconf = token_strip.os.sysconf
+    messages = []
 
     def generous_sysconf(name):
         if name == "SC_AVPHYS_PAGES":
@@ -176,6 +177,7 @@ def test_shared_wordlist_prefers_native_set_on_fork_when_ram_is_available(tmp_pa
         return real_sysconf(name)
 
     monkeypatch.setattr(token_strip.os, "sysconf", generous_sysconf)
+    monkeypatch.setattr(token_strip, "log_info", messages.append)
     try:
         result = token_strip.extract_token_strip_rules(
             targets,
@@ -187,7 +189,40 @@ def test_shared_wordlist_prefers_native_set_on_fork_when_ram_is_available(tmp_pa
             start_method="fork",
         )
         assert {"c", "E", "u"}.issubset(set(result))
+        assert any("shared exact hash table" in message and "no Python set expansion" in message
+                   for message in messages)
         assert base.membership_index is None
     finally:
         targets.close()
         base.close()
+
+
+def test_return_set_mode_avoids_sorted_list_materialization():
+    targets = ["Hello", "HELLO", "hello"]
+    base_words = {"hello"}
+    as_list = token_strip.extract_token_strip_rules(
+        targets, base_words, max_depth=2, min_stem_len=4, workers=1, chunk_size=1,
+    )
+    as_set = token_strip.extract_token_strip_rules(
+        targets, base_words, max_depth=2, min_stem_len=4, workers=1, chunk_size=1,
+        return_set=True,
+    )
+    assert isinstance(as_set, set)
+    assert as_set == set(as_list)
+
+
+def test_stage0_auto_worker_count_is_bounded(monkeypatch):
+    monkeypatch.setattr(token_strip.mp, "cpu_count", lambda: 64)
+    monkeypatch.setattr(token_strip.os, "sched_getaffinity", lambda _pid: set(range(64)))
+    monkeypatch.setattr(token_strip, "_stage0_available_memory_bytes", lambda: None)
+    monkeypatch.delenv("RULEST_TOKEN_STRIP_AUTO_WORKERS", raising=False)
+    assert token_strip.resolve_token_strip_workers(0) == 8
+    # Explicit worker counts remain user-controlled.
+    assert token_strip.resolve_token_strip_workers(12) == 12
+
+
+def test_stage0_auto_worker_count_respects_available_ram(monkeypatch):
+    monkeypatch.setattr(token_strip.os, "sched_getaffinity", lambda _pid: set(range(32)))
+    monkeypatch.setattr(token_strip, "_stage0_available_memory_bytes", lambda: 1024 * 1024 * 1024)
+    monkeypatch.delenv("RULEST_TOKEN_STRIP_AUTO_WORKERS", raising=False)
+    assert token_strip.resolve_token_strip_workers(0) == 2

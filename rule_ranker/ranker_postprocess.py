@@ -317,7 +317,6 @@ def load_candidate_rules(args):
     """
     rules = []
     if args.rules_file:
-        from utilities.hashcat_rule_validation import parse_hashcat_rule
         with open(args.rules_file, 'r', encoding='utf-8', errors='surrogateescape') as f:
             for line in f:
                 r = line.rstrip("\r\n")

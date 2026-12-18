@@ -2495,7 +2495,7 @@ body{
   overflow-wrap:anywhere;
 }
 
-/* CELF seed source controls mirror the Custom seed rules input above. */
+/* CELF seed source controls are independent of the Stage-S seed input above. */
 .celf-seed-source {
   margin-top: 0.55rem;
   padding: 0.2rem 0 0;

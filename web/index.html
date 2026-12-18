@@ -106,7 +106,7 @@
               </div>
             </div>
             <div class="optional-upload-row">
-              <div class="optional-copy"><span class="optional-icon">＋</span><div><b>Custom seed rules <span>OPTIONAL</span></b><small>Upload a Hashcat rules file to extend the seed pool.</small></div></div>
+              <div class="optional-copy"><span class="optional-icon">＋</span><div><b>Custom Stage S seed rules <span>OPTIONAL</span></b><small>Upload a Hashcat rules file to extend Stage S and its seed-chain pool.</small></div></div>
               <label class="secondary-upload" for="seed-file">＋ Add rules file<input id="seed-file" type="file" accept=".rule,.rules,.hr,.hashcat,.txt,text/plain"></label>
             </div>
             <div class="seed-file-state" id="seed-state">No custom seed rules uploaded</div>
@@ -307,19 +307,19 @@
               </select>
             </div>
             <div class="seed-file-state" id="select-cost-profile-state">No cost profile attached</div>
-            <div class="toggle-row compact-toggle" style="margin-top:0.85rem"><div><b>Inject custom seed file into CELF</b><small>Add the selected custom rules file as CELF candidates. Each rule is validated and exact-scored; no rule is preselected.</small></div><label class="switch"><input type="checkbox" id="celf_seed_into_celf"><span></span></label></div>
+            <div class="toggle-row compact-toggle" style="margin-top:0.85rem"><div><b>Inject custom CELF seed file</b><small>Add a separate custom rules file directly to CELF candidates. It does not feed Stage S. Each rule is validated and exact-scored; no rule is preselected.</small></div><label class="switch"><input type="checkbox" id="celf_seed_into_celf"><span></span></label></div>
             <div class="celf-seed-source" aria-label="CELF custom seed rules source">
               <div class="optional-upload-row celf-seed-upload-row">
                 <div class="optional-copy"><span class="optional-icon">＋</span><div><b>Custom CELF seed rules <span>OPTIONAL</span></b><small>Upload a Hashcat rules file here, or choose one from the saved rules library.</small></div></div>
-                <label class="secondary-upload" for="seed-file">＋ Upload rules file</label>
+                <label class="secondary-upload" for="celf_seed-file">＋ Upload CELF rules file<input id="celf_seed-file" type="file" accept=".rule,.rules,.hr,.hashcat,.txt,text/plain"></label>
               </div>
               <div class="library-pick celf-seed-library-pick">
                 <label for="celf-library-seed">Saved rule file</label>
-                <select id="celf-library-seed" data-library-field="seed"><option value="">Choose saved rule file…</option></select>
+                <select id="celf-library-seed" data-library-field="celf_seed"><option value="">Choose saved CELF rule file…</option></select>
               </div>
-              <div class="seed-file-state" id="celf-seed-state" aria-live="polite">No custom seed rules uploaded</div>
+              <div class="seed-file-state" id="celf_seed-state" aria-live="polite">No custom CELF seed rules uploaded</div>
             </div>
-            <label class="field" style="margin-top:0.85rem"><span>Maximum imported CELF rules</span><input type="number" min="1" step="1" value="1000" id="celf_seed_max_rules"><small>Default 1000; no fixed upper limit. Enter any positive integer to import a larger curated pool. Requires Greedy mode and a custom seed file.</small></label>
+            <label class="field" style="margin-top:0.85rem"><span>Maximum imported CELF rules</span><input type="number" min="1" step="1" value="1000" id="celf_seed_max_rules"><small>Default 1000; no fixed upper limit. Enter any positive integer to import a larger curated pool. Requires Greedy mode and a separate CELF seed file.</small></label>
             <div class="toggle-row compact-toggle" style="margin-top:0.85rem"><div><b>Report exact recovery</b><small>Explicitly report distinct target-word recovery in greedy mode.</small></div><label class="switch"><input type="checkbox" id="exact_recovery"><span></span></label></div>
           </section>
 

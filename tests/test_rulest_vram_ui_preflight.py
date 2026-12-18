@@ -95,3 +95,30 @@ def test_ui_preflight_rejects_empty_base_or_target(tmp_path, monkeypatch):
     assert report["ok"] is False
     assert report["state"] == "invalid_inputs"
     assert "BASE has no accepted entries" in report["message"]
+
+
+def test_ui_preflight_reads_stage_s_and_celf_seed_sizes_separately(tmp_path, monkeypatch):
+    base = tmp_path / "base.txt"
+    target = tmp_path / "target.txt"
+    stage_s = tmp_path / "stage-s.rule"
+    celf = tmp_path / "celf.rule"
+    base.write_text("alpha\n", encoding="utf-8")
+    target.write_text("target\n", encoding="utf-8")
+    stage_s.write_text("l\n" * 1200, encoding="ascii")
+    celf.write_text("u\n" * 600, encoding="ascii")
+
+    monkeypatch.setitem(app.UPLOADS_META, "base", {"path": str(base), "size": base.stat().st_size})
+    monkeypatch.setitem(app.UPLOADS_META, "target", {"path": str(target), "size": target.stat().st_size})
+    monkeypatch.setitem(app.UPLOADS_META, "seed", {"path": str(stage_s), "size": stage_s.stat().st_size})
+    monkeypatch.setitem(app.UPLOADS_META, "celf_seed", {"path": str(celf), "size": celf.stat().st_size})
+    monkeypatch.setattr(app, "collect_gpu_diagnostics", lambda **_kwargs: _fake_diagnostics())
+
+    report = app._build_rulest_vram_estimate(_options(
+        celf_seed_into_celf=True,
+        celf_seed_max_rules=10,
+    ))
+
+    assert report["ok"] is True
+    # Stage-S candidates reserve by its file size, while the independent CELF
+    # source is limited by the configured import cap.
+    assert report["primary"]["candidate_pool_upper_estimate"] >= 210

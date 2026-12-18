@@ -214,7 +214,7 @@ In **Input files**, add:
 
 - **Base wordlist** — required BASE file;
 - **Target wordlist** — required TARGET file;
-- **Custom seed rules** — optional rule file to extend the Stage S seed pool.
+- **Custom Stage S seed rules** — optional rule file to extend the Stage S seed pool.
 
 You can upload files or select previously saved items from the library.
 
@@ -264,16 +264,16 @@ Use **Detect GPUs** to refresh the device list. A detailed diagnostic report is 
 
 #### Step 5 — Custom seed directly into CELF
 
-**Inject custom seed file into CELF** is different from regular **Custom seed rules**:
+**Inject custom CELF seed file** is different from regular **Custom Stage S seed rules**:
 
-- regular `Custom seed rules` feeds the Stage S seed path;
-- CELF import adds rules directly to the Greedy/CELF selection candidate pool.
+- regular `Custom Stage S seed rules` feeds the Stage S seed path;
+- `Custom CELF seed rules` adds rules directly to the Greedy/CELF selection candidate pool.
 
 To use CELF import:
 
-1. Upload a file through **Custom seed rules** or select a previously saved rule file.
+1. Upload a separate file through **Custom CELF seed rules** in Rule selection, or select a previously saved CELF seed file.
 2. Set **Selection mode** to **Greedy**.
-3. Enable **Inject custom seed file into CELF**.
+3. Enable **Inject custom CELF seed file**.
 4. Enter a positive number in **Maximum imported CELF rules**. The default is 1000; there is no fixed upper limit.
 5. Run RULEST.
 
@@ -944,8 +944,8 @@ The scenarios below show how tools can be combined. The order is illustrative—
 ### 13.2 A manually curated rule library for RULEST CELF
 
 1. Prepare a small, manually reviewed Hashcat `.rule` file.
-2. Upload it to RULEST as **Custom seed rules**.
-3. Enable **Greedy** and **Inject custom seed file into CELF**.
+2. Upload it to RULEST as **Custom CELF seed rules** in Rule selection.
+3. Enable **Greedy** and **Inject custom CELF seed file**.
 4. Set an import limit appropriate for the size of the library.
 5. Run selection and check the log for validation/import statistics and the output file.
 
@@ -987,7 +987,7 @@ The PCFG profile describes aggregates of lengths and character classes; it shoul
 ### RULEST does not accept CELF import
 
 - Check that **Greedy** is selected (CLI: `--select-mode greedy`).
-- Make sure a Custom seed rules file has been selected.
+- Make sure a **Custom CELF seed rules** file has been selected in Rule selection.
 - `Maximum imported CELF rules` / `--celf-seed-max-rules` must be a positive integer.
 - Rules outside the supported range, over the depth limit, invalid rules, or duplicates may be skipped.
 - CELF import does not replace `--seed-rules` for Stage S.

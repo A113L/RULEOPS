@@ -174,7 +174,7 @@ python programs/cli/run_rulest.py BASE.txt TARGET.txt --select-mode greedy \
 - Repeat `--celf-seed-rules PATH` to read multiple files; the cap applies across all of them.
 - Default import cap is 1,000 unique rules; `--celf-seed-max-rules` accepts any positive integer with no fixed upper bound.
 - `--celf-seed-rules` requires `--select-mode greedy`; the separate `--seed-rules` option is unchanged and still feeds Stage S.
-- In the web UI: enable **Inject custom seed file into CELF** under Rule selection to reuse the uploaded custom seed-rules file as CELF candidates.
+- In the web UI: upload a separate file under **Custom CELF seed rules** in Rule selection, then enable **Inject custom CELF seed file**. The regular **Custom Stage S seed rules** file remains dedicated to Stage S.
 
 Full details: [seed-file guide](docs/guides/RULEST_CELF_SEEDS.md).
 

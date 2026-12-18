@@ -335,16 +335,20 @@ def estimate_device_vram(base: dict[str, int], target: dict[str, int], config: d
         token_strip_candidates = token_cap if token_cap > 0 else 250_000  # explicit planning reserve only
     builtin_seed_reserve = 25_000 if not config.get("no_builtin_seeds", False) else 0
     seed_file_reserve = 0
-    # User-supplied seed rules are parsed into chain candidates. The UI can
-    # cap the CELF-injected subset; otherwise estimate from file size.
+    # Stage-S seed files and optional CELF-only seed files are independent
+    # inputs. Reserve candidate capacity for both rather than treating the
+    # CELF source as an alias of the Stage-S file.
     try:
         seed_file_bytes = max(0, int(config.get("seed_file_size_bytes", 0)))
         if seed_file_bytes:
-            seed_file_reserve = min(
-                _int_value(config, "celf_seed_max_rules", 1_000)
-                if config.get("celf_seed_into_celf") else 250_000,
-                max(1, seed_file_bytes // 12),
-            )
+            seed_file_reserve += min(250_000, max(1, seed_file_bytes // 12))
+        if config.get("celf_seed_into_celf"):
+            celf_seed_file_bytes = max(0, int(config.get("celf_seed_file_size_bytes", 0)))
+            if celf_seed_file_bytes:
+                seed_file_reserve += min(
+                    _int_value(config, "celf_seed_max_rules", 1_000),
+                    max(1, celf_seed_file_bytes // 12),
+                )
     except (TypeError, ValueError):
         pass
 

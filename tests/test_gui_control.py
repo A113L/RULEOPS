@@ -65,6 +65,52 @@ def test_build_command_can_disable_stage_s_a_strings_independently(tmp_path, mon
     assert command[command.index("--stage-s-a-string-max-rules") + 1] == "26233"
 
 
+def test_build_command_uses_independent_stage_s_and_celf_seed_files(tmp_path, monkeypatch):
+    stage_s_file = tmp_path / "stage-s.rule"
+    celf_file = tmp_path / "celf.rule"
+    stage_s_file.write_text("l\nc $1\n", encoding="ascii")
+    celf_file.write_text("u\n$1\n", encoding="ascii")
+    monkeypatch.setattr(app, "UPLOADS_META", {
+        "base": {"path": tmp_path / "base.txt", "name": "base.txt", "size": 1},
+        "target": {"path": tmp_path / "target.txt", "name": "target.txt", "size": 1},
+        "seed": {"path": stage_s_file, "name": stage_s_file.name, "size": stage_s_file.stat().st_size},
+        "celf_seed": {"path": celf_file, "name": celf_file.name, "size": celf_file.stat().st_size},
+    })
+
+    command, _ = app.build_command({
+        "output_name": "rules.txt",
+        "select_mode": "greedy",
+        "celf_seed_into_celf": True,
+        "celf_seed_max_rules": 25,
+    }, tmp_path)
+
+    assert command[command.index("--seed-rules") + 1] == str(stage_s_file)
+    assert command[command.index("--celf-seed-rules") + 1] == str(celf_file)
+    assert command[command.index("--celf-seed-max-rules") + 1] == "25"
+
+
+def test_build_command_does_not_reuse_stage_s_seed_for_celf(tmp_path, monkeypatch):
+    stage_s_file = tmp_path / "stage-s.rule"
+    stage_s_file.write_text("l\n", encoding="ascii")
+    monkeypatch.setattr(app, "UPLOADS_META", {
+        "base": {"path": tmp_path / "base.txt", "name": "base.txt", "size": 1},
+        "target": {"path": tmp_path / "target.txt", "name": "target.txt", "size": 1},
+        "seed": {"path": stage_s_file, "name": stage_s_file.name, "size": stage_s_file.stat().st_size},
+        "celf_seed": None,
+    })
+
+    try:
+        app.build_command({
+            "output_name": "rules.txt",
+            "select_mode": "greedy",
+            "celf_seed_into_celf": True,
+        }, tmp_path)
+    except ValueError as exc:
+        assert "custom CELF seed rules file" in str(exc)
+    else:
+        raise AssertionError("CELF injection must require its own file, not reuse Stage S seeds")
+
+
 
 def test_build_command_passes_user_a_string_payload_file_independently(tmp_path, monkeypatch):
     payload_path = tmp_path / "zxvnb"

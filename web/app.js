@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 let csrfToken = '';
 const uploadState = {
-  base: null, target: null, seed: null,
+  base: null, target: null, seed: null, celf_seed: null,
   ranker_wordlist: null, ranker_cracked: null, ranker_rules: null,
   ranker_source_csv: null, ranker_source_rules: null, ranker_analysis_csv: null,
   concentrator_files: [],
@@ -64,7 +64,7 @@ const pendingCompletionJobIds = new Set();
 let latestStatusJobId = null;
 const LIBRARY_FIELD_CATEGORIES = {
   base: 'wordlists', target: 'wordlists', ranker_wordlist: 'wordlists', ranker_cracked: 'wordlists',
-  seed: 'rules', ranker_rules: 'rules', ranker_source_rules: 'rules', concentrator_files: 'rules',
+  seed: 'rules', celf_seed: 'rules', ranker_rules: 'rules', ranker_source_rules: 'rules', concentrator_files: 'rules',
   rulestripper_base: 'wordlists', rulestripper_target: 'wordlists',
   minimizer_rules: 'rules', minimizer_probe: 'wordlists',
   aether_files: 'rules', a_string_payloads: 'a_string_payloads',
@@ -327,9 +327,10 @@ async function selectLibraryAsset(field, assetId, select) {
     } else {
       uploadState[field] = meta;
       if (field === 'seed') setSeedFileStatus(`✓ ${result.name} · ${humanSize(result.size)} · saved`);
+      else if (field === 'celf_seed') setCelfSeedFileStatus(`✓ ${result.name} · ${humanSize(result.size)} · saved`);
       else setUploadCard(field, meta);
     }
-    if (field === 'base' || field === 'target' || field === 'seed' || field === 'a_string_payloads') scheduleRulestVramEstimate();
+    if (field === 'base' || field === 'target' || field === 'seed' || field === 'celf_seed' || field === 'a_string_payloads') scheduleRulestVramEstimate();
     toast(`Loaded saved ${result.category === 'wordlists' ? 'wordlist' : result.category === 'a_string_payloads' ? 'A-string payload file' : 'rules'}: ${result.name}`);
     await pollStatus();
   } catch (error) {
@@ -653,6 +654,7 @@ async function refreshRulestVramEstimate(configOverride = null) {
   const requestId = ++vramEstimateRequestId;
   const config = { ...(configOverride || collectConfig()) };
   config.seed_file_size_bytes = Number(uploadState.seed?.size || 0);
+  config.celf_seed_file_size_bytes = Number(uploadState.celf_seed?.size || 0);
   config.a_string_payload_file_size_bytes = Number(uploadState.a_string_payloads?.size || 0);
   setVramPanelLoading();
   try {
@@ -704,17 +706,24 @@ function updateTopNFromTargetSize(sizeBytes) {
   }
 }
 function setSeedFileStatus(message, { error = false } = {}) {
-  // The Input files and Rule selection panels intentionally share one active
-  // seed file. Mirror status in both places so users can manage CELF inputs
-  // without scrolling back to the top of the form.
-  [$('seed-state'), $('celf-seed-state')].filter(Boolean).forEach((el) => {
-    el.textContent = message;
-    el.classList.toggle('error', error);
-  });
+  const el = $('seed-state');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.toggle('error', error);
+}
+function setCelfSeedFileStatus(message, { error = false } = {}) {
+  const el = $('celf_seed-state');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.toggle('error', error);
 }
 function setUploadError(field, message) {
   if (field === 'seed') {
     setSeedFileStatus(message, { error: true });
+    return;
+  }
+  if (field === 'celf_seed') {
+    setCelfSeedFileStatus(message, { error: true });
     return;
   }
   const el = $(`${field}-state`);
@@ -726,6 +735,8 @@ function clearUploadField(field) {
   stateEl.classList.remove('uploaded', 'error');
   if (field === 'seed') {
     setSeedFileStatus('No custom seed rules uploaded');
+  } else if (field === 'celf_seed') {
+    setCelfSeedFileStatus('No custom CELF seed rules uploaded');
   } else if (field in MULTI_FILE_FIELDS) {
     stateEl.innerHTML = '';
     const dot = document.createElement('span'); dot.className = 'file-state-dot';
@@ -742,17 +753,23 @@ function clearUploadField(field) {
   if (progress) progress.style.width = '0%';
   const input = $(`${field}-file`);
   if (input) input.value = '';
-  if (field === 'base' || field === 'target' || field === 'seed' || field === 'a_string_payloads') scheduleRulestVramEstimate();
+  if (field === 'base' || field === 'target' || field === 'seed' || field === 'celf_seed' || field === 'a_string_payloads') scheduleRulestVramEstimate();
 }
 function uploadFile(field, file) {
   if (!file) return;
   uploadInProgress[field] = true;
   const progress = $(`${field}-progress`);
   const stateEl = field === 'seed' ? $('seed-state') : $(`${field}-state`);
-  if (field !== 'seed') {
+  if (field === 'seed') {
+    stateEl.classList.remove('uploaded', 'error');
+    setSeedFileStatus(`Uploading ${file.name}…`);
+  } else if (field === 'celf_seed') {
+    stateEl.classList.remove('uploaded', 'error');
+    setCelfSeedFileStatus(`Uploading ${file.name}…`);
+  } else {
     stateEl.classList.remove('uploaded', 'error');
     stateEl.textContent = `Uploading ${file.name}…`;
-  } else setSeedFileStatus(`Uploading ${file.name}…`);
+  }
   if (progress) progress.style.width = '0%';
   const xhr = new XMLHttpRequest();
   const uploadEndpoint = field.startsWith('ranker_') ? `/api/ranker/upload/${field}` : ['rulestripper_base','rulestripper_target','minimizer_rules','minimizer_probe','a_string_payloads'].includes(field) ? `/api/tools/upload/${field}` : MULTI_FILE_FIELDS[field] ? `${MULTI_FILE_FIELDS[field].endpointBase}/${field}` : `/api/upload/${field}`;
@@ -772,11 +789,13 @@ function uploadFile(field, file) {
       uploadState[field] = { name: result.name, size: result.size, library: !!result.library, asset_id: result.asset_id, category: result.category };
       if (field === 'seed') {
         setSeedFileStatus(`✓ ${result.name} · ${humanSize(result.size)}`);
+      } else if (field === 'celf_seed') {
+        setCelfSeedFileStatus(`✓ ${result.name} · ${humanSize(result.size)}`);
       } else setUploadCard(field, file);
       if (field === 'target') updateTopNFromTargetSize(result.size);
-      if (field === 'base' || field === 'target' || field === 'seed' || field === 'a_string_payloads') scheduleRulestVramEstimate();
+      if (field === 'base' || field === 'target' || field === 'seed' || field === 'celf_seed' || field === 'a_string_payloads') scheduleRulestVramEstimate();
       if (progress) progress.style.width = '100%';
-      const uploadLabels = { base: 'BASE', target: 'TARGET', seed: 'Seed rules', ranker_wordlist: 'Base wordlist', ranker_cracked: 'Cracked-password list', ranker_rules: 'Candidate rules', ranker_source_csv: 'Ranking CSV', ranker_source_rules: 'Optimization ruleset', ranker_analysis_csv: 'Analysis CSV', rulestripper_base: 'Rulestripper BASE', rulestripper_target: 'Rulestripper TARGET', minimizer_rules: 'Minimizer rules', minimizer_probe: 'Minimizer probe wordlist', a_string_payloads: 'A-string payload file' };
+      const uploadLabels = { base: 'BASE', target: 'TARGET', seed: 'Stage S seed rules', celf_seed: 'CELF seed rules', ranker_wordlist: 'Base wordlist', ranker_cracked: 'Cracked-password list', ranker_rules: 'Candidate rules', ranker_source_csv: 'Ranking CSV', ranker_source_rules: 'Optimization ruleset', ranker_analysis_csv: 'Analysis CSV', rulestripper_base: 'Rulestripper BASE', rulestripper_target: 'Rulestripper TARGET', minimizer_rules: 'Minimizer rules', minimizer_probe: 'Minimizer probe wordlist', a_string_payloads: 'A-string payload file' };
       toast(`${uploadLabels[field] || field} uploaded successfully.`);
       if (result.library) await refreshLibraryMenus();
     } else {
@@ -2390,8 +2409,9 @@ async function pollStatus() {
           clearUploadField(field);
         } else if (upload && !uploadState[field]) {
           uploadState[field] = upload;
-          if (field === 'base' || field === 'target' || field === 'seed' || field === 'a_string_payloads') estimatorInputsChanged = true;
+          if (field === 'base' || field === 'target' || field === 'seed' || field === 'celf_seed' || field === 'a_string_payloads') estimatorInputsChanged = true;
           if (field === 'seed') setSeedFileStatus(`✓ ${upload.name} · ${humanSize(upload.size)}`);
+          else if (field === 'celf_seed') setCelfSeedFileStatus(`✓ ${upload.name} · ${humanSize(upload.size)}`);
           else {
             const stateEl = $(`${field}-state`); stateEl.classList.add('uploaded');
             stateEl.innerHTML = ''; const dot = document.createElement('span'); dot.className = 'file-state-dot';
@@ -2478,7 +2498,7 @@ async function startRun() {
   if (!Number.isSafeInteger(Number(config.stage_s_a_string_max_rules))) { toast('A-string rule limit must be a whole number (0 = unlimited).', true); return; }
   if (!Number.isSafeInteger(Number(config.stage2_a_chain_atom_limit))) { toast('Stage-2 A-string atom limit must be a whole number (0 = unlimited).', true); return; }
   if (![1, 2].includes(Number(config.stage2_a_chain_max_a_strings))) { toast('Stage-2 A-string count must be either 1 or 2.', true); return; }
-  if (config.celf_seed_into_celf && !uploadState.seed) { toast('Upload a custom seed rules file before enabling CELF seed injection.', true); return; }
+  if (config.celf_seed_into_celf && !uploadState.celf_seed) { toast('Upload a custom CELF seed rules file before enabling CELF seed injection.', true); return; }
   if (config.celf_seed_into_celf && config.select_mode !== 'greedy') { toast('CELF seed injection requires Greedy selection mode.', true); return; }
   for (const [key, min, max, message] of numericRanges) {
     const value = Number(config[key]);

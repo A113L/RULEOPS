@@ -58,16 +58,17 @@ the RULEST CELF correctness and GPU execution details.
 
 ## Web UI
 
-1. Open **RULEST → Input files** and upload a **Custom seed rules file**, or
-   choose a previously saved rule file from the library.
-2. Open **Rule selection** and enable **Inject custom seed file into CELF**.
+1. Open **RULEST → Rule selection** and upload a separate **Custom CELF seed rules**
+   file, or choose a previously saved CELF seed file from the library.
+2. Enable **Inject custom CELF seed file**.
 3. Set the maximum number of imported rules. The default is 1,000; raise it to
    any positive integer appropriate for the candidate file.
 4. Run RULEST with the greedy selection mode.
 
-The upload and saved-library selectors in Rule selection are synchronized with
-the matching controls in Input files. The same selected file is reused; it is
-not uploaded twice. The file must still satisfy the import validation above.
+This CELF file is independent of the regular **Custom Stage S seed rules** file
+in **Input files**. The Stage S file is passed only to `--seed-rules`; the CELF
+file is passed only to `--celf-seed-rules`. The file must still satisfy the
+import validation above.
 
 
 ## Runtime log messages

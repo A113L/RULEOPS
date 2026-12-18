@@ -15,6 +15,7 @@
 - Keep the legacy CPU-built SBD path as an explicit compatibility fallback when a device cannot compile or complete the native kernels; abort native multi-GPU merging if any shard fails so incomplete results are never accepted as complete.
 - Add multi-GPU Stage-2 budget sharding and deterministic per-worker RNG stream separation; merge identical full-BASE results without double-counting. Bound persistent GPU candidate workspaces by a conservative VRAM planning slice and the device maximum-allocation limit.
 - Bump project, health endpoint, UI and startup versions to 2.8.9.
+- Separate the Control Center inputs for Stage-S `--seed-rules` and CELF `--celf-seed-rules`; the Stage-S file now feeds only Stage S, while an independently uploaded or library-selected CELF file feeds only CELF. Update the CELF preflight accounting and regression tests for both inputs.
 - Add regression coverage for the GPU-native Stage-2 and Stage-S streaming paths.
 
 ## 2.8.8 — 2026-12-16

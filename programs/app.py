@@ -85,7 +85,7 @@ STATE = {
     "error": None, "control_file": None, "run_dir": None,
 }
 UPLOADS_META = {
-    "base": None, "target": None, "seed": None,
+    "base": None, "target": None, "seed": None, "celf_seed": None,
     "ranker_wordlist": None, "ranker_cracked": None, "ranker_rules": None,
     "ranker_source_csv": None, "ranker_source_rules": None, "ranker_analysis_csv": None,
     "concentrator_files": [],
@@ -154,6 +154,7 @@ def _build_rulest_vram_estimate(options: dict | None = None) -> dict:
         base_meta = dict(UPLOADS_META.get("base") or {})
         target_meta = dict(UPLOADS_META.get("target") or {})
         seed_meta = dict(UPLOADS_META.get("seed") or {})
+        celf_seed_meta = dict(UPLOADS_META.get("celf_seed") or {})
         a_payload_meta = dict(UPLOADS_META.get("a_string_payloads") or {})
     base_path = base_meta.get("path")
     target_path = target_meta.get("path")
@@ -186,6 +187,7 @@ def _build_rulest_vram_estimate(options: dict | None = None) -> dict:
             missing.append("TARGET has no accepted entries")
         return {"ok": False, "state": "invalid_inputs", "message": "; ".join(missing) + "."}
     config["seed_file_size_bytes"] = int(seed_meta.get("size") or 0)
+    config["celf_seed_file_size_bytes"] = int(celf_seed_meta.get("size") or 0)
     config["a_string_payload_file_size_bytes"] = int(a_payload_meta.get("size") or 0)
     if a_payload_meta.get("path"):
         if not Path(a_payload_meta["path"]).is_file():
@@ -243,7 +245,7 @@ AETHER_UPLOAD_FIELDS = {"aether_files"}
 LIBRARY_FIELD_CATEGORIES = {
     "base": "wordlists", "target": "wordlists",
     "ranker_wordlist": "wordlists", "ranker_cracked": "wordlists",
-    "seed": "rules", "ranker_rules": "rules",
+    "seed": "rules", "celf_seed": "rules", "ranker_rules": "rules",
     "ranker_source_rules": "rules", "concentrator_files": "rules",
     "rulestripper_base": "wordlists", "rulestripper_target": "wordlists",
     "minimizer_rules": "rules", "minimizer_probe": "wordlists",
@@ -1938,7 +1940,7 @@ def _assert_run_storage_cleanup_idle() -> None:
 def _run_input_metadata(tool: str, mode: str) -> list[dict]:
     """Return selected input slots in command-line order for run identity."""
     if tool == "rulest":
-        fields = ["base", "target", "seed"]
+        fields = ["base", "target", "seed", "celf_seed"]
     elif tool == "ranker" and mode == "rank":
         fields = ["ranker_wordlist", "ranker_rules", "ranker_cracked"]
     elif tool == "ranker" and mode == "optimize":
@@ -3470,9 +3472,10 @@ def build_command(options: dict, run_dir: Path):
         celf_seed_limit = _int_option(options, "celf_seed_max_rules", 1000, 1)
         if options.get("select_mode", "frequency") != "greedy":
             raise ValueError("CELF seed injection requires Greedy selection mode.")
-        if not seed or not Path(seed["path"]).is_file():
-            raise ValueError("Upload a custom seed rules file before enabling CELF seed injection.")
-        cmd.extend(["--celf-seed-rules", str(seed["path"]), "--celf-seed-max-rules", str(celf_seed_limit)])
+        celf_seed = UPLOADS_META.get("celf_seed")
+        if not celf_seed or not Path(celf_seed["path"]).is_file():
+            raise ValueError("Upload a custom CELF seed rules file before enabling CELF seed injection.")
+        cmd.extend(["--celf-seed-rules", str(celf_seed["path"]), "--celf-seed-max-rules", str(celf_seed_limit)])
     for depth in range(2, 11):
         value = options.get(f"depth{depth}_chains")
         if value not in (None, ""):
@@ -5429,7 +5432,7 @@ class Handler(BaseHTTPRequestHandler):
         allowed_fields = (CONCENTRATOR_UPLOAD_FIELDS if concentrator else
                           RANKER_UPLOAD_FIELDS if ranker else
                           UTILITY_UPLOAD_FIELDS if tools else
-                          AETHER_UPLOAD_FIELDS if aether else {"base", "target", "seed"})
+                          AETHER_UPLOAD_FIELDS if aether else {"base", "target", "seed", "celf_seed"})
         if field not in allowed_fields:
             self.send_error(404)
             return

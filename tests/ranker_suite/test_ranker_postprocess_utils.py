@@ -299,3 +299,18 @@ def test_postprocess_rule_length_matches_ranker():
     from rule_ranker import ranker
     assert rp.MAX_RULE_LEN == ranker.MAX_RULE_LEN == 255
 
+
+@pytest.mark.parametrize("candidates", [0, 2])
+def test_load_candidate_rules_from_ranking_csv(tmp_path, candidates):
+    # A function-local import of parse_hashcat_rule in the --rules-file branch made
+    # the name local to the whole function, so the --ranking-csv branch raised
+    # UnboundLocalError.
+    import argparse
+    csv_path = tmp_path / "ranking.csv"
+    csv_path.write_text("Rank,Combined_Score,Rule_Data\n"
+                        "1,30,l\n2,20,$1 $2 $3\n3,10,u\n", encoding="utf-8")
+    args = argparse.Namespace(rules_file=None, ranking_csv=str(csv_path),
+                              candidates=candidates)
+    rules = rp.load_candidate_rules(args)
+    assert rules[:2] == ["l", "$1 $2 $3"]
+    assert len(rules) == (candidates or 3)

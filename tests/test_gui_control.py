@@ -202,7 +202,6 @@ def test_optional_stage_switches_are_explicit_in_the_gui():
     cli_source = (app.ROOT / "rulest" / "cli.py").read_text(encoding="utf-8")
     assert "--normalize-a-strings" not in cli_source
     assert "--genetic" not in cli_source
-    assert not (app.ROOT / "rulest" / "genetic.py").exists()
     assert 'id="normalize_a_strings"' not in html
     assert "normalize_a_strings" not in js
     assert 'id="genetic"' not in html

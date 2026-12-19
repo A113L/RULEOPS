@@ -149,7 +149,7 @@ def main():
     pt.add_argument('--token-strip-max-suffix', type=int, default=4)
     pt.add_argument('--token-strip-min-leet-amb', type=int, default=3)
     pt.add_argument('--token-strip-workers', type=int, default=0,
-                    help='Worker processes (0 = automatic; Stage 0 auto mode is capped at 8 and by available RAM).')
+                    help='Worker processes (0 = all CPUs available through affinity/cgroup limits; positive values set an explicit count).')
     pt.add_argument('--token-strip-chunk-size', type=int, default=0)
     pt.add_argument('--token-strip-max-rules', type=int, default=DEFAULT_TOKEN_STRIP_MAX_RULES, metavar='N',
                     help='Optional maximum unique ordinary Stage-0 Token-Strip rules; 0 (default) means unlimited. A-string candidates are generated separately in Stage S.')

@@ -307,3 +307,22 @@ def test_generate_seeds_accepts_pcfg_profile_and_reports_it_via_run(tmp_path, mo
     )
     assert stats_no_profile["pcfg_profile_applied"] is False
     assert stats_no_profile["pcfg_profile_summary"] is None
+
+
+def test_parallel_affix_scan_uses_shared_wordlist_ranges_without_slices(tmp_path):
+    from rulest.io_utils import load_wordlist
+
+    target = tmp_path / "target-shared.txt"
+    target.write_text(
+        "".join(f"user{index:05d}2024!\n" for index in range(50_000)),
+        encoding="latin-1",
+    )
+    words = load_wordlist(target)
+    try:
+        view = words[:]
+        assert topn._has_shared_word_source(view)
+        expected = topn.extract_affixes(view)
+        actual = topn.extract_affixes_parallel(view, workers=2)
+        assert actual == expected
+    finally:
+        words.close()

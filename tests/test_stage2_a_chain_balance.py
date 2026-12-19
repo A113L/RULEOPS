@@ -39,7 +39,7 @@ def test_a_sampling_limit_does_not_remove_standalone_atoms_from_stage2_pool():
         [a_one, a_two, ordinary], [], a_chain_atoms=[a_one],
     )
 
-    assert set(prepared['cost_by_rule']) == {a_one, a_two, ordinary}
+    assert {rule for bucket in prepared['all_buckets'] for rule in bucket} == {a_one, a_two, ordinary}
     assert prepared['a_string_count'] == 1
     assert prepared['a_string_buckets'] == [[a_one]]
 

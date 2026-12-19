@@ -14,6 +14,8 @@ import atexit
 import time
 import shutil
 import itertools
+import math
+import struct
 import multiprocessing as mp
 from multiprocessing.shared_memory import SharedMemory
 from array import array
@@ -37,12 +39,57 @@ from .tokenstrip_hashset import FlatHashSet64
 
 # 0 means no global rule-count cap; positive values remain optional user limits.
 DEFAULT_TOKEN_STRIP_MAX_RULES = 0
-_STAGE0_AUTO_WORKER_CAP = 8
+_STAGE0_INFLIGHT_WORD_BUDGET = 4096
+_STAGE0_MAX_CHUNK_SIZE = 512
 _STAGE0_RAM_PER_WORKER = 512 * 1024 * 1024
 
 
+def _stage0_cgroup_cpu_limit():
+    """Return the effective CPU quota from cgroup v2/v1, or None if unlimited."""
+    # cgroup v2: "quota period" or "max period".
+    try:
+        with open("/sys/fs/cgroup/cpu.max", "r", encoding="ascii") as stream:
+            fields = stream.read().strip().split()
+        if len(fields) >= 2 and fields[0] != "max":
+            quota, period = int(fields[0]), int(fields[1])
+            if quota > 0 and period > 0:
+                return max(1, int(math.ceil(float(quota) / period)))
+    except (OSError, ValueError, IndexError):
+        pass
+
+    # cgroup v1 layouts vary between distributions and container runtimes.
+    for quota_path, period_path in (
+        ("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "/sys/fs/cgroup/cpu/cpu.cfs_period_us"),
+        ("/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us", "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us"),
+        ("/sys/fs/cgroup/cpu.cfs_quota_us", "/sys/fs/cgroup/cpu.cfs_period_us"),
+    ):
+        try:
+            with open(quota_path, "r", encoding="ascii") as stream:
+                quota = int(stream.read().strip())
+            with open(period_path, "r", encoding="ascii") as stream:
+                period = int(stream.read().strip())
+            if quota > 0 and period > 0:
+                return max(1, int(math.ceil(float(quota) / period)))
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _stage0_available_cpu_count():
+    """Return CPUs available to this process, not the host-wide CPU total."""
+    try:
+        available = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError, TypeError):
+        available = int(mp.cpu_count() or 1)
+    available = max(1, int(available))
+    quota = _stage0_cgroup_cpu_limit()
+    if quota is not None:
+        available = min(available, quota)
+    return max(1, available)
+
+
 def _stage0_available_memory_bytes():
-    """Return a conservative available-memory estimate, honoring cgroups."""
+    """Return RAM available to Stage 0, honoring cgroup limits when present."""
     cgroup_available = None
     for limit_path, current_path in (
         ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
@@ -50,8 +97,10 @@ def _stage0_available_memory_bytes():
          "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
     ):
         try:
-            limit_text = open(limit_path, "r", encoding="ascii").read().strip()
-            current_text = open(current_path, "r", encoding="ascii").read().strip()
+            with open(limit_path, "r", encoding="ascii") as stream:
+                limit_text = stream.read().strip()
+            with open(current_path, "r", encoding="ascii") as stream:
+                current_text = stream.read().strip()
             if limit_text != "max":
                 limit = int(limit_text)
                 current = int(current_text)
@@ -76,28 +125,34 @@ def _stage0_available_memory_bytes():
 
 
 def resolve_token_strip_workers(requested=0):
-    """Resolve Stage-0 workers without oversubscribing RAM on large hosts.
+    """Use all CPUs that fit the current RAM budget; no fixed worker cap.
 
-    An explicit positive value is honored. Automatic mode is capped at eight
-    workers and additionally limited by cgroup-aware available RAM.
+    Explicit positive values remain honored. Automatic mode is limited by the
+    process CPU affinity/cgroup quota and by a per-worker RAM estimate. A
+    larger-memory host can therefore use more workers without a hard ceiling.
     """
     requested = int(requested or 0)
     if requested > 0:
         return safe_worker_count(requested)
 
-    try:
-        cpu_count = len(os.sched_getaffinity(0))
-    except (AttributeError, OSError):
-        cpu_count = mp.cpu_count()
-    cap = max(1, int(os.environ.get(
-        "RULEST_TOKEN_STRIP_AUTO_WORKERS", _STAGE0_AUTO_WORKER_CAP
-    )))
-    workers = max(1, min(int(cpu_count or 1), cap))
+    cpu_workers = _stage0_available_cpu_count()
     available = _stage0_available_memory_bytes()
     if available is not None:
         memory_workers = max(1, int(available // _STAGE0_RAM_PER_WORKER))
-        workers = min(workers, memory_workers)
-    return safe_worker_count(workers)
+        cpu_workers = min(cpu_workers, memory_workers)
+    return safe_worker_count(cpu_workers)
+
+
+def resolve_token_strip_chunk_size(requested, workers):
+    """Bound aggregate worker-local candidate work while retaining CPU parallelism."""
+    requested = int(requested or 0)
+    worker_count = max(1, int(workers or 1))
+    aggregate_budget = max(1, _STAGE0_INFLIGHT_WORD_BUDGET // worker_count)
+    if requested > 0:
+        # An explicit value is an upper bound, not permission to multiply the
+        # aggregate in-flight word/result budget by the worker count.
+        return max(1, min(requested, _STAGE0_MAX_CHUNK_SIZE, aggregate_budget))
+    return max(1, min(_STAGE0_MAX_CHUNK_SIZE, aggregate_budget))
 
 
 # ---------------------------------------------------------------------------
@@ -304,95 +359,97 @@ def _boundary_scan(word, bound, max_pre, max_suf, min_len):
                 yield (word[:p], mid, suf)
 
 def _chains_from_middle(mid, pre, suf, base_set, max_depth, min_len, max_leet_amb, lead=None):
-    target = pre+mid+suf
+    """Yield matching chains directly instead of retaining a per-middle set."""
+    target = pre + mid + suf
     lead = lead or []
     lead_depth = len(lead)
     prepend = [f'^{c}' for c in reversed(pre)]
     append = [f'${c}' for c in suf]
-    found = set()
     for stem, leet_rules, case_cand in _decode_middle(mid, max_leet_amb):
-        if len(stem) < min_len or stem not in base_set: continue
+        if len(stem) < min_len or stem not in base_set:
+            continue
         leet_ops = sorted(leet_rules)
         for case_ops in case_cand:
-            if lead_depth + len(case_ops)+len(leet_ops)+len(prepend)+len(append) > max_depth:
+            if lead_depth + len(case_ops) + len(leet_ops) + len(prepend) + len(append) > max_depth:
                 continue
             for ops in _rule_chain_orderings(case_ops, leet_ops, prepend, append, lead=lead):
-                if not ops or len(ops)>max_depth: continue
+                if not ops or len(ops) > max_depth:
+                    continue
                 chain = ' '.join(ops)
-                if not HashcatRuleValidator.validate_rule_for_gpu(chain): continue
+                if not HashcatRuleValidator.validate_rule_for_gpu(chain):
+                    continue
                 if py_apply_chain(chain, stem) == target:
-                    found.add(chain)
-    return found
+                    yield chain
+
 
 def _extract_letter_mode(word, base_set, max_depth, min_len, max_pre, max_suf, max_amb):
-    found = set()
-    for pre,mid,suf in _boundary_scan(word, TOKEN_STRIP_BOUNDARY, max_pre, max_suf, min_len):
-        found |= _chains_from_middle(mid, pre, suf, base_set, max_depth, min_len, max_amb)
-    return found
+    for pre, mid, suf in _boundary_scan(word, TOKEN_STRIP_BOUNDARY, max_pre, max_suf, min_len):
+        yield from _chains_from_middle(mid, pre, suf, base_set, max_depth, min_len, max_amb)
+
 
 def _extract_digit_mode(word, base_set, max_depth, min_len, max_pre, max_suf):
-    found = set()
-    for pre,mid,suf in _boundary_scan(word, TOKEN_STRIP_ALPHA_BOUNDARY, max_pre, max_suf, min_len):
-        if not mid.isdigit(): continue
-        if mid not in base_set: continue
+    for pre, mid, suf in _boundary_scan(word, TOKEN_STRIP_ALPHA_BOUNDARY, max_pre, max_suf, min_len):
+        if not mid.isdigit() or mid not in base_set:
+            continue
         prepend = [f'^{c}' for c in reversed(pre)]
         append = [f'${c}' for c in suf]
-        if len(prepend)+len(append)==0 or len(prepend)+len(append)>max_depth: continue
-        chain = ' '.join(prepend+append)
-        if HashcatRuleValidator.validate_rule_for_gpu(chain) and py_apply_chain(chain, mid)==word:
-            found.add(chain)
-    return found
+        if len(prepend) + len(append) == 0 or len(prepend) + len(append) > max_depth:
+            continue
+        chain = ' '.join(prepend + append)
+        if HashcatRuleValidator.validate_rule_for_gpu(chain) and py_apply_chain(chain, mid) == word:
+            yield chain
+
 
 def _extract_reverse_mode(word, base_set, max_depth, min_len, max_pre, max_suf, max_amb):
-    if max_depth<1: return set()
-    found = set()
-    for pre,mid,suf in _boundary_scan(word, TOKEN_STRIP_BOUNDARY, max_pre, max_suf, min_len):
-        rev = mid[::-1]
-        found |= _chains_from_middle(rev, pre, suf, base_set, max_depth, min_len, max_amb, lead=['r'])
-    return found
+    if max_depth < 1:
+        return
+    for pre, mid, suf in _boundary_scan(word, TOKEN_STRIP_BOUNDARY, max_pre, max_suf, min_len):
+        yield from _chains_from_middle(
+            mid[::-1], pre, suf, base_set, max_depth, min_len, max_amb, lead=['r']
+        )
+
 
 def _extract_duplicate_mode(word, base_set, max_depth, min_len):
-    found = set()
-    L = len(word)
-    for op,builder in (('d',lambda s:s+s), ('f',lambda s:s+s[::-1])):
-        for h in range(min_len, L//2+1):
-            stem = word[:h]
-            if builder(stem)==word and stem in base_set:
-                if HashcatRuleValidator.validate_rule_for_gpu(op) and py_apply_chain(op, stem)==word:
-                    found.add(op)
-    return found
+    length = len(word)
+    for op, builder in (('d', lambda value: value + value), ('f', lambda value: value + value[::-1])):
+        for stem_length in range(min_len, length // 2 + 1):
+            stem = word[:stem_length]
+            if builder(stem) == word and stem in base_set:
+                if HashcatRuleValidator.validate_rule_for_gpu(op) and py_apply_chain(op, stem) == word:
+                    yield op
+
 
 def _extract_delete_edge_mode(word, base_set, max_depth, min_len, max_pre, max_suf, max_amb):
-    if max_depth<1 or len(word)<min_len+1: return set()
-    found = set()
-    for op,trim in (('[',word[1:]), (']',word[:-1])):
-        for pre,mid,suf in _boundary_scan(trim, TOKEN_STRIP_BOUNDARY, max_pre, max_suf, min_len):
-            found |= _chains_from_middle(mid, pre, suf, base_set, max_depth, min_len, max_amb, lead=[op])
-    return found
+    if max_depth < 1 or len(word) < min_len + 1:
+        return
+    for op, trimmed in (('[', word[1:]), (']', word[:-1])):
+        for pre, mid, suf in _boundary_scan(trimmed, TOKEN_STRIP_BOUNDARY, max_pre, max_suf, min_len):
+            yield from _chains_from_middle(
+                mid, pre, suf, base_set, max_depth, min_len, max_amb, lead=[op]
+            )
+
 
 def _extract_insert_mode(word, base_set, max_depth, min_len):
-    if max_depth<2: return set()
-    found = set()
-    L = len(word)
-    if L-1 >= min_len:
-        for pos in range(min(L,10)):
-            cand = word[:pos]+word[pos+1:]
-            if cand in base_set:
+    if max_depth < 2:
+        return
+    length = len(word)
+    if length - 1 >= min_len:
+        for pos in range(min(length, 10)):
+            candidate = word[:pos] + word[pos + 1:]
+            if candidate in base_set:
                 rule = f"i{pos}{word[pos]}"
-                if HashcatRuleValidator.validate_rule_for_gpu(rule) and py_apply_chain(rule, cand)==word:
-                    found.add(rule)
-    if max_depth>=3 and L-2 >= min_len:
-        for i in range(min(L,10)):
-            for j in range(i+1, min(L,10)):
-                cand = word[:i]+word[i+1:j]+word[j+1:]
-                if len(cand) < min_len: continue
-                if cand in base_set:
-                    # After inserting word[i] at position i, the string grows by 1,
-                    # so the second insert position must be j+1 (not j) to land correctly.
-                    chain = f"i{i}{word[i]} i{j+1}{word[j]}"
-                    if HashcatRuleValidator.validate_rule_for_gpu(chain) and py_apply_chain(chain, cand)==word:
-                        found.add(chain)
-    return found
+                if HashcatRuleValidator.validate_rule_for_gpu(rule) and py_apply_chain(rule, candidate) == word:
+                    yield rule
+    if max_depth >= 3 and length - 2 >= min_len:
+        for first in range(min(length, 10)):
+            for second in range(first + 1, min(length, 10)):
+                candidate = word[:first] + word[first + 1:second] + word[second + 1:]
+                if len(candidate) < min_len or candidate not in base_set:
+                    continue
+                # After the first insertion the second position shifts by one.
+                chain = f"i{first}{word[first]} i{second + 1}{word[second]}"
+                if HashcatRuleValidator.validate_rule_for_gpu(chain) and py_apply_chain(chain, candidate) == word:
+                    yield chain
 
 class PackedWordRange:
     """Lazy view over a contiguous or strided range of packed words."""
@@ -667,60 +724,220 @@ def _worker_close_p0():
 
 def _process_one_word_p0(word, base_set, max_depth, min_len, max_amb, max_pre, max_suf,
                          word_encoding="utf-8"):
-    found = set()
+    """Yield candidate rules; exact deduplication happens in the range buffer."""
     if not word:
-        return found
+        return
     try:
         word_byte_length = len(word.encode(word_encoding, errors="strict"))
     except (UnicodeEncodeError, LookupError):
-        return found
+        return
     if word_byte_length > MAX_WORD_LEN:
-        return found
-    nd = sum(1 for c in word if c.isdigit())
-    na = sum(1 for c in word if c.isalpha())
-    if nd > na:
-        found |= _extract_digit_mode(word, base_set, max_depth, min_len, max_pre, max_suf)
-        if na >= min_len:
-            found |= _extract_letter_mode(word, base_set, max_depth, min_len, max_pre, max_suf, max_amb)
+        return
+
+    digit_count = sum(1 for char in word if char.isdigit())
+    alpha_count = sum(1 for char in word if char.isalpha())
+    if digit_count > alpha_count:
+        yield from _extract_digit_mode(word, base_set, max_depth, min_len, max_pre, max_suf)
+        if alpha_count >= min_len:
+            yield from _extract_letter_mode(word, base_set, max_depth, min_len, max_pre, max_suf, max_amb)
     else:
-        found |= _extract_letter_mode(word, base_set, max_depth, min_len, max_pre, max_suf, max_amb)
-        if nd > 0:
-            found |= _extract_digit_mode(word, base_set, max_depth, min_len, max_pre, max_suf)
+        yield from _extract_letter_mode(word, base_set, max_depth, min_len, max_pre, max_suf, max_amb)
+        if digit_count > 0:
+            yield from _extract_digit_mode(word, base_set, max_depth, min_len, max_pre, max_suf)
     if max_depth >= 2:
-        found |= _extract_reverse_mode(word, base_set, max_depth, min_len, max_pre, max_suf, max_amb)
-        found |= _extract_delete_edge_mode(word, base_set, max_depth, min_len, max_pre, max_suf, max_amb)
+        yield from _extract_reverse_mode(word, base_set, max_depth, min_len, max_pre, max_suf, max_amb)
+        yield from _extract_delete_edge_mode(word, base_set, max_depth, min_len, max_pre, max_suf, max_amb)
     if len(word) >= 2 * min_len:
-        found |= _extract_duplicate_mode(word, base_set, max_depth, min_len)
+        yield from _extract_duplicate_mode(word, base_set, max_depth, min_len)
     if max_depth >= 2:
-        found |= _extract_insert_mode(word, base_set, max_depth, min_len)
-    return found
+        yield from _extract_insert_mode(word, base_set, max_depth, min_len)
+
+
+class _OffsetRuleBuffer:
+    """Compact exact set of rule strings backed by a byte arena and offsets.
+
+    This can be used worker-locally for completed ranges or in the parent as
+    a long-lived compact membership index. It replaces a large ``set[str]`` with:
+      * one packed byte arena containing ``hash, length, UTF-8 bytes`` records;
+      * one compact uint64 open-addressing index holding record offsets.
+
+    No files or disk-backed structures are used.  Hash collisions are checked
+    against the stored bytes, so de-duplication remains exact.
+    """
+    _HEADER = struct.Struct("<QH")
+    _MASK64 = (1 << 64) - 1
+
+    def __init__(self, initial_capacity=256):
+        capacity = 16
+        while capacity < max(16, int(initial_capacity)):
+            capacity <<= 1
+        self._slots = array("Q", bytes(capacity * 8))
+        self._mask = capacity - 1
+        self._arena = bytearray()
+        self._count = 0
+
+    def __len__(self):
+        return self._count
+
+    def __iter__(self):
+        """Iterate unique rules without allocating a Python object per slot."""
+        offset = 0
+        arena = self._arena
+        header = self._HEADER
+        header_size = header.size
+        total = len(arena)
+        while offset < total:
+            if offset + header_size > total:
+                raise ValueError("Truncated Stage-0 offset arena header")
+            _fingerprint, length = header.unpack_from(arena, offset)
+            offset += header_size
+            end = offset + length
+            if end > total:
+                raise ValueError("Truncated Stage-0 offset arena record")
+            yield bytes(memoryview(arena)[offset:end]).decode("utf-8")
+            offset = end
+
+    def __contains__(self, rule):
+        """Exact membership lookup using the compact offset index."""
+        raw = rule.encode("utf-8") if isinstance(rule, str) else bytes(rule)
+        fingerprint = self._hash(raw)
+        slot = fingerprint & self._mask
+        while True:
+            record_ref = self._slots[slot]
+            if record_ref == 0:
+                return False
+            if self._record_matches(record_ref - 1, fingerprint, raw):
+                return True
+            slot = (slot + 1) & self._mask
+
+    def clear(self):
+        """Release the compact membership arena and its index promptly."""
+        self._arena = bytearray()
+        self._slots = array("Q", bytes(16 * 8))
+        self._mask = 15
+        self._count = 0
+
+    @staticmethod
+    def _hash(raw):
+        # bytes hashing is implemented in CPython C; the hash only needs to be
+        # stable inside this worker-local table, not across processes.
+        value = hash(raw) & _OffsetRuleBuffer._MASK64
+        return value or 1
+
+    def _record_matches(self, offset, fingerprint, raw):
+        stored_hash, stored_len = self._HEADER.unpack_from(self._arena, offset)
+        if stored_hash != fingerprint or stored_len != len(raw):
+            return False
+        start = offset + self._HEADER.size
+        return self._arena[start:start + stored_len] == raw
+
+    def _insert_without_resize(self, raw, fingerprint):
+        slot = fingerprint & self._mask
+        while True:
+            record_ref = self._slots[slot]
+            if record_ref == 0:
+                offset = len(self._arena)
+                self._arena.extend(self._HEADER.pack(fingerprint, len(raw)))
+                self._arena.extend(raw)
+                self._slots[slot] = offset + 1
+                self._count += 1
+                return True
+            if self._record_matches(record_ref - 1, fingerprint, raw):
+                return False
+            slot = (slot + 1) & self._mask
+
+    def _grow(self):
+        old_arena = self._arena
+        old_slots = self._slots
+        capacity = len(old_slots) * 2
+        self._slots = array("Q", bytes(capacity * 8))
+        self._mask = capacity - 1
+        # Re-index offsets without copying any stored record bytes.
+        slot_mask = self._mask
+        for record_ref in old_slots:
+            if not record_ref:
+                continue
+            offset = record_ref - 1
+            fingerprint, _length = self._HEADER.unpack_from(old_arena, offset)
+            slot = fingerprint & slot_mask
+            while self._slots[slot]:
+                slot = (slot + 1) & slot_mask
+            self._slots[slot] = record_ref
+
+    def add(self, rule):
+        raw = rule.encode("utf-8") if isinstance(rule, str) else bytes(rule)
+        if len(raw) > 0xFFFF:
+            raise ValueError("Stage-0 rule is too long for the offset buffer")
+        fingerprint = self._hash(raw)
+        if (self._count + 1) * 10 >= len(self._slots) * 7:
+            self._grow()
+        return self._insert_without_resize(raw, fingerprint)
+
+    def to_bytes(self):
+        """Return the compact record stream; the hash index is not serialized."""
+        return bytes(self._arena)
+
+
+def _iter_offset_rule_payload(payload):
+    """Decode the compact worker payload one rule at a time."""
+    view = memoryview(payload)
+    offset = 0
+    header = _OffsetRuleBuffer._HEADER
+    size = header.size
+    total = len(view)
+    while offset < total:
+        if offset + size > total:
+            raise ValueError("Truncated Stage-0 worker result header")
+        _fingerprint, length = header.unpack_from(view, offset)
+        offset += size
+        end = offset + length
+        if end > total:
+            raise ValueError("Truncated Stage-0 worker result record")
+        yield bytes(view[offset:end]).decode("utf-8")
+        offset = end
 
 
 def _process_range_p0(word_range):
-    """Process one word-index range and return its own completion metadata."""
+    """Process a range and return compact offset records, not a set of strings."""
     start, stop = word_range
     if _P0_WORD_BUFFER is None or _P0_WORKER_CONFIG is None:
         raise RuntimeError("Stage-0 worker was not initialized")
     (max_depth, min_len, max_amb, max_pre, max_suf, word_encoding) = _P0_WORKER_CONFIG
     base_set = worker_state.p0_worker_base_set
-    found = set()
+    found = _OffsetRuleBuffer()
     processed_stop = start
     for index in range(start, stop):
         if _kb.poll():
             break
         word = _P0_WORD_BUFFER[index]
-        found.update(_process_one_word_p0(
+        # Candidate chains are yielded lazily. No per-word or per-range
+        # Python set[str] is constructed; the compact index handles exact dedupe.
+        for rule in _process_one_word_p0(
             word, base_set, max_depth, min_len, max_amb, max_pre, max_suf,
             word_encoding=word_encoding,
-        ))
+        ):
+            found.add(rule)
         processed_stop = index + 1
-    return start, processed_stop, found
+    return start, processed_stop, found.to_bytes()
 
 
 def _iter_word_ranges(n_words, chunk_size):
     """Yield lightweight index-only tasks without materializing task lists."""
     for start in range(0, n_words, chunk_size):
         yield start, min(start + chunk_size, n_words)
+
+
+def _next_ready_result(pending, ordered):
+    """Return the next completed bounded AsyncResult without retaining a task backlog."""
+    if ordered:
+        task, result = pending.pop(0)
+        return task, result.get()
+    while True:
+        for index, (task, result) in enumerate(pending):
+            if result.ready():
+                pending.pop(index)
+                return task, result.get()
+        time.sleep(0.001)
 
 def _generate_toggle_chain_seeds(max_depth):
     leet_ops = ['sa@','se3','so0','si1','sl1','ss5','ss$','st7','sa4','si!']
@@ -753,7 +970,8 @@ def _generate_toggle_chain_seeds(max_depth):
 def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=4,
                               max_prefix_len=4, max_suffix_len=4, max_leet_ambiguity=3,
                               workers=0, chunk_size=0, bloom_mb=0, start_method=None,
-                              max_rules=DEFAULT_TOKEN_STRIP_MAX_RULES, return_set=False):
+                              max_rules=DEFAULT_TOKEN_STRIP_MAX_RULES, return_set=False,
+                              on_rule=None):
     """Extract Stage-0 rules using shared-memory word and membership buffers.
 
     Target tasks contain only ``(start, stop)`` word-index ranges.  When the
@@ -771,14 +989,13 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
     n_words = len(target_words)
     max_rules = max(0, int(max_rules))
     if n_words == 0:
-        return set() if return_set else []
+        return 0 if on_rule is not None else (set() if return_set else [])
     if start_method is None:
         start_method = "fork" if hasattr(os, "fork") else "spawn"
-    if chunk_size <= 0:
-        chunk_size = max(500, n_words // (n_workers * 4) + 1)
-    # Keep worker-return payloads bounded so the parent never has to retain a
-    # large overshoot past the configured global rule budget.
-    chunk_size = max(1, min(int(chunk_size), 512))
+    # Workers yield candidates lazily into a compact byte/offset deduplicator.
+    # Keep one bounded range in flight per worker and scale the range size down
+    # as parallelism rises, limiting the amount of unconsumed result data.
+    chunk_size = resolve_token_strip_chunk_size(chunk_size, n_workers)
 
     # Prefer the loader's compact shared membership index for SharedWordList.
     # Do NOT promote a large shared wordlist to ``set[str]`` automatically:
@@ -815,7 +1032,12 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
     log_info(f"[S0]    Membership : {mode_str}")
 
     worker_state.p0_worker_base_set = membership
-    found = set()
+    # Unlimited Stage 0 streams into the caller's final collections. This avoids
+    # keeping a second, complete Python set alive while the extractor partitions
+    # the rules into single rules and chains.
+    stream_results = on_rule is not None and max_rules == 0
+    found = None if stream_results else set()
+    unique_count = 0
     ctx = mp.get_context(start_method)
     n_tasks = (n_words + chunk_size - 1) // chunk_size
     log_info(
@@ -873,20 +1095,52 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
                 t0 = time.time()
                 words_done = 0
                 quit_draining = False
-                for start, stop, result in pool.imap(
-                    _process_range_p0,
-                    _iter_word_ranges(n_words, chunk_size),
-                    chunksize=1,
-                ):
-                    # A worker may return a partial final chunk after q. Keep
-                    # everything it completed before shutting the pool down.
-                    found.update(result)
-                    completed_words = stop - start
+                task_iter = iter(_iter_word_ranges(n_words, chunk_size))
+                # Keep at most one submitted range per worker. Pool.imap* eagerly
+                # feeds its task handler and can retain completed packed payloads
+                # while the parent is decoding/deduplicating. apply_async with a
+                # bounded pending window provides explicit backpressure without
+                # reducing the number of active CPU workers.
+                pending = []
+
+                def _submit_one():
+                    try:
+                        task = next(task_iter)
+                    except StopIteration:
+                        return False
+                    pending.append((task, pool.apply_async(_process_range_p0, (task,))))
+                    return True
+
+                for _ in range(max(1, n_workers)):
+                    if not _submit_one():
+                        break
+
+                while pending:
+                    task, payload = _next_ready_result(pending, ordered=max_rules > 0)
+                    start, stop = task
+                    payload_start, processed_stop, packed_records = payload
+                    if payload_start != start or processed_stop < start or processed_stop > stop:
+                        raise ValueError("Stage-0 worker returned an invalid processed range")
+                    # Payloads contain only packed rule bytes and offsets. Decode
+                    # one record at a time; don't inflate an entire worker chunk
+                    # into another large Python set in the parent process.
+                    for rule in _iter_offset_rule_payload(packed_records):
+                        if stream_results:
+                            is_new = on_rule(rule)
+                            if is_new is not False:
+                                unique_count += 1
+                        else:
+                            before = len(found)
+                            found.add(rule)
+                            if len(found) != before:
+                                unique_count += 1
+                    completed_words = processed_stop - start
                     words_done += completed_words
                     elapsed = time.time() - t0
                     speed = _fmt_speed(words_done / elapsed if elapsed > 0 else 0, "words")
+                    count_for_progress = unique_count if stream_results else len(found)
                     pbar.set_postfix(
-                        {"rules": cyan(str(len(found))), "spd": green(speed)},
+                        {"rules": cyan(str(count_for_progress)), "spd": green(speed)},
                         refresh=False,
                     )
                     pbar.update(completed_words)
@@ -896,14 +1150,16 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
                         found = set(sorted(found)[:max_rules])
                         pool.terminate()
                         log_info(f"[S0]    Token-Strip reached its {max_rules:,}-rule budget")
+                        pending.clear()
                         break
                     if _kb.poll() and not quit_draining:
-                        # Stop accepting new work, but drain tasks already queued.
-                        # Each worker sees the shared q command at its next word
-                        # boundary and returns its own completed partial chunk.
-                        log_warn("[S0] Early exit — collecting completed worker chunks")
-                        pool.close()
+                        # Stop submitting work, but drain at most the one task
+                        # already assigned to each worker. No unbounded result
+                        # queue is allowed to accumulate behind the parent.
+                        log_warn("[S0] Early exit — collecting active worker chunks")
                         quit_draining = True
+                    if not quit_draining:
+                        _submit_one()
     finally:
         if packed_words_owner is not None:
             packed_words_owner.close()
@@ -916,16 +1172,21 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
                 base_set.membership_index = None
         worker_state.p0_worker_base_set = set()
 
+    if stream_results:
+        return unique_count
     if max_rules > 0 and len(found) > max_rules:
         found = set(sorted(found)[:max_rules])
+    if on_rule is not None:
+        for rule in sorted(found):
+            on_rule(rule)
+        return len(found)
     return found if return_set else sorted(found)
 
 def _log_token_strip_stats(n_words, rules, inject_sbd):
-    if not rules:
-        log_info(f"[S0]    {yellow('0')} rules extracted ({n_words:,} words)")
-        return
     depth = defaultdict(int); mode = defaultdict(int)
+    rule_count = 0
     for r in rules:
+        rule_count += 1
         toks = split_rule_chain(r)
         depth[len(toks)] += 1
         first = toks[0] if toks else ''
@@ -937,8 +1198,11 @@ def _log_token_strip_stats(n_words, rules, inject_sbd):
         elif first.startswith('i') and len(first)==3: mode['insert']+=1
         elif all(c.isdigit() or c in ('^','$',' ') for c in r) and any(c.isdigit() for c in r): mode['digit-bnd']+=1
         else: mode['letter']+=1
+    if rule_count == 0:
+        log_info(f"[S0]    {yellow('0')} rules extracted ({n_words:,} words)")
+        return
     depth_sum = '  '.join(f"d{d}:{depth[d]:,}" for d in sorted(depth))
     inj = green('→ STAGE S sbd → STAGE 2') if inject_sbd else dim('STAGE S inactive')
     mod_str = '  '.join(f"{k}:{v}" for k,v in sorted(mode.items()) if v)
-    log_info(f"[S0]    {bold(green(str(len(rules))))} rules extracted  ({depth_sum})  {inj}")
+    log_info(f"[S0]    {bold(green(str(rule_count)))} rules extracted  ({depth_sum})  {inj}")
     if mod_str: log_info(f"[S0]    Mode breakdown : {dim(mod_str)}")

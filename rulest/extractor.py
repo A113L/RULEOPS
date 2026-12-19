@@ -7,6 +7,7 @@ family), and Stage 2 (rule-chain GPU search) into one
 """
 import time
 import sys
+import itertools
 from collections import Counter
 
 from . import worker_state, state
@@ -22,6 +23,7 @@ from .multi_gpu import MultiGPUEngine
 from .chain_pool import merge_bloom_positive_a_string_hits
 from .token_strip import (
     extract_token_strip_rules, _log_token_strip_stats, _generate_toggle_chain_seeds,
+    _OffsetRuleBuffer,
 )
 from .profiling import stage_profiler
 from .progress import ActivityHeartbeat
@@ -152,15 +154,30 @@ class GPUExtractor:
             log_warn("[QUIT] Extraction skipped before Stage 0 / GPU initialization")
             return _validated_counts()
         rules = self.rules_gen.generate_gpu_compatible_rules()
-        ts_singles = []
-        # Keep Stage-0 multi-rule seeds in one membership structure. The old
-        # ts_chains list + per-depth ts_sbd sets duplicated references to the
-        # same rule strings and inflated the Stage-0 peak on large corpora.
-        s0_chain_set = set()
+        # Final Stage-0 buckets are populated directly by the worker-result
+        # stream.  Do not first build a complete ts_all set and then duplicate
+        # its hash table while partitioning singles/chains.
+        # Compact byte/offset membership keeps exact deduplication without the
+        # large per-entry overhead of a Python set[str]. It remains RAM-only.
+        ts_singles = _OffsetRuleBuffer()
+        # Keep Stage-0 multi-rule seeds in a compact RAM-only offset index.
+        # A Python set[str] here was still one of the largest remaining S0
+        # allocations after the single-rule bucket had been compacted.
+        s0_chain_set = _OffsetRuleBuffer()
         topn_seed_chains = []
-        builtin_set = set(rules)
+        # Do not keep full Python set[str] mirrors of the built-in and custom
+        # seed pools. The source lists remain the canonical ordered collections;
+        # compact offset indexes provide membership without a second hash table
+        # of Python object pointers.
+        builtin_set = _OffsetRuleBuffer(initial_capacity=max(256, int(len(rules) / 0.65)))
+        for _rule in rules:
+            builtin_set.add(_rule)
         all_seeds = self.load_seed_rules()
-        self._custom_seeds_snapshot = set(all_seeds)
+        self._custom_seeds_snapshot = _OffsetRuleBuffer(
+            initial_capacity=max(256, int(len(all_seeds) / 0.65))
+        )
+        for _seed in all_seeds:
+            self._custom_seeds_snapshot.add(_seed)
         if _kb.poll():
             log_warn("[QUIT] Stopped while loading seed rules — skipping extraction")
             return _validated_counts()
@@ -177,33 +194,41 @@ class GPUExtractor:
                 # Pass the raw list so token_strip can build either an exact set
                 # or a compact Bloom filter (avoids a temporary full set[str]
                 # when the user requested the low-RAM path).
-                ts_all = extract_token_strip_rules(target_words, base_words, max_depth=s0_max_depth,
-                                                   min_stem_len=self.token_strip_min_stem,
-                                                   max_prefix_len=self.token_strip_max_prefix,
-                                                   max_suffix_len=self.token_strip_max_suffix,
-                                                   max_leet_ambiguity=self.token_strip_min_leet_amb,
-                                                   workers=self.token_strip_workers,
-                                                   chunk_size=self.token_strip_chunk_size,
-                                                   bloom_mb=self.token_strip_bloom_mb,
-                                                   max_rules=self.token_strip_max_rules,
-                                                   return_set=True)
+                def _accept_stage0_rule(rule):
+                    """Store each Stage-0 rule once in its final downstream bucket."""
+                    depth = len(split_rule_chain(rule))
+                    if depth == 1:
+                        return ts_singles.add(rule)
+                    if 2 <= depth <= self.user_max_depth:
+                        return s0_chain_set.add(rule)
+                    log_debug(
+                        f"[S0] Dropping chain depth {depth} > user max depth "
+                        f"{self.user_max_depth}: {rule}"
+                    )
+                    return False
+
+                extract_token_strip_rules(
+                    target_words, base_words, max_depth=s0_max_depth,
+                    min_stem_len=self.token_strip_min_stem,
+                    max_prefix_len=self.token_strip_max_prefix,
+                    max_suffix_len=self.token_strip_max_suffix,
+                    max_leet_ambiguity=self.token_strip_min_leet_amb,
+                    workers=self.token_strip_workers,
+                    chunk_size=self.token_strip_chunk_size,
+                    bloom_mb=self.token_strip_bloom_mb,
+                    max_rules=self.token_strip_max_rules,
+                    on_rule=_accept_stage0_rule,
+                )
                 if _kb.poll():
                     log_warn("[S0] Early exit — skipping later stages after preserving completed Stage 0 work")
                     stage_profiler.note("STAGE 0 — Token-Strip", extra="partial: early exit")
                     return _validated_counts()
-                for r in ts_all:
-                    d = len(split_rule_chain(r))
-                    if d == 1:
-                        ts_singles.append(r)
-                    elif 2 <= d <= self.user_max_depth:
-                        s0_chain_set.add(r)
-                    else:
-                        log_debug(f"[S0] Dropping chain depth {d} > user max depth {self.user_max_depth}: {r}")
-                _log_token_strip_stats(len(target_words), ts_all, inject_sbd=self.builtin_seeds)
-                # Release the complete Stage-0 result set as soon as its rules
-                # have been partitioned; downstream stages retain only the
-                # singles list and unique multi-chain set they actually need.
-                del ts_all
+                # Log statistics from the final buckets; no intermediate full
+                # result set is materialized in the parent process.
+                _log_token_strip_stats(
+                    len(target_words), itertools.chain(ts_singles, s0_chain_set),
+                    inject_sbd=self.builtin_seeds,
+                )
                 if self.user_max_depth >= 2:
                     toggle_max_depth = min(12, self.user_max_depth)
                     toggle = _generate_toggle_chain_seeds(toggle_max_depth)
@@ -214,9 +239,9 @@ class GPUExtractor:
                         if 2 <= d <= self.user_max_depth:
                             s0_chain_set.add(tc)
                 ts_extra_singles = [r for r in ts_singles if r not in builtin_set]
-                if s0_chain_set:
-                    # No intermediate ts_chains list or per-depth defaultdict.
-                    all_seeds.extend(s0_chain_set)
+                # Do not copy Stage-0 chains into all_seeds. They remain in
+                # the compact offset index until a single Stage-2 seed list is
+                # assembled after Top-N processing.
                 n_s0_chains_to_stage2 = len(s0_chain_set)
                 _s0t.set_count(len(target_words))
 
@@ -288,7 +313,7 @@ class GPUExtractor:
         self._apply_runtime_params()
         self.gpu_engine.params = self.params
 
-        topn_injected_set = set()
+        topn_injected_set = _OffsetRuleBuffer()
 
         # --- Top-N in-memory seeds (after Stage 0 so we can dedupe) ----------
         if self.topn_seeds and not _kb.poll():
@@ -317,24 +342,34 @@ class GPUExtractor:
                         pcfg_profile=self.topn_profile,
                     )
 
-                known = set(all_seeds)
-                known.update(ts_singles)
-                known.update(builtin_set)
-                known.update(ts_extra_singles)
+                # Compact membership index avoids copying all source strings
+                # into another Python set. Filter topn_raw in place so the old
+                # and new Top-N lists are never resident simultaneously.
+                known = _OffsetRuleBuffer(
+                    initial_capacity=max(
+                        256,
+                        int((len(all_seeds) + len(rules) + len(ts_extra_singles)) / 0.65),
+                    )
+                )
+                for _source in (all_seeds, rules, ts_extra_singles):
+                    for _rule in _source:
+                        known.add(_rule)
 
-                topn_new = []
                 n_dup_s0 = 0
                 n_dup_other = 0
-                s0_known = set(ts_singles) | s0_chain_set
+                topn_generated_count = len(topn_raw)
+                write_position = 0
                 for rule in topn_raw:
-                    if rule in s0_known:
+                    if rule in ts_singles or rule in s0_chain_set:
                         n_dup_s0 += 1
                         continue
-                    if rule in known:
+                    if not known.add(rule):
                         n_dup_other += 1
                         continue
-                    topn_new.append(rule)
-                    known.add(rule)
+                    topn_raw[write_position] = rule
+                    write_position += 1
+                del topn_raw[write_position:]
+                topn_new = topn_raw
 
                 # Quality-first ordering: pure $digit/$digit chains score low
                 # (Stage 0 already covers them); case/leet/insert/title score high.
@@ -410,7 +445,6 @@ class GPUExtractor:
                                 n_chain_capped += 1
                                 continue
                             topn_seed_chains.append(rule)
-                            all_seeds.append(rule)
                             topn_injected_set.add(rule)
                             n_chain += 1
 
@@ -423,46 +457,89 @@ class GPUExtractor:
                     f"[TOPN]   Kept {bold(cyan(str(n_single + n_chain)))} new seeds "
                     f"({n_single} atomic, {n_chain} chains) · "
                     f"skipped {n_dup_s0} Stage-0 dupes, {n_dup_other} other dupes "
-                    f"from {len(topn_raw):,} generated [{mode}]{cap_note}"
+                    f"from {topn_generated_count:,} generated [{mode}]{cap_note}"
                 )
+                # Drop the large temporary Top-N lists/hash table immediately;
+                # the selected chains/singles already live in their final pools.
+                known.clear()
+                topn_raw.clear()
             except Exception as exc:
                 log_warn(f"[TOPN]   In-memory generation failed: {exc}")
 
+        # Top-N is the final consumer of Stage-0 single-rule membership. Keep
+        # only ts_extra_singles (the rules needed downstream) after this point.
+        ts_singles.clear()
+
         # s0_chain_set was built once during Stage 0; no secondary buckets are needed.
 
-        extra_seeds = [s for s in all_seeds if len(split_rule_chain(s)) <= 1]
-        extra_valid = [s for s in extra_seeds if s not in builtin_set]
-        rules_phase1 = list(dict.fromkeys(rules + ts_extra_singles + extra_valid))
-        # Stage 2 receive ordinary rules, Bloom-positive A atoms, and a
-        # bounded sample of the curated A family. Bloom-positive-only A atoms
-        # are biased toward terminal use; the sample allows A operations to
-        # participate before later ordinary operators as well.
-        rules_phase2 = list(rules_phase1)
-        seed_chains = [
-            s for s in all_seeds
-            if 1 < len(split_rule_chain(s)) <= self.user_max_depth
-        ]
+        # Build the Stage-1 pool in final order with one compact seen index.
+        # Avoid rules + singles + extra_valid concatenation and the temporary
+        # dict.fromkeys table, which coexisted with the final rules_phase1 list.
+        rules_phase1 = []
+        phase1_seen = _OffsetRuleBuffer(
+            initial_capacity=max(
+                256,
+                int((len(rules) + len(ts_extra_singles) + len(all_seeds)) / 0.65),
+            )
+        )
+        for _source in (rules, ts_extra_singles):
+            for _rule in _source:
+                if phase1_seen.add(_rule):
+                    rules_phase1.append(_rule)
+        n_extra_valid = 0
+        for _seed in all_seeds:
+            if len(split_rule_chain(_seed)) <= 1 and _seed not in builtin_set:
+                if phase1_seen.add(_seed):
+                    rules_phase1.append(_seed)
+                    n_extra_valid += 1
+        phase1_seen.clear()
+        builtin_set.clear()
+        # Stage 2 reuses this same list after Stage S. A second pointer list
+        # would duplicate the full atomic pool throughout the GPU-heavy stages.
+        rules_phase2 = None
 
-        # Attribute each unique multi-rule seed to exactly one source. The old
-        # counters overlapped (a custom chain could also be in the Stage-0
-        # merged pool), which made the Stage-2 injection line look as if the
-        # source totals exceeded the number of unique chains.
-        seed_chain_set = set(seed_chains)
-        custom_seed_set = set(getattr(self, "_custom_seeds_snapshot", set()))
-        topn_seed_set = seed_chain_set.intersection(topn_injected_set)
-        custom_only_set = seed_chain_set.intersection(custom_seed_set).difference(topn_seed_set)
-        s0_only_set = seed_chain_set.intersection(s0_chain_set).difference(topn_seed_set, custom_only_set)
-        other_seed_count = len(seed_chain_set) - len(topn_seed_set) - len(custom_only_set) - len(s0_only_set)
+        # Merge Stage-0, custom and Top-N chain sources once. The compact seen
+        # index avoids constructing another full Python set[str] alongside the
+        # retained list that the GPU engine actually needs.
+        seed_chains = []
+        seed_chain_seen = _OffsetRuleBuffer()
+        for candidate in itertools.chain(all_seeds, s0_chain_set, topn_seed_chains):
+            depth = len(split_rule_chain(candidate))
+            if 1 < depth <= self.user_max_depth and seed_chain_seen.add(candidate):
+                seed_chains.append(candidate)
+        seed_chain_seen.clear()
+
+        # Attribute each unique chain to exactly one source without building
+        # additional intersection/difference sets of the entire seed pool.
+        custom_seed_set = self._custom_seeds_snapshot
+        topn_seed_count = 0
+        custom_seed_count = 0
+        s0_seed_count = 0
+        for chain in seed_chains:
+            is_topn = chain in topn_injected_set
+            is_custom = chain in custom_seed_set
+            is_s0 = chain in s0_chain_set
+            if is_topn:
+                topn_seed_count += 1
+            elif is_custom:
+                custom_seed_count += 1
+            elif is_s0:
+                s0_seed_count += 1
+        other_seed_count = len(seed_chains) - topn_seed_count - custom_seed_count - s0_seed_count
         self._stage2_seed_breakdown = {
-            "s0": len(s0_only_set),
-            "topn": len(topn_seed_set),
-            "custom": len(custom_only_set),
+            "s0": s0_seed_count,
+            "topn": topn_seed_count,
+            "custom": custom_seed_count,
             "other": other_seed_count,
-            "seed_chains_total": len(seed_chain_set),
+            "seed_chains_total": len(seed_chains),
         }
+        # These source lists are no longer needed: their unique union is now
+        # represented by seed_chains, and Stage-S keeps its own source buffer.
+        all_seeds.clear()
+        topn_injected_set.clear()
 
 
-        if extra_valid: log_info(f"[SEED] {len(extra_valid)} seed single-rule(s) added to STAGE 1")
+        if n_extra_valid: log_info(f"[SEED] {n_extra_valid} seed single-rule(s) added to STAGE 1")
         if seed_chains and self.user_max_depth<2: log_warn(f"[SEED] {len(seed_chains)} chain seed(s) ignored — requires --max-depth >= 2")
 
         worker_state.p0_worker_base_set = set()
@@ -492,7 +569,7 @@ class GPUExtractor:
             return _validated_counts()
 
         log_section("STAGE 1 — Single Rule Search")
-        seed_note = f"  ({len(extra_valid)} from seeds)" if extra_valid else ""
+        seed_note = f"  ({n_extra_valid} from seeds)" if n_extra_valid else ""
         log_info(f"[S1]    {len(base_words):,} base words × {len(rules_phase1):,} atomic rules{seed_note}")
         t0 = time.time()
         with stage_profiler.track("STAGE 1 — Single Rule Search", unit="combo") as _s1t:
@@ -511,6 +588,7 @@ class GPUExtractor:
 
         seed_hits = Counter()
         a_string_hits = Counter()
+        a_chain_atoms = []
         # User payload files are an independent Stage-S input. They are still
         # scanned when --no-builtin-seeds is active; that switch only disables
         # generated/curated seed inventories.
@@ -540,7 +618,9 @@ class GPUExtractor:
 
                 # User-supplied payloads have priority, then the optional
                 # curated inventory fills the remaining shared rule budget.
-                a_payloads = [*custom_payloads, *builtin_payloads]
+                a_payloads = custom_payloads
+                a_payloads.extend(builtin_payloads)
+                builtin_payloads.clear()
                 stage_s_rule_count = count_a_string_rules(a_payloads)
                 if custom_rule_count:
                     log_info(
@@ -563,28 +643,13 @@ class GPUExtractor:
                         max_rules=self.stage_s_a_string_max_rules,
                     )
                     all_counts.update(a_string_hits)
-                    if a_string_hits:
-                        # Keep exact-hit A rules hot, but do not use that
-                        # Bloom-only subset as the entire A universe: an A
-                        # rule may be intermediate before another transform.
-                        rules_phase2 = merge_bloom_positive_a_string_hits(
-                            rules_phase2, single, a_string_hits,
-                        )
-
                     a_chain_atoms = select_a_string_chain_atoms(
                         a_payloads,
                         max_rules=min(8_192, stage_s_rule_count),
                     )
-                    if a_chain_atoms:
-                        before_a_pool = len(rules_phase2)
-                        rules_phase2 = list(dict.fromkeys([
-                            *rules_phase2, *a_chain_atoms,
-                        ]))
-                        added_a_atoms = len(rules_phase2) - before_a_pool
-                        log_info(
-                            f"[A-STRING] Stage-2 chain pool: {added_a_atoms:,} additional "
-                            f"A atoms sampled from {stage_s_rule_count:,}; original positions preserved"
-                        )
+                    # The GPU pass and chain sampler have consumed the payload
+                    # inventory; do not retain user payload objects into Stage 2.
+                    a_payloads.clear()
                     log_info(
                         f"[A-STRING] {bold(green(str(len(a_string_hits))))} A-string rules "
                         "produced BASE→TARGET Bloom hits; "
@@ -624,25 +689,14 @@ class GPUExtractor:
                         "[STAGE S] Preparing external seed stream (Stage 0 / Top-N / seed files)",
                         interval=1.0, line_mode=line_mode,
                     ) as activity:
-                        custom_seed_chains = []
+                        external_seen = _OffsetRuleBuffer()
                         custom_source = self._custom_seeds_snapshot
-                        for position, chain in enumerate(custom_source):
-                            if position % 4096 == 0:
-                                activity.set_desc(
-                                    f"[STAGE S] Filtering custom seed sources | checked={position:,}/{len(custom_source):,}"
-                                )
-                                if _kb.poll():
-                                    break
-                            depth = len(split_rule_chain(chain))
-                            if 1 < depth <= seed_pass_depth:
-                                custom_seed_chains.append(chain)
-                        n_file_total = len(custom_seed_chains)
+                        n_file_total = 0
 
-                        # Build the external stream from the single retained source
-                        # containers; do not reconstruct and retain another per-
-                        # depth mapping of the same Stage-0/Top-N strings.
+                        # Preserve the source priority (Stage 0, Top-N, files),
+                        # but deduplicate into one compact index as we append.
                         activity.set_desc(
-                            f"[STAGE S] Merging source chains | Stage-0={n_s0_total:,}, Top-N={n_topn_total:,}, files={n_file_total:,}",
+                            f"[STAGE S] Merging source chains | Stage-0={n_s0_total:,}, Top-N={n_topn_total:,}",
                             force=True,
                         )
                         for source_name, source in (("Stage-0", s0_chain_set), ("Top-N", topn_seed_chains)):
@@ -652,21 +706,30 @@ class GPUExtractor:
                                 if position % 8192 == 0 and _kb.poll():
                                     break
                                 depth = len(split_rule_chain(chain))
-                                if 1 < depth <= seed_pass_depth:
+                                if 1 < depth <= seed_pass_depth and external_seen.add(chain):
                                     external_seed_chains.append(chain)
                             activity.set_desc(
                                 f"[STAGE S] Merged {source_name} source | rows={len(external_seed_chains):,}"
                             )
-                        external_seed_chains.extend(custom_seed_chains)
-                        activity.set_desc(
-                            f"[STAGE S] Removing duplicate external chains | candidates={len(external_seed_chains):,}",
-                            force=True,
-                        )
-                        external_seed_chains = list(dict.fromkeys(external_seed_chains))
+
+                        for position, chain in enumerate(custom_source):
+                            if position % 4096 == 0:
+                                activity.set_desc(
+                                    f"[STAGE S] Filtering custom seed sources | checked={position:,}/{len(custom_source):,}"
+                                )
+                                if _kb.poll():
+                                    break
+                            depth = len(split_rule_chain(chain))
+                            if 1 < depth <= seed_pass_depth:
+                                n_file_total += 1
+                                if external_seen.add(chain):
+                                    external_seed_chains.append(chain)
+
                         activity.set_desc(
                             f"[STAGE S] External seed stream ready | unique={len(external_seed_chains):,}",
                             force=True,
                         )
+                        external_seen.clear()
 
                     if n_s0_total:
                         log_info(
@@ -683,12 +746,6 @@ class GPUExtractor:
                             f"[SEED]    Seed files supplied {bold(cyan(str(n_file_total)))} chain(s) "
                             "to the GPU-native Stage-S stream"
                         )
-                    if custom_seed_chains:
-                        log_info(
-                            f"[SEED]    Custom seeds supplied {bold(cyan(str(len(custom_seed_chains))))} "
-                            "chain(s) to the GPU-native Stage-S stream"
-                        )
-
                     sbd = {}
                     if not _kb.quit_requested:
                         log_info(
@@ -745,6 +802,13 @@ class GPUExtractor:
             if sbd:
                 sbd.clear()
                 sbd = {}
+            # The GPU call has consumed this list. Drop Stage-S source pools
+            # before Stage 2 allocates its own buffers.
+            external_seed_chains.clear()
+            if self.builtin_seeds:
+                s0_chain_set.clear()
+                topn_seed_chains.clear()
+                self._custom_seeds_snapshot.clear()
             ts = time.time()
         else:
             if _kb.quit_requested:
@@ -755,6 +819,41 @@ class GPUExtractor:
                 stage_profiler.note("STAGE S — Seed Extraction", extra="skipped: no built-in seeds or user A-string payloads")
             sbd = {}
             ts = t1
+
+        if not self.builtin_seeds:
+            s0_chain_set.clear()
+            topn_seed_chains.clear()
+            self._custom_seeds_snapshot.clear()
+
+        # Stage 1 and Stage S have finished reading the Phase-1 atom pool.
+        # Reuse its list as the Stage-2 pool instead of retaining a second
+        # full Python list of the same rule references.
+        rules_phase2 = rules_phase1
+        before_a_pool = len(rules_phase2)
+        if a_string_hits:
+            rules_phase2 = merge_bloom_positive_a_string_hits(
+                rules_phase2, single, a_string_hits,
+            )
+        if a_chain_atoms:
+            a_seen = _OffsetRuleBuffer(
+                initial_capacity=max(256, int((len(rules_phase2) + len(a_chain_atoms)) / 0.65))
+            )
+            for _rule in rules_phase2:
+                a_seen.add(_rule)
+            for _atom in a_chain_atoms:
+                if a_seen.add(_atom):
+                    rules_phase2.append(_atom)
+            a_seen.clear()
+        added_a_atoms = len(rules_phase2) - before_a_pool
+        if added_a_atoms:
+            log_info(
+                f"[A-STRING] Stage-2 pool: {added_a_atoms:,} Bloom-positive/sampled "
+                "A atoms added; original positions preserved"
+            )
+        a_chain_atoms.clear()
+        # These counters already contributed to all_counts and the Stage-2
+        # single-rule priority Counter; keep their keys only in those owners.
+        a_string_hits.clear()
 
         if _kb.poll():
             log_warn("[QUIT] Seed extraction complete — skipping Stage 2")

@@ -10,6 +10,7 @@ from typing import Iterable, Mapping
 from utilities.hashcat_rule_validation import contains_a_string_operator
 
 from .common import split_rule_chain
+from .token_strip import _OffsetRuleBuffer
 
 
 def collect_atomic_rule_tokens(
@@ -21,12 +22,17 @@ def collect_atomic_rule_tokens(
     candidates can flow through Stage 2, CELF and exact verification.
     Callers can explicitly opt out for a deliberately ordinary-only pool.
     """
-    return sorted({
-        token
-        for chain in chains
-        for token in split_rule_chain(chain)
-        if include_a_strings or not contains_a_string_operator(token)
-    })
+    # A Python set[str] followed by sorted() kept two full representations of
+    # the atomic universe alive at once. Store exact membership as packed bytes
+    # and decode only the final sorted list required by the GPU rule pool.
+    tokens = _OffsetRuleBuffer()
+    for chain in chains:
+        for token in split_rule_chain(chain):
+            if include_a_strings or not contains_a_string_operator(token):
+                tokens.add(token)
+    result = sorted(tokens)
+    tokens.clear()
+    return result
 
 
 def build_chain_sequence_indices(
@@ -86,18 +92,22 @@ def merge_bloom_positive_a_string_hits(
     BASE-output/Bloom-positive result. Their counts are merged into the
     single-rule hit counter so Stage 2 can prioritize these atoms.
     """
-    promoted: list[tuple[str, int]] = []
+    # The caller hands us the dedicated Stage-2 pool. Extend it in place so
+    # we do not keep a second concatenated list and a temporary dict solely
+    # to deduplicate a comparatively small A-string hit subset.
+    result = rule_pool if isinstance(rule_pool, list) else list(rule_pool)
+    seen = _OffsetRuleBuffer(
+        initial_capacity=max(256, int((len(result) + len(a_string_hits or {})) / 0.65))
+    )
+    for rule in result:
+        seen.add(rule)
     for rule, count in (a_string_hits or {}).items():
         hits = int(count)
         if hits > 0 and contains_a_string_operator(rule):
-            promoted.append((rule, hits))
-
-    if promoted:
-        single_rule_hits.update(dict(promoted))
-
-    return list(dict.fromkeys([
-        *rule_pool,
-        *(rule for rule, _hits in promoted),
-    ]))
+            single_rule_hits[rule] += hits
+            if seen.add(rule):
+                result.append(rule)
+    seen.clear()
+    return result
 
 

@@ -17,7 +17,7 @@ import sys
 from collections import Counter
 from multiprocessing import get_context
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 # Support both package execution and direct ``python rulest/topn_seedgen.py``
 # invocation without falling back to a weaker, length-only rule validator.
@@ -33,6 +33,7 @@ try:
         HashcatRuleValidator,
         split_rule_chain,
     )
+    from .token_strip import _OffsetRuleBuffer
 except ImportError:  # pragma: no cover - direct script execution
     from rulest.common import (
         SPECIAL_CHARS_TOP,
@@ -41,6 +42,7 @@ except ImportError:  # pragma: no cover - direct script execution
         HashcatRuleValidator,
         split_rule_chain,
     )
+    from rulest.token_strip import _OffsetRuleBuffer
 
 
 try:
@@ -489,13 +491,42 @@ def default_worker_count() -> int:
     return n if n else 1
 
 
-def _extract_affixes_chunk(passwords_chunk: List[str]) -> Tuple[Counter, Counter, Counter]:
-    """Worker-process entry point: scan one chunk, return its partial counters.
+_AFFIX_WORKER_PASSWORDS = None
 
-    Must stay a module-level function (not a closure/lambda) so it can be
-    pickled and sent to worker processes by multiprocessing.
-    """
+
+def _init_affix_worker(passwords) -> None:
+    """Attach one shared/inherited word source per worker, not per task."""
+    global _AFFIX_WORKER_PASSWORDS
+    _AFFIX_WORKER_PASSWORDS = passwords
+
+
+def _extract_affixes_range(bounds: Tuple[int, int]) -> Tuple[Counter, Counter, Counter]:
+    """Scan an index range without creating a sliced list of Python strings."""
+    start, stop = bounds
+    suffixes: Counter = Counter()
+    prefixes: Counter = Counter()
+    years: Counter = Counter()
+    words = _AFFIX_WORKER_PASSWORDS
+    for index in range(start, stop):
+        _scan_password_affixes(words[index], suffixes, prefixes, years)
+    return suffixes, prefixes, years
+
+
+def _extract_affixes_chunk(passwords_chunk: Iterable[str]) -> Tuple[Counter, Counter, Counter]:
+    """Spawn-only fallback for plain Python lists; scan one bounded chunk."""
     return extract_affixes(passwords_chunk)
+
+
+def _has_shared_word_source(words) -> bool:
+    """Recognize SharedWordList and lazy views layered over it."""
+    current = words
+    for _ in range(4):
+        if hasattr(current, "shared_descriptor"):
+            return True
+        current = getattr(current, "_words", None)
+        if current is None:
+            return False
+    return False
 
 
 def extract_affixes_parallel(
@@ -523,59 +554,88 @@ def extract_affixes_parallel(
         return extract_affixes(passwords)
 
     chunk_size = max(1, -(-n_pw // workers))  # ceil division
-    chunks = [passwords[i:i + chunk_size] for i in range(0, n_pw, chunk_size)]
 
     suffixes: Counter = Counter()
     prefixes: Counter = Counter()
     years: Counter = Counter()
 
-    # "fork" avoids re-pickling module globals on Linux/macOS and is faster
-    # to spawn; multiprocessing falls back sanely wherever fork isn't
-    # available (e.g. Windows uses "spawn" automatically via get_context).
+    # "fork" workers inherit the source list; SharedWordList/lazy views carry
+    # only a pair of shared-memory descriptors under "spawn". In both cases
+    # send integer ranges to workers instead of materializing per-worker lists
+    # of millions of Python string references.
     ctx_name = "fork" if "fork" in __import__("multiprocessing").get_all_start_methods() else "spawn"
     ctx = get_context(ctx_name)
-    with ctx.Pool(processes=workers) as pool:
-        for s_part, p_part, y_part in pool.map(_extract_affixes_chunk, chunks):
-            suffixes.update(s_part)
-            prefixes.update(p_part)
-            years.update(y_part)
+    use_index_ranges = ctx_name == "fork" or _has_shared_word_source(passwords)
+    if use_index_ranges:
+        ranges = ((start, min(n_pw, start + chunk_size)) for start in range(0, n_pw, chunk_size))
+        with ctx.Pool(
+            processes=workers,
+            initializer=_init_affix_worker,
+            initargs=(passwords,),
+        ) as pool:
+            # Consume partial Counters as they finish; Pool.map retained every
+            # worker's three full partial dictionaries until the last worker.
+            for s_part, p_part, y_part in pool.imap_unordered(
+                _extract_affixes_range, ranges, chunksize=1,
+            ):
+                suffixes.update(s_part)
+                prefixes.update(p_part)
+                years.update(y_part)
+                s_part.clear(); p_part.clear(); y_part.clear()
+    else:
+        chunks = (passwords[i:i + chunk_size] for i in range(0, n_pw, chunk_size))
+        with ctx.Pool(processes=workers) as pool:
+            for s_part, p_part, y_part in pool.imap_unordered(
+                _extract_affixes_chunk, chunks, chunksize=1,
+            ):
+                suffixes.update(s_part)
+                prefixes.update(p_part)
+                years.update(y_part)
+                s_part.clear(); p_part.clear(); y_part.clear()
 
     return suffixes, prefixes, years
 
 
-def _split_long_short(items: list, max_len: int = MAX_AFFIX_LEN) -> Tuple[list, list]:
-    """Split a count-sorted (affix, count) list into (long, short) by length,
-    each still sorted by descending count within its own group."""
-    long_items = [x for x in items if len(x[0]) > max_len]
-    short_items = [x for x in items if len(x[0]) <= max_len]
-    return long_items, short_items
-
-
 def _budgeted_affixes(items: list, budget: int, reserve_frac: float = LONG_DIGIT_BUDGET_RESERVE) -> list:
-    """Pick up to `budget` affixes from a count-sorted (affix, count) list,
-    guaranteeing a reserved *minimum* share to affixes longer than
-    MAX_AFFIX_LEN first (see LONG_DIGIT_BUDGET_RESERVE) so they are never
-    entirely crowded out by the inherently-more-frequent shorter affixes
-    they're substrings of. The reserve is a floor, not a ceiling: if the
-    shorter pool runs out before the budget is spent, the remainder is
-    backfilled with more long affixes rather than left unused.
+    """Select long and short affixes without cloning the complete input list.
+
+    ``items`` is already sorted by descending count. The selection preserves
+    the old long-affix reservation and short-pool backfill semantics, but
+    avoids allocating separate ``long_items`` and ``short_items`` lists.
     """
-    long_items, short_items = _split_long_short(items)
-    if not long_items:
-        return [s for s, _ in short_items[:budget]]
-    if not short_items:
-        return [s for s, _ in long_items[:budget]]
+    budget = max(0, int(budget))
+    if budget <= 0 or not items:
+        return []
+    long_count = sum(1 for item in items if len(item[0]) > MAX_AFFIX_LEN)
+    short_count = len(items) - long_count
+    if not long_count or not short_count:
+        selected = []
+        for affix, _count in items:
+            selected.append(affix)
+            if len(selected) >= budget:
+                break
+        return selected
 
-    n_long_min = min(len(long_items), int(budget * reserve_frac))
-    picked_long = long_items[:n_long_min]
-    remaining = max(0, budget - len(picked_long))
-    picked_short = short_items[:remaining]
+    n_long_min = min(long_count, int(budget * reserve_frac))
+    n_short = min(short_count, max(0, budget - n_long_min))
+    n_long = min(long_count, n_long_min + max(0, budget - n_long_min - n_short))
 
-    used = len(picked_long) + len(picked_short)
-    if used < budget and len(long_items) > n_long_min:
-        picked_long = picked_long + long_items[n_long_min: n_long_min + (budget - used)]
-
-    return [s for s, _ in picked_long] + [s for s, _ in picked_short]
+    # One pre-sized output list replaces separate long/short lists plus their
+    # concatenated copy. Long affixes occupy the reserved prefix.
+    selected = [None] * (n_long + n_short)
+    long_position = 0
+    short_position = n_long
+    for affix, _count in items:
+        if len(affix) > MAX_AFFIX_LEN:
+            if long_position < n_long:
+                selected[long_position] = affix
+                long_position += 1
+        elif short_position < n_long + n_short:
+            selected[short_position] = affix
+            short_position += 1
+        if long_position >= n_long and short_position >= n_long + n_short:
+            break
+    return selected
 
 
 def _min_count_for(affix: str) -> int:
@@ -766,6 +826,12 @@ def generate_seeds(
             [(s, c) for s, c in years.items() if c >= MIN_YEAR_COUNT],
             key=lambda x: (-x[1], x[0]),
         )
+        # The sorted/filtered affix lists are now the authoritative views.
+        # Drop the three Counters so their hash tables and duplicate key
+        # references do not remain resident during seed construction.
+        suffixes.clear()
+        prefixes.clear()
+        years.clear()
 
         if len(dig_suf) < 50:
             have = {x[0] for x in dig_suf}
@@ -777,13 +843,14 @@ def generate_seeds(
                     year_items.append((y, 1))
 
         seeds: List[str] = []
-        seen: Set[str] = set()
+        # Keep the canonical output list, but replace the second full Python
+        # string set with the shared compact byte-arena membership index.
+        seen = _OffsetRuleBuffer()
         _add_count = [0]
         _target_for_bar = max(1, min(max_seeds, budget_base) if not unlimited else budget_base)
 
         def add(rule: str) -> bool:
-            if rule and rule not in seen and _valid(rule):
-                seen.add(rule)
+            if rule and _valid(rule) and seen.add(rule):
                 seeds.append(rule)
                 _add_count[0] += 1
                 if bar is not None and _add_count[0] % 64 == 0:
@@ -886,12 +953,20 @@ def generate_seeds(
 
         transforms = ["c", "u", "l", "C", "t", "r"]
         n = 0
-        popular = (
-            [s for s, _ in dig_suf[: _pool(budgets["depth2_transform"], 100, 10_000)] if len(s) <= 3]
-            + [s for s, _ in year_items[: _pool(budgets["depth2_transform"] // 2, 50, 5_000)]]
-        )
+        dig_popular_budget = _pool(budgets["depth2_transform"], 100, 10_000)
+        year_popular_budget = _pool(budgets["depth2_transform"] // 2, 50, 5_000)
+        def _iter_popular():
+            for position, (s, _count) in enumerate(dig_suf):
+                if position >= dig_popular_budget:
+                    break
+                if len(s) <= 3:
+                    yield s
+            for position, (s, _count) in enumerate(year_items):
+                if position >= year_popular_budget:
+                    break
+                yield s
         for t in transforms:
-            for s in popular:
+            for s in _iter_popular():
                 add(f"{t} {_rule_append(s)}")
                 n += 1
                 if n >= budgets["depth2_transform"]:
@@ -955,9 +1030,9 @@ def generate_seeds(
 
         # --- date_pattern: 6/8-digit date-shaped suffixes from the sample --
         n = 0
-        date_suf = [(s, c) for s, c in dig_suf if _looks_like_date(s)]
-        date_suf.sort(key=lambda x: -x[1])
-        for s, _ in date_suf[: budgets.get("date_pattern", 40)]:
+        for s, _ in dig_suf:
+            if not _looks_like_date(s):
+                continue
             add(_rule_append(s))
             n += 1
             if n >= budgets.get("date_pattern", 40):
@@ -1038,7 +1113,10 @@ def generate_seeds(
 
             seeds.sort(key=_q, reverse=True)
             seeds = seeds[:max_seeds]
+        seen.clear()
     except Exception:
+        if "seen" in locals():
+            seen.clear()
         # Always stop the background heartbeat thread on failure too --
         # otherwise it keeps writing stray 'TOP-N: NN%' lines into the
         # log forever (it's a daemon thread with its own refresh loop),

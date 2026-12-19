@@ -441,7 +441,10 @@ def select_a_string_chain_atoms(
     Sampling spans the complete ordered payload/position inventory, so the
     resulting atoms cover different payloads and insertion positions.
     """
-    payloads = list(payloads or ())
+    if payloads is None:
+        payloads = ()
+    elif not isinstance(payloads, list):
+        payloads = list(payloads)
     limit = max(0, int(max_rules))
     total = count_a_string_rules(payloads)
     if limit <= 0 or total <= 0:

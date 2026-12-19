@@ -94,8 +94,7 @@ class MultiGPUEngine:
 
     def weighted_split(self, items, kind, min_frac=0.03, engines=None):
         """Split `items` across `engines` (default: self.engines) proportionally
-        to each engine's measured throughput for this work `kind` (words/chains/
-        ga), instead of always slicing evenly. Falls back to an equal split for
+        to each engine's measured throughput for this work `kind` (words/chains/exact/A-payloads), instead of always slicing evenly. Falls back to an equal split for
         any engine we have no measurement for yet, so the very first batch of a
         run is always plain 50/50 (there's nothing to weight by until something
         has actually been timed) and subsequent batches self-correct. Every
@@ -479,7 +478,8 @@ class MultiGPUEngine:
                 base_words, payloads, bloom_filter, max_rules=max_rules,
                 batch_size=batch_size,
             )
-        payload_slices = self.weighted_split(list(payloads), kind='a-payloads')
+        payload_source = payloads if isinstance(payloads, list) else list(payloads)
+        payload_slices = self.weighted_split(payload_source, kind='a-payloads')
         sizes_str = "/".join(f"{len(part):,}" for part in payload_slices)
         log_info(
             f"[GPU]  STAGE S A-String split across {len(self.engines)} GPUs "

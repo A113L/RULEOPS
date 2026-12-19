@@ -37,6 +37,7 @@ from .chain_pool import (
     collect_atomic_rule_tokens, build_chain_sequence_indices,
 )
 from .hashing import table_size_for_count
+from .token_strip import _OffsetRuleBuffer
 from .kernel_source import GPU_KERNEL_TEMPLATE
 from .stage_s_gpu import (
     build_stage_s_gpu_manifest, build_stage_s_date_manifest,
@@ -1215,7 +1216,7 @@ class GPUEngine:
             limit_a_string_payloads, A_STRING_MAX_RULES_PER_PAYLOAD,
         )
 
-        payloads = limit_a_string_payloads(list(payloads or ()), max_rules)
+        payloads = limit_a_string_payloads(payloads or (), max_rules)
         total_rules = count_a_string_rules(payloads)
         if total_rules <= 0 or not base_words:
             return Counter()
@@ -1528,20 +1529,24 @@ class GPUEngine:
                     pass
 
     @staticmethod
-    def _select_stage2_a_chain_atoms(valid, single_found, seed_chains, max_atoms=8192):
-        """Select A atoms used for random Stage-2 combinations only.
+    def _select_stage2_a_chain_atoms(valid, single_found, seed_chains, max_atoms=8192,
+                                     valid_membership=None):
+        """Select A atoms without cloning the complete validated atom pool."""
+        if valid is None:
+            valid = ()
+        if valid_membership is None:
+            # Compatibility for direct callers; the main Stage-2 path supplies
+            # its already-built compact membership index.
+            valid_membership = _OffsetRuleBuffer(
+                initial_capacity=max(256, int(len(valid) / 0.65))
+            )
+            for _rule in valid:
+                valid_membership.add(_rule)
+            owns_membership = True
+        else:
+            owns_membership = False
 
-        Bloom-hit frequency prioritizes 75% of the available sample budget;
-        the remaining 25% is sampled from the rest of the pool for exploration.
-        A atoms explicitly present in imported seed chains are always retained,
-        even when that makes the selected sample exceed max_atoms. This does
-        not remove or filter any entries from the original `valid` candidate
-        pool, so every valid A atom remains eligible as a standalone CELF rule.
-        """
-        valid_list = list(valid or ())
-        valid_set = set(valid_list)
-        a_atoms = [rule for rule in valid_list if contains_a_string_operator(rule)]
-
+        a_atoms = [rule for rule in valid if contains_a_string_operator(rule)]
         seeded_a_atoms = set()
         for chain in seed_chains or ():
             try:
@@ -1549,84 +1554,120 @@ class GPUEngine:
             except Exception:
                 continue
             for part in parts:
-                if part in valid_set and contains_a_string_operator(part):
+                if part in valid_membership and contains_a_string_operator(part):
                     seeded_a_atoms.add(part)
 
+        # Remove seeded members in-place; the final selection is disjoint and
+        # can therefore be assembled as one list without set unions/copies.
+        write_position = 0
+        for rule in a_atoms:
+            if rule not in seeded_a_atoms:
+                a_atoms[write_position] = rule
+                write_position += 1
+        del a_atoms[write_position:]
+
         if int(max_atoms) <= 0:
-            return sorted(set(a_atoms) | seeded_a_atoms)
+            selected = list(seeded_a_atoms)
+            selected.extend(a_atoms)
+            selected.sort()
+            if owns_membership:
+                valid_membership.clear()
+            return selected
 
-        seeded = sorted(seeded_a_atoms)
-        remaining_budget = max(0, int(max_atoms) - len(seeded))
-        candidates = [rule for rule in a_atoms if rule not in seeded_a_atoms]
-        if len(candidates) <= remaining_budget:
-            return sorted(seeded_a_atoms | set(candidates))
+        remaining_budget = max(0, int(max_atoms) - len(seeded_a_atoms))
+        if len(a_atoms) <= remaining_budget:
+            selected = list(seeded_a_atoms)
+            selected.extend(a_atoms)
+            selected.sort()
+            if owns_membership:
+                valid_membership.clear()
+            return selected
         if remaining_budget <= 0:
-            return seeded
+            selected = sorted(seeded_a_atoms)
+            if owns_membership:
+                valid_membership.clear()
+            return selected
 
-        ranked = sorted(
-            candidates,
-            key=lambda rule: (-int((single_found or {}).get(rule, 0)), rule),
-        )
+        a_atoms.sort(key=lambda rule: (-int((single_found or {}).get(rule, 0)), rule))
         quality_budget = min(remaining_budget, max(1, (remaining_budget * 3) // 4))
-        quality = ranked[:quality_budget]
-        explore_budget = min(remaining_budget - len(quality), len(ranked) - len(quality))
-        explored = random.sample(ranked[len(quality):], explore_budget) if explore_budget else []
-        return sorted(seeded_a_atoms | set(quality) | set(explored))
+        explore_budget = min(remaining_budget - quality_budget, len(a_atoms) - quality_budget)
+        selected = list(seeded_a_atoms)
+        selected.extend(a_atoms[:quality_budget])
+        if explore_budget:
+            selected.extend(random.sample(a_atoms[quality_budget:], explore_budget))
+        selected.sort()
+        if owns_membership:
+            valid_membership.clear()
+        return selected
 
     @staticmethod
     def _build_chain_generation_data(valid, hot, activity=None, a_chain_atoms=None):
-        """Precompute atom-cost buckets once per Stage 2.
+        """Precompute cost buckets without a per-atom Python cost dictionary.
 
-        A-containing atoms are preserved as supplied and share the same
-        positional sampler as ordinary atoms, so A operations can occur at
-        any position in a generated chain.
+        Cost is already encoded by the bucket a rule is sampled from, so a
+        ``dict[str, int]`` mapping every atom to its cost is redundant. A
+        compact membership index marks hot atoms while the main pass fills
+        the required ordinary/A/all sampling buckets.
         """
-        cost_by_rule = {}
-        a_string_rules = set()
+        hot_membership = _OffsetRuleBuffer(
+            initial_capacity=max(256, int(len(hot or ()) / 0.65))
+        )
+        for _rule in hot or ():
+            hot_membership.add(_rule)
+
         valid_buckets = defaultdict(list)
         a_string_buckets = defaultdict(list)
-        a_chain_atom_set = None if a_chain_atoms is None else set(a_chain_atoms)
+        a_chain_atom_set = None
+        if a_chain_atoms is not None:
+            a_chain_atom_set = _OffsetRuleBuffer(
+                initial_capacity=max(256, int(len(a_chain_atoms) / 0.65))
+            )
+            for _atom in a_chain_atoms:
+                a_chain_atom_set.add(_atom)
+
         all_atom_buckets = defaultdict(list)
+        hot_buckets = defaultdict(list)
+        hot_a_string_buckets = defaultdict(list)
+        hot_all_atom_buckets = defaultdict(list)
+        valid_count = 0
         for position, rule in enumerate(valid):
             if position % 4096 == 0:
                 if _kb.poll():
+                    hot_membership.clear()
+                    if a_chain_atom_set is not None:
+                        a_chain_atom_set.clear()
                     return None
                 if activity is not None:
                     activity.set_desc(
                         f"[S2] Preparing atom-cost buckets | scanned={position:,}/{len(valid):,}"
                     )
-            # `valid` has already passed the GPU validator. Parse once here to
-            # obtain both Hashcat's byte-oriented operation cost and the A-op
-            # classification; the previous path parsed every atom twice.
             parsed = parse_hashcat_rule(rule)
             if not parsed.valid or parsed.cli_only:
                 continue
             cost = int(parsed.operation_count)
             if cost < 1 or cost > 31:
                 continue
+            valid_count += 1
             is_a_string = any(operator == "A" for operator, _args in parsed.signatures)
+            is_hot = rule in hot_membership
+
             if is_a_string:
-                a_string_rules.add(rule)
                 if a_chain_atom_set is None or rule in a_chain_atom_set:
                     a_string_buckets[cost].append(rule)
+                    if is_hot:
+                        hot_a_string_buckets[cost].append(rule)
             else:
                 valid_buckets[cost].append(rule)
-            all_atom_buckets[cost].append(rule)
-            cost_by_rule[rule] = cost
+                if is_hot:
+                    hot_buckets[cost].append(rule)
 
-        hot_buckets = defaultdict(list)
-        hot_a_string_buckets = defaultdict(list)
-        hot_all_atom_buckets = defaultdict(list)
-        for rule in hot:
-            cost = cost_by_rule.get(rule)
-            if cost is None:
-                continue
-            if rule in a_string_rules:
-                if a_chain_atom_set is None or rule in a_chain_atom_set:
-                    hot_a_string_buckets[cost].append(rule)
-            else:
-                hot_buckets[cost].append(rule)
-            hot_all_atom_buckets[cost].append(rule)
+            all_atom_buckets[cost].append(rule)
+            if is_hot:
+                hot_all_atom_buckets[cost].append(rule)
+
+        hot_membership.clear()
+        if a_chain_atom_set is not None:
+            a_chain_atom_set.clear()
 
         def _weighted_picker(buckets):
             costs = sorted(buckets)
@@ -1647,7 +1688,7 @@ class GPUEngine:
         ordinary_count = sum(len(bucket) for bucket in valid_buckets.values())
         a_string_count = sum(len(bucket) for bucket in a_string_buckets.values())
         return {
-            "cost_by_rule": cost_by_rule,
+            "valid_count": valid_count,
             "valid_costs": valid_costs,
             "valid_buckets": valid_ordered,
             "valid_prefix": valid_prefix,
@@ -2013,7 +2054,9 @@ class GPUEngine:
         persistent_depths_buf = cl.Buffer(
             self.context, mf.READ_WRITE, max(4, count * 4),
         )
-        seen_positive = set(exclude_chains or ())
+        # exclude_chains is already an exact membership index from the caller.
+        # Do not expand it into another Python set for every chain depth.
+        seen_positive = exclude_chains if exclude_chains is not None else ()
         result = Counter()
         attempts_total = 0
         max_attempts = max(count, count * MAX_ATTEMPTS_MULTIPLIER)
@@ -2100,7 +2143,6 @@ class GPUEngine:
         if not prepared:
             return set()
 
-        cost_by_rule = prepared["cost_by_rule"]
         valid_costs = prepared["valid_costs"]
         valid_buckets = prepared["valid_buckets"]
         valid_prefix = prepared["valid_prefix"]
@@ -2138,7 +2180,7 @@ class GPUEngine:
             bucket_index = bisect.bisect_right(prefix_totals, draw, 0, bucket_limit + 1)
             previous_total = prefix_totals[bucket_index - 1] if bucket_index else 0
             bucket = buckets[bucket_index]
-            return bucket[draw - previous_total]
+            return bucket[draw - previous_total], costs[bucket_index]
 
         # RULEOPS_STAGE2_A_CHAIN_BALANCE_V2: a fixed, tunable share prevents A-heavy pools
         # from turning most random Stage-2 chains into A-containing chains.
@@ -2179,18 +2221,24 @@ class GPUEngine:
         def _pick_a_string(max_cost, excluded):
             """Pick an eligible A-string atom, preferring a distinct atom."""
             for _ in range(16):
-                token = _pick(a_costs, a_buckets, a_prefix, max_cost)
-                if token is None or token not in excluded:
-                    return token
-            # Collisions are normally rare. If the pool is tiny, scan only the
-            # cost-eligible buckets once before allowing a repeated atom.
+                picked = _pick(a_costs, a_buckets, a_prefix, max_cost)
+                if picked is None or picked[0] not in excluded:
+                    return picked
+            # Rare tiny-pool fallback: reservoir-sample an eligible token
+            # without constructing a duplicate list of candidate atoms.
             bucket_limit = bisect.bisect_right(a_costs, max_cost) - 1
-            eligible = []
+            eligible_count = 0
+            chosen = None
             if bucket_limit >= 0:
-                for bucket in a_buckets[:bucket_limit + 1]:
-                    eligible.extend(token for token in bucket if token not in excluded)
-            if eligible:
-                return random.choice(eligible)
+                for bucket_index, bucket in enumerate(a_buckets[:bucket_limit + 1]):
+                    for token in bucket:
+                        if token in excluded:
+                            continue
+                        eligible_count += 1
+                        if random.randrange(eligible_count) == 0:
+                            chosen = (token, a_costs[bucket_index])
+            if chosen is not None:
+                return chosen
             return _pick(a_costs, a_buckets, a_prefix, max_cost)
 
         def _draw_chain(use_hot):
@@ -2234,19 +2282,20 @@ class GPUEngine:
                     )
                     max_cost = remaining - reserve
                     if index in a_position_set:
-                        token = _pick_a_string(max_cost, selected_a_atoms)
-                        if token is not None:
-                            selected_a_atoms.add(token)
+                        picked = _pick_a_string(max_cost, selected_a_atoms)
+                        if picked is not None:
+                            selected_a_atoms.add(picked[0])
                     elif index == hot_position:
-                        token = _pick(hot_costs, hot_buckets, hot_prefix, max_cost)
-                        if token is None:
-                            token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
+                        picked = _pick(hot_costs, hot_buckets, hot_prefix, max_cost)
+                        if picked is None:
+                            picked = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
                     else:
-                        token = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
-                    if token is None:
+                        picked = _pick(valid_costs, valid_buckets, valid_prefix, max_cost)
+                    if picked is None:
                         return None
+                    token, token_cost = picked
                     parts.append(token)
-                    remaining -= cost_by_rule[token]
+                    remaining -= token_cost
                 candidate = ' '.join(parts)
                 if len(candidate.encode('utf-8', errors='surrogateescape')) > MAX_CHAIN_STRING_LEN - 1:
                     return None
@@ -2270,15 +2319,16 @@ class GPUEngine:
                 reserve = (int(depth) - index - 1) * min_sampler_cost
                 max_cost = remaining - reserve
                 if index == hot_position:
-                    token = _pick(sampler_hot_costs, sampler_hot_buckets, sampler_hot_prefix, max_cost)
-                    if token is None:
-                        token = _pick(sampler_costs, sampler_buckets, sampler_prefix, max_cost)
+                    picked = _pick(sampler_hot_costs, sampler_hot_buckets, sampler_hot_prefix, max_cost)
+                    if picked is None:
+                        picked = _pick(sampler_costs, sampler_buckets, sampler_prefix, max_cost)
                 else:
-                    token = _pick(sampler_costs, sampler_buckets, sampler_prefix, max_cost)
-                if token is None:
+                    picked = _pick(sampler_costs, sampler_buckets, sampler_prefix, max_cost)
+                if picked is None:
                     return None
+                token, token_cost = picked
                 parts.append(token)
-                remaining -= cost_by_rule[token]
+                remaining -= token_cost
             candidate = ' '.join(parts)
             if len(candidate.encode('utf-8', errors='surrogateescape')) > MAX_CHAIN_STRING_LEN - 1:
                 return None
@@ -3094,7 +3144,7 @@ class GPUEngine:
             # Flatten only this source pool (hundreds of thousands at most),
             # not the 1M+ generated candidate chains.
             self._last_generated_atomic_rules = collect_atomic_rule_tokens(valid)
-            found_s = set(single_found.keys()) if single_found else set()
+            found_s = single_found if single_found is not None else {}
             hot = []
             for position, rule in enumerate(valid):
                 if position % 4096 == 0 and _kb.poll():
@@ -3111,7 +3161,9 @@ class GPUEngine:
             )
 
             chains = set(valid)
-            valid_set = set(valid)
+            # `chains` already contains every valid atom; a second valid_set
+            # would duplicate the complete atomic pool in Python memory.
+            valid_set = chains
             seed_started = time.perf_counter()
             seed_added = 0
             seed_atoms_added = 0
@@ -3167,7 +3219,7 @@ class GPUEngine:
             if prepared is None or _kb.poll():
                 return list(chains)
             log_info(
-                f"[S2]    Atom-cost buckets prepared once: {len(prepared['cost_by_rule']):,} atoms, "
+                f"[S2]    Atom-cost buckets prepared once: {prepared['valid_count']:,} atoms, "
                 f"{len(prepared['valid_costs']):,} cost classes, "
                 f"elapsed={time.perf_counter() - bucket_started:.2f}s"
             )
@@ -3226,43 +3278,60 @@ class GPUEngine:
             return None
 
         phase_started = time.perf_counter()
-        seed_chains = tuple(seed_chains or ())
-        single_counter = single_counter or Counter()
+        # The caller supplies a replayable list. Keep that list rather than
+        # copying all references into a tuple.
+        seed_chains = seed_chains if seed_chains is not None else ()
+        single_counter = single_counter if single_counter is not None else Counter()
         line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
         with ActivityHeartbeat("[STAGE 2] Preparing GPU-native chain pipeline", interval=1.0,
                                line_mode=line_mode) as activity:
             valid = []
+            # This compact index serves both token validation and explicit-chain
+            # exclusion. It replaces valid_set + explicit_chains Python sets.
+            explicit_index = _OffsetRuleBuffer(
+                initial_capacity=max(256, int(len(rules or ()) / 0.65))
+            )
             for position, rule in enumerate(rules or ()):
                 if position % 4096 == 0:
                     if _kb.poll():
+                        explicit_index.clear()
                         return Counter()
                     activity.set_desc(
                         f"[STAGE 2] Validating source atoms | checked={position:,}/{len(rules):,}"
                     )
-                if HashcatRuleValidator.validate_rule_for_gpu(rule):
+                if HashcatRuleValidator.validate_rule_for_gpu(rule) and explicit_index.add(rule):
                     valid.append(rule)
             if not valid:
+                explicit_index.clear()
                 return Counter()
 
-            valid_set = set(valid)
-            found_s = set(single_counter.keys())
-            hot = [rule for rule in valid if rule in found_s]
+            valid_atom_count = len(valid)
+            # Counter membership is already O(1); set(single_counter.keys()) was
+            # a redundant full copy of every Bloom-positive rule key.
+            hot = [rule for rule in valid if rule in single_counter]
             self._last_generated_atomic_rules = collect_atomic_rule_tokens(valid)
 
-            # Imported explicit seed chains stay compatible with the legacy
-            # source-pool rules: each token must be present in the validated
-            # atomic universe and the complete chain must pass validation.
-            explicit_chains = set(valid)
+            # Imported explicit seed chains stay compatible with the validated
+            # atom universe. Append accepted chains to `valid` only after the
+            # atom-cost model has been prepared, so one final list can be sorted
+            # and evaluated without creating a second decoded string list.
             seed_atoms_added = 0
+            explicit_seed_chains = []
             for position, chain in enumerate(seed_chains):
                 if position % 4096 == 0 and _kb.poll():
+                    explicit_index.clear()
                     return Counter()
                 parts = split_rule_chain(chain)
-                if (len(parts) >= 2 and all(part in valid_set for part in parts)
-                        and HashcatRuleValidator.validate_rule_for_gpu(chain)):
-                    explicit_chains.add(chain)
+                if (len(parts) >= 2 and all(part in explicit_index for part in parts)
+                        and HashcatRuleValidator.validate_rule_for_gpu(chain)
+                        and explicit_index.add(chain)):
+                    if include_explicit:
+                        # Keep only references to accepted source chains; the
+                        # input strings themselves are not copied. Add them to
+                        # the atomic list only after atom-only sampling/prep.
+                        explicit_seed_chains.append(chain)
                     for part in parts:
-                        if part not in found_s and part not in hot and seed_atoms_added < 4096:
+                        if part not in single_counter and part not in hot and seed_atoms_added < 4096:
                             hot.append(part)
                             seed_atoms_added += 1
 
@@ -3284,21 +3353,33 @@ class GPUEngine:
                 a_chain_limit = 8192
             a_chain_atoms = self._select_stage2_a_chain_atoms(
                 valid, single_counter, seed_chains, max_atoms=a_chain_limit,
+                valid_membership=explicit_index,
             )
             prepared = self._build_chain_generation_data(
                 valid, hot, activity=activity, a_chain_atoms=a_chain_atoms,
             )
             if not prepared or _kb.poll():
+                explicit_index.clear()
                 return Counter()
+            explicit_seed_count = len(explicit_seed_chains)
+            if explicit_seed_chains:
+                valid.extend(explicit_seed_chains)
+                explicit_seed_chains.clear()
 
         # All GPU indices refer to exactly this validated, compact atom pool.
         self.prepare_atomic_rule_pool(self._last_generated_atomic_rules)
         result = Counter()
-        if include_explicit and explicit_chains:
-            explicit_list = sorted(explicit_chains)
-            log_info(f"[S2]    GPU evaluation of {len(explicit_list):,} explicit/atomic chains")
+        if include_explicit and valid:
+            # `valid` already contains every unique atomic rule and each accepted
+            # explicit seed chain. Sorting it in place avoids set -> decoded str
+            # list duplication; retain the atom count separately for budgets.
+            valid.sort()
+            log_info(
+                f"[S2]    GPU evaluation of {len(valid):,} explicit/atomic chains "
+                f"({explicit_seed_count:,} imported seed chains)"
+            )
             result.update(self._run_chains_count_only(
-                base_words, explicit_list, "  STAGE 2 EXPLICIT ", _silent,
+                base_words, valid, "  STAGE 2 EXPLICIT ", _silent,
                 _position=_position, _label=_label,
             ))
         else:
@@ -3316,11 +3397,11 @@ class GPUEngine:
                 budget = int(self.params.get(f'CHAIN_GEN_LIMIT_{depth}', 0))
             if budget <= 0:
                 continue
-            budget = min(budget, len(valid) ** depth)
+            budget = min(budget, valid_atom_count ** depth)
             generation_started = time.perf_counter()
             generated = self._generate_stage2_gpu_chains(
                 base_words, depth, budget, prepared,
-                exclude_chains=explicit_chains, stream_id=stream_id, _silent=_silent,
+                exclude_chains=explicit_index, stream_id=stream_id, _silent=_silent,
             )
             if generated is None:
                 log_warn(
@@ -3334,6 +3415,7 @@ class GPUEngine:
                 f"chains in {time.perf_counter() - generation_started:.2f}s"
             )
 
+        explicit_index.clear()
         a_chain_hits = sum(1 for rule in result if contains_a_string_operator(rule))
         log_info(
             f"[S2]    GPU-native Stage 2 complete: {len(result):,} unique Bloom-positive chains; "

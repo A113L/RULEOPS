@@ -111,7 +111,7 @@ def test_stage2_chain_generator_accepts_and_prioritizes_a_string_atoms(monkeypat
     assert chain in generated
     assert chain in seen['existing']
     assert seen['prepared'] is not None
-    assert a_rule in seen['prepared']['cost_by_rule']
+    assert any(a_rule in bucket for bucket in seen['prepared']['all_buckets'])
 
 
 def test_stage2_preserves_composite_atoms_with_nonterminal_a():
@@ -123,9 +123,9 @@ def test_stage2_preserves_composite_atoms_with_nonterminal_a():
         [a_then_x, safe_terminal_a, 'u'], [],
     )
     # Composite A-string atoms are retained in their supplied order.
-    assert a_then_x in prepared['cost_by_rule']
-    assert x_then_a not in prepared['cost_by_rule']
-    assert safe_terminal_a in prepared['cost_by_rule']
+    assert any(a_then_x in bucket for bucket in prepared['all_buckets'])
+    assert not any(x_then_a in bucket for bucket in prepared['all_buckets'])
+    assert any(safe_terminal_a in bucket for bucket in prepared['all_buckets'])
 
 
 def test_stage2_generated_chain_can_place_a_string_before_ordinary_operator(monkeypatch):

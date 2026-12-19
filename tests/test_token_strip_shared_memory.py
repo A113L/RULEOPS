@@ -44,6 +44,16 @@ def test_ordered_pool_progress_uses_completed_range(monkeypatch):
         def update(self, amount):
             progress["updates"].append(amount)
 
+    class FakeAsyncResult:
+        def __init__(self, value):
+            self.value = value
+
+        def ready(self):
+            return True
+
+        def get(self):
+            return self.value
+
     class FakePool:
         def __init__(self, *, initializer, initargs, **_kwargs):
             initializer(*initargs)
@@ -55,12 +65,8 @@ def test_ordered_pool_progress_uses_completed_range(monkeypatch):
             token_strip._worker_close_p0()
             return False
 
-        def imap(self, function, tasks, chunksize=1):
-            assert chunksize == 1
-            # Match multiprocessing.Pool.imap ordering used to make capped
-            # Token-Strip output deterministic across worker scheduling.
-            for task in tasks:
-                yield function(task)
+        def apply_async(self, function, args=()):
+            return FakeAsyncResult(function(*args))
 
         def terminate(self):
             pass
@@ -211,18 +217,116 @@ def test_return_set_mode_avoids_sorted_list_materialization():
     assert as_set == set(as_list)
 
 
-def test_stage0_auto_worker_count_is_bounded(monkeypatch):
+def test_stage0_auto_worker_count_uses_available_affinity_and_cgroup(monkeypatch):
     monkeypatch.setattr(token_strip.mp, "cpu_count", lambda: 64)
-    monkeypatch.setattr(token_strip.os, "sched_getaffinity", lambda _pid: set(range(64)))
+    monkeypatch.setattr(token_strip.os, "sched_getaffinity", lambda _pid: set(range(32)), raising=False)
+    monkeypatch.setattr(token_strip, "_stage0_cgroup_cpu_limit", lambda: 12)
     monkeypatch.setattr(token_strip, "_stage0_available_memory_bytes", lambda: None)
-    monkeypatch.delenv("RULEST_TOKEN_STRIP_AUTO_WORKERS", raising=False)
-    assert token_strip.resolve_token_strip_workers(0) == 8
-    # Explicit worker counts remain user-controlled.
+    # There is no fixed 8-worker cap or stale environment override.
+    monkeypatch.setenv("RULEST_TOKEN_STRIP_AUTO_WORKERS", "2")
+    assert token_strip.resolve_token_strip_workers(0) == 12
+
+
+def test_stage0_auto_worker_count_falls_back_to_cpu_count(monkeypatch):
+    monkeypatch.setattr(token_strip.mp, "cpu_count", lambda: 24)
+    monkeypatch.setattr(
+        token_strip.os, "sched_getaffinity",
+        lambda _pid: (_ for _ in ()).throw(OSError("affinity unavailable")),
+        raising=False,
+    )
+    monkeypatch.setattr(token_strip, "_stage0_cgroup_cpu_limit", lambda: None)
+    monkeypatch.setattr(token_strip, "_stage0_available_memory_bytes", lambda: None)
+    assert token_strip.resolve_token_strip_workers(0) == 24
+
+
+def test_stage0_auto_chunk_size_bounds_total_inflight_words():
+    budget = token_strip._STAGE0_INFLIGHT_WORD_BUDGET
+    for workers in (1, 8, 16, 32, 64, 128, 256, 512):
+        chunk = token_strip.resolve_token_strip_chunk_size(0, workers)
+        assert workers * chunk <= budget
+    assert token_strip.resolve_token_strip_chunk_size(0, 8) == 512
+    assert token_strip.resolve_token_strip_chunk_size(0, 64) == 64
+    assert token_strip.resolve_token_strip_chunk_size(77, 64) == 64
+    assert token_strip.resolve_token_strip_chunk_size(900, 2) == 512
+
+
+
+def test_stage0_worker_count_scales_with_available_ram_without_fixed_cpu_cap(monkeypatch):
+    monkeypatch.setattr(token_strip, "_stage0_available_cpu_count", lambda: 64)
+    monkeypatch.setattr(
+        token_strip, "_stage0_available_memory_bytes",
+        lambda: 6 * token_strip._STAGE0_RAM_PER_WORKER,
+    )
+    assert token_strip.resolve_token_strip_workers(0) == 6
+
+    monkeypatch.setattr(
+        token_strip, "_stage0_available_memory_bytes",
+        lambda: 24 * token_strip._STAGE0_RAM_PER_WORKER,
+    )
+    assert token_strip.resolve_token_strip_workers(0) == 24
+
+def test_stage0_explicit_worker_count_is_preserved(monkeypatch):
+    monkeypatch.setattr(token_strip.mp, "cpu_count", lambda: 64)
     assert token_strip.resolve_token_strip_workers(12) == 12
 
 
-def test_stage0_auto_worker_count_respects_available_ram(monkeypatch):
-    monkeypatch.setattr(token_strip.os, "sched_getaffinity", lambda _pid: set(range(32)))
-    monkeypatch.setattr(token_strip, "_stage0_available_memory_bytes", lambda: 1024 * 1024 * 1024)
-    monkeypatch.delenv("RULEST_TOKEN_STRIP_AUTO_WORKERS", raising=False)
-    assert token_strip.resolve_token_strip_workers(0) == 2
+def test_offset_rule_buffer_deduplicates_exactly_and_serializes_compact_records(monkeypatch):
+    # Force every input onto the same initial hash slot to exercise collision
+    # resolution and byte-for-byte equality rather than relying on hash luck.
+    monkeypatch.setattr(
+        token_strip._OffsetRuleBuffer,
+        "_hash",
+        staticmethod(lambda _raw: 7),
+    )
+    buffer = token_strip._OffsetRuleBuffer(initial_capacity=16)
+    expected = [f"$x{i}" for i in range(80)]
+    for rule in expected:
+        assert buffer.add(rule)
+    for rule in expected:
+        assert not buffer.add(rule)
+    payload = buffer.to_bytes()
+    decoded = list(token_strip._iter_offset_rule_payload(payload))
+    assert decoded == expected
+    # Records contain only a 10-byte header plus encoded bytes, not Python
+    # object/pickle metadata for every rule.
+    assert len(payload) == sum(10 + len(rule.encode("utf-8")) for rule in expected)
+
+
+def test_offset_rule_buffer_supports_membership_iteration_and_clear(monkeypatch):
+    monkeypatch.setattr(
+        token_strip._OffsetRuleBuffer,
+        "_hash",
+        staticmethod(lambda _raw: 3),
+    )
+    buffer = token_strip._OffsetRuleBuffer(initial_capacity=16)
+    expected = ["l", "u", "c", "r", "T0", "$1"]
+    for rule in expected:
+        assert buffer.add(rule)
+    assert list(buffer) == expected
+    assert all(rule in buffer for rule in expected)
+    assert "not-a-rule" not in buffer
+    buffer.clear()
+    assert len(buffer) == 0
+    assert list(buffer) == []
+    assert buffer.add("l")
+
+
+def test_stage0_streams_unique_rules_to_callback_without_global_result_set():
+    targets = ["Hello", "hello", "HELLO", "hElLo", "Hello"]
+    base_words = {"hello"}
+    received = token_strip._OffsetRuleBuffer()
+
+    def collect(rule):
+        return received.add(rule)
+
+    count = token_strip.extract_token_strip_rules(
+        targets,
+        base_words,
+        max_depth=2,
+        min_stem_len=4,
+        workers=2,
+        chunk_size=1,
+        on_rule=collect,
+    )
+    assert count == len(received)
+    assert {"c", "E", "u"}.issubset(received)

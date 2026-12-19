@@ -30,16 +30,43 @@ files with many duplicate rows can have some unused offset capacity.
 
 ## Stage 0
 
-For exact base-word membership, RULEST chooses between two representations.
-On POSIX systems using `fork`, it prefers CPython's native `set[str]` when the
-estimated memory requirement (including a 512 MiB reserve) fits available RAM.
-Workers inherit that set copy-on-write, avoiding per-worker serialization and
-the Python-level fingerprint loop used by the compact table. If memory headroom
-is insufficient, the platform uses `spawn`, or the native-set path cannot be
-built, RULEST uses a compact shared `FlatHashSet64` table. Large Windows
-`spawn` jobs therefore attach to shared-memory descriptors rather than
-receiving a serialized multi-million-entry Python set. Small pre-existing sets
-may also be reused directly.
+For exact base-word membership, the normal shared-wordlist path reuses its
+compact shared ``FlatHashSet64`` index. Workers attach to the same shared-memory
+table, avoiding Python ``set[str]`` expansion and per-worker serialization.
+Callers that deliberately provide a native ``set`` or ``frozenset`` can still
+have that object reused directly. The compact table computes its fingerprint
+in Python, so it trades some lookup throughput for a substantially smaller and
+more predictable memory footprint.
+
+Stage-0 automatic worker selection starts with all CPUs actually available
+to the process: the OS affinity mask, further limited by a cgroup CPU quota
+when one is configured. It does not use the host-wide
+``multiprocessing.cpu_count()`` when a container or job scheduler has granted
+fewer CPUs. Automatic worker count is then bounded by the currently available
+RAM estimate at 512 MiB per worker; this is a dynamic memory budget, not a
+fixed eight-worker ceiling. A larger-memory host can therefore use more than
+eight workers, up to its available CPU count. Explicit
+``--token-strip-workers N`` remains an override.
+
+Each target word now yields candidate rules lazily. Workers do not build
+per-word or per-range Python ``set[str]`` objects: they deduplicate directly
+into a compact byte arena with a uint64 offset index. The aggregate in-flight
+word budget is bounded, the chunk size is reduced as worker count grows, and
+the parent keeps at most one range submitted per worker with a bounded
+``apply_async`` window. This prevents completed packed payloads from
+accumulating behind a slow parent consumer. Capped runs retain ordered
+processing for deterministic prefixes.
+
+The parent stores both Stage-0 single-rule and multi-rule membership in compact
+UTF-8 byte arenas with ``uint64`` hash/offset indexes rather than Python
+``set[str]`` tables. Top-N checks query these indexes directly. After source
+merging, transient deduplication indexes and source pools are cleared as soon
+as their last consumer has finished; rules required by the GPU stages remain
+in the collections those stages actually consume. Collision handling checks
+stored bytes, so deduplication is exact. The implementation remains RAM-only
+and does not use SQLite, temporary files, or disk spill.
+On Windows, the shared-memory descriptor path avoids pickling the full
+wordlist into each spawned worker.
 
 The TARGET list is not packed a second time for Stage 0: workers attach to the
 loader's existing shared byte and offset segments. Pool tasks contain only
@@ -48,8 +75,8 @@ released after Stage 0 completes, before later GPU stages need the RAM.
 
 The compact membership table stores 63-bit FNV fingerprints (the project's
 existing exact-in-practice hash-index representation); as with any finite
-fingerprint table, a hash collision is theoretically possible. The POSIX
-native-set path uses Python's normal exact string equality checks. When a Bloom
+fingerprint table, a hash collision is theoretically possible. Caller-provided
+native sets use Python's normal exact string equality checks. When a Bloom
 filter is explicitly selected instead, false positives can add CPU work, but
 rule-chain verification still checks actual transformations.
 

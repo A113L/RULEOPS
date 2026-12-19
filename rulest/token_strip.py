@@ -16,6 +16,7 @@ import shutil
 import itertools
 import math
 import struct
+import queue
 import multiprocessing as mp
 from multiprocessing.shared_memory import SharedMemory
 from array import array
@@ -927,17 +928,43 @@ def _iter_word_ranges(n_words, chunk_size):
         yield start, min(start + chunk_size, n_words)
 
 
-def _next_ready_result(pending, ordered):
-    """Return the next completed bounded AsyncResult without retaining a task backlog."""
-    if ordered:
-        task, result = pending.pop(0)
-        return task, result.get()
-    while True:
-        for index, (task, result) in enumerate(pending):
-            if result.ready():
-                pending.pop(index)
-                return task, result.get()
-        time.sleep(0.001)
+class _UnorderedResultFeed:
+    """Event-driven completion feed for Stage-0's unbounded (no-cap) path.
+
+    ``Pool.apply_async``'s callback runs in the pool's own result-handler
+    thread the instant a worker's payload is unpickled, so blocking on this
+    queue wakes the parent immediately -- no polling interval, no idle gap
+    between a worker finishing a range and the parent handing it the next
+    one. Only the compact ``(start, stop, packed_bytes)`` payload crosses the
+    queue; no per-word Python copies are introduced here.
+    """
+
+    __slots__ = ("_queue", "_outstanding")
+
+    def __init__(self):
+        self._queue = queue.SimpleQueue()
+        self._outstanding = 0
+
+    def submit(self, pool, task):
+        self._outstanding += 1
+
+        def _on_done(payload, _task=task):
+            self._queue.put((_task, payload, None))
+
+        def _on_error(exc, _task=task):
+            self._queue.put((_task, None, exc))
+
+        pool.apply_async(_process_range_p0, (task,), callback=_on_done, error_callback=_on_error)
+
+    def __bool__(self):
+        return self._outstanding > 0
+
+    def next_ready(self):
+        task, payload, exc = self._queue.get()
+        self._outstanding -= 1
+        if exc is not None:
+            raise exc
+        return task, payload
 
 def _generate_toggle_chain_seeds(max_depth):
     leet_ops = ['sa@','se3','so0','si1','sl1','ss5','ss$','st7','sa4','si!']
@@ -1101,14 +1128,30 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
                 # while the parent is decoding/deduplicating. apply_async with a
                 # bounded pending window provides explicit backpressure without
                 # reducing the number of active CPU workers.
-                pending = []
+                #
+                # Unordered mode (the default, uncapped path) is the one that
+                # must keep every worker saturated, so it is driven off the
+                # Pool's own completion callback via _UnorderedResultFeed
+                # instead of a polling loop: the parent wakes the instant a
+                # result lands and can resubmit immediately, with no idle gap
+                # between a worker finishing a chunk and picking up the next
+                # one. Ordered mode (``max_rules > 0``) must still drain
+                # ranges in strict submission order for a reproducible
+                # early-stop prefix, so it keeps the simple FIFO
+                # ``AsyncResult.get()`` blocking wait -- that path already has
+                # no polling interval, only head-of-line ordering.
+                ordered = max_rules > 0
+                pending = [] if ordered else _UnorderedResultFeed()
 
                 def _submit_one():
                     try:
                         task = next(task_iter)
                     except StopIteration:
                         return False
-                    pending.append((task, pool.apply_async(_process_range_p0, (task,))))
+                    if ordered:
+                        pending.append((task, pool.apply_async(_process_range_p0, (task,))))
+                    else:
+                        pending.submit(pool, task)
                     return True
 
                 for _ in range(max(1, n_workers)):
@@ -1116,7 +1159,11 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
                         break
 
                 while pending:
-                    task, payload = _next_ready_result(pending, ordered=max_rules > 0)
+                    if ordered:
+                        task, result = pending.pop(0)
+                        payload = result.get()
+                    else:
+                        task, payload = pending.next_ready()
                     start, stop = task
                     payload_start, processed_stop, packed_records = payload
                     if payload_start != start or processed_stop < start or processed_stop > stop:

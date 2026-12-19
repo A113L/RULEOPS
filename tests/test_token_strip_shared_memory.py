@@ -65,8 +65,16 @@ def test_ordered_pool_progress_uses_completed_range(monkeypatch):
             token_strip._worker_close_p0()
             return False
 
-        def apply_async(self, function, args=()):
-            return FakeAsyncResult(function(*args))
+        def apply_async(self, function, args=(), callback=None, error_callback=None):
+            try:
+                value = function(*args)
+            except Exception as exc:  # pragma: no cover - defensive, mirrors real Pool
+                if error_callback is not None:
+                    error_callback(exc)
+                raise
+            if callback is not None:
+                callback(value)
+            return FakeAsyncResult(value)
 
         def terminate(self):
             pass

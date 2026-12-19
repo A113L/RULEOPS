@@ -211,18 +211,18 @@ def test_return_set_mode_avoids_sorted_list_materialization():
     assert as_set == set(as_list)
 
 
-def test_stage0_auto_worker_count_is_bounded(monkeypatch):
+def test_stage0_auto_worker_count_uses_full_cpu_count(monkeypatch):
     monkeypatch.setattr(token_strip.mp, "cpu_count", lambda: 64)
-    monkeypatch.setattr(token_strip.os, "sched_getaffinity", lambda _pid: set(range(64)))
-    monkeypatch.setattr(token_strip, "_stage0_available_memory_bytes", lambda: None)
-    monkeypatch.delenv("RULEST_TOKEN_STRIP_AUTO_WORKERS", raising=False)
-    assert token_strip.resolve_token_strip_workers(0) == 8
-    # Explicit worker counts remain user-controlled.
+    # Automatic mode must no longer consult affinity, environment caps or RAM.
+    monkeypatch.setattr(
+        token_strip.os, "sched_getaffinity",
+        lambda _pid: (_ for _ in ()).throw(AssertionError("affinity cap must not be used")),
+        raising=False,
+    )
+    monkeypatch.setenv("RULEST_TOKEN_STRIP_AUTO_WORKERS", "2")
+    assert token_strip.resolve_token_strip_workers(0) == 64
+
+
+def test_stage0_explicit_worker_count_is_preserved(monkeypatch):
+    monkeypatch.setattr(token_strip.mp, "cpu_count", lambda: 64)
     assert token_strip.resolve_token_strip_workers(12) == 12
-
-
-def test_stage0_auto_worker_count_respects_available_ram(monkeypatch):
-    monkeypatch.setattr(token_strip.os, "sched_getaffinity", lambda _pid: set(range(32)))
-    monkeypatch.setattr(token_strip, "_stage0_available_memory_bytes", lambda: 1024 * 1024 * 1024)
-    monkeypatch.delenv("RULEST_TOKEN_STRIP_AUTO_WORKERS", raising=False)
-    assert token_strip.resolve_token_strip_workers(0) == 2

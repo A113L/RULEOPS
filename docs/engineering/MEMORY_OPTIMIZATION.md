@@ -30,16 +30,20 @@ files with many duplicate rows can have some unused offset capacity.
 
 ## Stage 0
 
-For exact base-word membership, RULEST chooses between two representations.
-On POSIX systems using `fork`, it prefers CPython's native `set[str]` when the
-estimated memory requirement (including a 512 MiB reserve) fits available RAM.
-Workers inherit that set copy-on-write, avoiding per-worker serialization and
-the Python-level fingerprint loop used by the compact table. If memory headroom
-is insufficient, the platform uses `spawn`, or the native-set path cannot be
-built, RULEST uses a compact shared `FlatHashSet64` table. Large Windows
-`spawn` jobs therefore attach to shared-memory descriptors rather than
-receiving a serialized multi-million-entry Python set. Small pre-existing sets
-may also be reused directly.
+For exact base-word membership, the normal shared-wordlist path reuses its
+compact shared ``FlatHashSet64`` index. Workers attach to the same shared-memory
+table, avoiding Python ``set[str]`` expansion and per-worker serialization.
+Callers that deliberately provide a native ``set`` or ``frozenset`` can still
+have that object reused directly. The compact table computes its fingerprint
+in Python, so it trades some lookup throughput for a substantially smaller and
+more predictable memory footprint.
+
+Stage-0 automatic worker selection uses the full logical CPU count reported by
+``multiprocessing.cpu_count()``; it is no longer capped at eight or reduced by
+a RAM heuristic. This maximizes CPU parallelism but can increase peak memory
+usage. On memory-constrained systems, pass a smaller explicit
+``--token-strip-workers N`` value. On Windows, the shared-memory descriptor
+path avoids pickling the full wordlist into each spawned worker.
 
 The TARGET list is not packed a second time for Stage 0: workers attach to the
 loader's existing shared byte and offset segments. Pool tasks contain only
@@ -48,8 +52,8 @@ released after Stage 0 completes, before later GPU stages need the RAM.
 
 The compact membership table stores 63-bit FNV fingerprints (the project's
 existing exact-in-practice hash-index representation); as with any finite
-fingerprint table, a hash collision is theoretically possible. The POSIX
-native-set path uses Python's normal exact string equality checks. When a Bloom
+fingerprint table, a hash collision is theoretically possible. Caller-provided
+native sets use Python's normal exact string equality checks. When a Bloom
 filter is explicitly selected instead, false positives can add CPU work, but
 rule-chain verification still checks actual transformations.
 

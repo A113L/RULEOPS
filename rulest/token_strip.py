@@ -37,67 +37,20 @@ from .tokenstrip_hashset import FlatHashSet64
 
 # 0 means no global rule-count cap; positive values remain optional user limits.
 DEFAULT_TOKEN_STRIP_MAX_RULES = 0
-_STAGE0_AUTO_WORKER_CAP = 8
-_STAGE0_RAM_PER_WORKER = 512 * 1024 * 1024
-
-
-def _stage0_available_memory_bytes():
-    """Return a conservative available-memory estimate, honoring cgroups."""
-    cgroup_available = None
-    for limit_path, current_path in (
-        ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
-        ("/sys/fs/cgroup/memory/memory.limit_in_bytes",
-         "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
-    ):
-        try:
-            limit_text = open(limit_path, "r", encoding="ascii").read().strip()
-            current_text = open(current_path, "r", encoding="ascii").read().strip()
-            if limit_text != "max":
-                limit = int(limit_text)
-                current = int(current_text)
-                if 0 < limit < (1 << 60):
-                    cgroup_available = max(0, limit - current)
-                    break
-        except (OSError, ValueError):
-            continue
-
-    system_available = None
-    try:
-        system_available = (
-            int(os.sysconf("SC_AVPHYS_PAGES"))
-            * int(os.sysconf("SC_PAGE_SIZE"))
-        )
-    except (AttributeError, OSError, ValueError):
-        pass
-
-    if cgroup_available is not None and system_available is not None:
-        return min(cgroup_available, system_available)
-    return cgroup_available if cgroup_available is not None else system_available
 
 
 def resolve_token_strip_workers(requested=0):
-    """Resolve Stage-0 workers without oversubscribing RAM on large hosts.
+    """Resolve Stage-0 workers, defaulting to the full logical CPU count.
 
-    An explicit positive value is honored. Automatic mode is capped at eight
-    workers and additionally limited by cgroup-aware available RAM.
+    An explicit positive value is honored. Automatic mode restores the
+    original full-CPU behavior: use multiprocessing.cpu_count() without an
+    additional worker cap or RAM-based reduction. Users on memory-constrained
+    systems can select a lower count with --token-strip-workers.
     """
     requested = int(requested or 0)
     if requested > 0:
         return safe_worker_count(requested)
-
-    try:
-        cpu_count = len(os.sched_getaffinity(0))
-    except (AttributeError, OSError):
-        cpu_count = mp.cpu_count()
-    cap = max(1, int(os.environ.get(
-        "RULEST_TOKEN_STRIP_AUTO_WORKERS", _STAGE0_AUTO_WORKER_CAP
-    )))
-    workers = max(1, min(int(cpu_count or 1), cap))
-    available = _stage0_available_memory_bytes()
-    if available is not None:
-        memory_workers = max(1, int(available // _STAGE0_RAM_PER_WORKER))
-        workers = min(workers, memory_workers)
-    return safe_worker_count(workers)
+    return safe_worker_count(mp.cpu_count() or 1)
 
 
 # ---------------------------------------------------------------------------

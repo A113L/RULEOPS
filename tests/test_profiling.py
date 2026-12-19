@@ -182,10 +182,10 @@ class TestTrackAccumulation:
         """A stage that raises partway through must not silently lose its
         elapsed time -- __exit__ always accumulates before propagating."""
         with pytest.raises(ValueError):
-            with profiler.track("STAGE 3"):
+            with profiler.track("CUSTOM STAGE"):
                 time.sleep(0.01)
                 raise ValueError("boom")
-        rec = profiler._records["STAGE 3"]
+        rec = profiler._records["CUSTOM STAGE"]
         assert rec.calls == 1
         assert rec.seconds > 0.0
 

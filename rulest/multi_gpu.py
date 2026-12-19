@@ -94,8 +94,7 @@ class MultiGPUEngine:
 
     def weighted_split(self, items, kind, min_frac=0.03, engines=None):
         """Split `items` across `engines` (default: self.engines) proportionally
-        to each engine's measured throughput for this work `kind` (words/chains/
-        ga), instead of always slicing evenly. Falls back to an equal split for
+        to each engine's measured throughput for this work `kind` (words/chains/exact/A-payloads), instead of always slicing evenly. Falls back to an equal split for
         any engine we have no measurement for yet, so the very first batch of a
         run is always plain 50/50 (there's nothing to weight by until something
         has actually been timed) and subsequent batches self-correct. Every

@@ -24,7 +24,7 @@ def test_build_command_maps_all_cli_options(tmp_path, monkeypatch):
         "disable_builtin_a_strings": False, "stage_s_a_string_max_rules": 26233,
         "token_strip": True, "token_strip_min_stem": 5, "token_strip_max_prefix": 2,
         "token_strip_max_suffix": 3, "token_strip_min_leet_amb": 4,
-        "token_strip_workers": 6, "token_strip_chunk_size": 10000,
+        "token_strip_workers": 6, "token_strip_chunk_size": 512,
         "select_mode": "greedy", "select_budget": 800,
         "select_budgets": "100,500", "select_cost_alpha": 0.5,
         "exact_recovery": True, "debug": True, "profile": True,

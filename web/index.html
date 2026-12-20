@@ -277,7 +277,7 @@
               <label class="field"><span>Maximum suffix length</span><input type="number" min="0" value="4" id="token_strip_max_suffix"></label>
               <label class="field"><span>Minimum leet ambiguity</span><input type="number" min="0" value="3" id="token_strip_min_leet_amb"></label>
               <label class="field"><span>Worker processes</span><input type="number" min="0" value="0" id="token_strip_workers"><small>0 = auto-detect CPU count.</small></label>
-              <label class="field"><span>Chunk size</span><input type="number" min="0" value="0" id="token_strip_chunk_size"><small>0 = engine default.</small></label>
+              <label class="field"><span>Batch size</span><input type="number" min="0" max="512" value="512" id="token_strip_chunk_size"><small>512 words per worker task (maximum 512); 0 = default 512.</small></label>
               <label class="field"><span>Maximum generated rules (optional)</span><input type="number" min="0" step="10000" value="0" id="token_strip_max_rules"><small>0 = unlimited (default). Set a positive value only to stop Stage 0 after that many unique ordinary rules. A-string insertion is a separate, fixed Stage S family.</small></label>
               <label class="field"><span>Base Bloom size</span><div class="input-suffix"><input type="number" step="1" value="0" id="token_strip_bloom_mb"><b>MB</b></div><small>0 = exact set (default). &gt;0 = Bloom of this size. −1 = auto (Bloom for large bases). FP only costs CPU.</small></label>
             </div>

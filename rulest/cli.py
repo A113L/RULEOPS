@@ -30,7 +30,10 @@ from .a_string_family import (
     DEFAULT_STAGE_S_A_STRING_MAX_RULES,
     load_a_string_payload_file,
 )
-from .token_strip import DEFAULT_TOKEN_STRIP_MAX_RULES, resolve_token_strip_workers
+from .token_strip import (
+    DEFAULT_TOKEN_STRIP_MAX_RULES, resolve_token_strip_workers,
+    resolve_token_strip_chunk_size,
+)
 from .multi_gpu import MultiGPUEngine
 from .minimize import minimize_by_signature
 from .selection import select_rules_by_marginal_coverage
@@ -150,7 +153,8 @@ def main():
     pt.add_argument('--token-strip-min-leet-amb', type=int, default=3)
     pt.add_argument('--token-strip-workers', type=int, default=0,
                     help='Worker processes (0 = all CPUs available through affinity/cgroup limits; positive values set an explicit count).')
-    pt.add_argument('--token-strip-chunk-size', type=int, default=0)
+    pt.add_argument('--token-strip-chunk-size', type=int, default=512,
+                    help='Words per Stage-0 worker task (default 512; values above 512 are clamped).')
     pt.add_argument('--token-strip-max-rules', type=int, default=DEFAULT_TOKEN_STRIP_MAX_RULES, metavar='N',
                     help='Optional maximum unique ordinary Stage-0 Token-Strip rules; 0 (default) means unlimited. A-string candidates are generated separately in Stage S.')
     pt.add_argument('--token-strip-bloom-mb', type=int, default=0,
@@ -380,7 +384,7 @@ def main():
             bloom_desc = 'auto'
         else:
             bloom_desc = f'{bloom_desc}MB'
-        log_info(f"  {bold(cyan('STAGE 0'))}  : {green('enabled')} — CPU exact-match (core+insert)  min-stem={args.token_strip_min_stem}  prefix={args.token_strip_max_prefix}  suffix={args.token_strip_max_suffix}  leet-amb={args.token_strip_min_leet_amb}  workers={resolve_token_strip_workers(args.token_strip_workers)}  bloom={bloom_desc}  {_inj}  {_EXCL}")
+        log_info(f"  {bold(cyan('STAGE 0'))}  : {green('enabled')} — CPU exact-match (core+insert)  min-stem={args.token_strip_min_stem}  prefix={args.token_strip_max_prefix}  suffix={args.token_strip_max_suffix}  leet-amb={args.token_strip_min_leet_amb}  workers={resolve_token_strip_workers(args.token_strip_workers)}  batch={resolve_token_strip_chunk_size(args.token_strip_chunk_size)}  bloom={bloom_desc}  {_inj}  {_EXCL}")
     else:
         log_info(f"  {bold(dim('STAGE 0'))}  : {red('disabled')}")
 

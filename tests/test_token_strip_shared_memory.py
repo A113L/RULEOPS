@@ -229,7 +229,6 @@ def test_stage0_auto_worker_count_uses_available_affinity_and_cgroup(monkeypatch
     monkeypatch.setattr(token_strip.mp, "cpu_count", lambda: 64)
     monkeypatch.setattr(token_strip.os, "sched_getaffinity", lambda _pid: set(range(32)), raising=False)
     monkeypatch.setattr(token_strip, "_stage0_cgroup_cpu_limit", lambda: 12)
-    monkeypatch.setattr(token_strip, "_stage0_available_memory_bytes", lambda: None)
     # There is no fixed 8-worker cap or stale environment override.
     monkeypatch.setenv("RULEST_TOKEN_STRIP_AUTO_WORKERS", "2")
     assert token_strip.resolve_token_strip_workers(0) == 12
@@ -243,35 +242,22 @@ def test_stage0_auto_worker_count_falls_back_to_cpu_count(monkeypatch):
         raising=False,
     )
     monkeypatch.setattr(token_strip, "_stage0_cgroup_cpu_limit", lambda: None)
-    monkeypatch.setattr(token_strip, "_stage0_available_memory_bytes", lambda: None)
     assert token_strip.resolve_token_strip_workers(0) == 24
 
 
-def test_stage0_auto_chunk_size_bounds_total_inflight_words():
-    budget = token_strip._STAGE0_INFLIGHT_WORD_BUDGET
-    for workers in (1, 8, 16, 32, 64, 128, 256, 512):
-        chunk = token_strip.resolve_token_strip_chunk_size(0, workers)
-        assert workers * chunk <= budget
-    assert token_strip.resolve_token_strip_chunk_size(0, 8) == 512
-    assert token_strip.resolve_token_strip_chunk_size(0, 64) == 64
-    assert token_strip.resolve_token_strip_chunk_size(77, 64) == 64
+def test_stage0_batch_defaults_to_512_and_is_clamped():
+    assert token_strip.resolve_token_strip_chunk_size() == 512
+    assert token_strip.resolve_token_strip_chunk_size(0, 64) == 512
+    assert token_strip.resolve_token_strip_chunk_size(512, 64) == 512
+    assert token_strip.resolve_token_strip_chunk_size(77, 64) == 77
     assert token_strip.resolve_token_strip_chunk_size(900, 2) == 512
 
 
 
-def test_stage0_worker_count_scales_with_available_ram_without_fixed_cpu_cap(monkeypatch):
+def test_stage0_worker_count_uses_all_available_cpus_not_a_ram_guess(monkeypatch):
     monkeypatch.setattr(token_strip, "_stage0_available_cpu_count", lambda: 64)
-    monkeypatch.setattr(
-        token_strip, "_stage0_available_memory_bytes",
-        lambda: 6 * token_strip._STAGE0_RAM_PER_WORKER,
-    )
-    assert token_strip.resolve_token_strip_workers(0) == 6
-
-    monkeypatch.setattr(
-        token_strip, "_stage0_available_memory_bytes",
-        lambda: 24 * token_strip._STAGE0_RAM_PER_WORKER,
-    )
-    assert token_strip.resolve_token_strip_workers(0) == 24
+    # RAM heuristics no longer silently reduce the requested full-CPU run.
+    assert token_strip.resolve_token_strip_workers(0) == 64
 
 def test_stage0_explicit_worker_count_is_preserved(monkeypatch):
     monkeypatch.setattr(token_strip.mp, "cpu_count", lambda: 64)
@@ -300,6 +286,20 @@ def test_offset_rule_buffer_deduplicates_exactly_and_serializes_compact_records(
     assert len(payload) == sum(10 + len(rule.encode("utf-8")) for rule in expected)
 
 
+def test_offset_rule_buffer_take_payload_transfers_arena_without_copying():
+    buffer = token_strip._OffsetRuleBuffer()
+    expected = ["l", "u", "c", "r", "T0", "$1"]
+    for rule in expected:
+        buffer.add(rule)
+
+    payload = buffer.take_payload()
+    assert isinstance(payload, bytearray)
+    assert list(token_strip._iter_offset_rule_payload(payload)) == expected
+    assert len(buffer) == 0
+    assert len(buffer._arena) == 0
+    assert buffer.add("l")
+
+
 def test_offset_rule_buffer_supports_membership_iteration_and_clear(monkeypatch):
     monkeypatch.setattr(
         token_strip._OffsetRuleBuffer,
@@ -317,6 +317,57 @@ def test_offset_rule_buffer_supports_membership_iteration_and_clear(monkeypatch)
     assert len(buffer) == 0
     assert list(buffer) == []
     assert buffer.add("l")
+
+
+def test_spawn_stage0_converts_small_python_base_set_to_shared_descriptor(monkeypatch):
+    captured = {}
+
+    class FakeAsyncResult:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+    class CapturingPool:
+        def __init__(self, *, initializer, initargs, **_kwargs):
+            captured["membership_spec"] = initargs[0]
+            initializer(*initargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            token_strip._worker_close_p0()
+            return False
+
+        def apply_async(self, function, args=(), callback=None, error_callback=None):
+            try:
+                value = function(*args)
+            except Exception as exc:
+                if error_callback is not None:
+                    error_callback(exc)
+                raise
+            if callback is not None:
+                callback(value)
+            return FakeAsyncResult(value)
+
+        def terminate(self):
+            pass
+
+    class FakeContext:
+        Pool = CapturingPool
+
+    monkeypatch.setattr(token_strip.mp, "get_context", lambda _method: FakeContext())
+    monkeypatch.setattr(token_strip._kb, "poll", lambda: False)
+
+    result = token_strip.extract_token_strip_rules(
+        ["Hello"], {"hello"}, max_depth=2, min_stem_len=4,
+        workers=1, chunk_size=512, start_method="spawn",
+    )
+
+    assert {"c", "E"}.issubset(set(result))
+    assert captured["membership_spec"][0] == "flat64"
 
 
 def test_stage0_streams_unique_rules_to_callback_without_global_result_set():

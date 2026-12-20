@@ -11,6 +11,7 @@ because every hit is still verified by py_apply_chain).
 """
 import os
 import atexit
+import codecs
 import time
 import shutil
 import itertools
@@ -40,9 +41,7 @@ from .tokenstrip_hashset import FlatHashSet64
 
 # 0 means no global rule-count cap; positive values remain optional user limits.
 DEFAULT_TOKEN_STRIP_MAX_RULES = 0
-_STAGE0_INFLIGHT_WORD_BUDGET = 4096
 _STAGE0_MAX_CHUNK_SIZE = 512
-_STAGE0_RAM_PER_WORKER = 512 * 1024 * 1024
 
 
 def _stage0_cgroup_cpu_limit():
@@ -89,71 +88,25 @@ def _stage0_available_cpu_count():
     return max(1, available)
 
 
-def _stage0_available_memory_bytes():
-    """Return RAM available to Stage 0, honoring cgroup limits when present."""
-    cgroup_available = None
-    for limit_path, current_path in (
-        ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
-        ("/sys/fs/cgroup/memory/memory.limit_in_bytes",
-         "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
-    ):
-        try:
-            with open(limit_path, "r", encoding="ascii") as stream:
-                limit_text = stream.read().strip()
-            with open(current_path, "r", encoding="ascii") as stream:
-                current_text = stream.read().strip()
-            if limit_text != "max":
-                limit = int(limit_text)
-                current = int(current_text)
-                if 0 < limit < (1 << 60):
-                    cgroup_available = max(0, limit - current)
-                    break
-        except (OSError, ValueError):
-            continue
-
-    system_available = None
-    try:
-        system_available = (
-            int(os.sysconf("SC_AVPHYS_PAGES"))
-            * int(os.sysconf("SC_PAGE_SIZE"))
-        )
-    except (AttributeError, OSError, ValueError):
-        pass
-
-    if cgroup_available is not None and system_available is not None:
-        return min(cgroup_available, system_available)
-    return cgroup_available if cgroup_available is not None else system_available
-
-
 def resolve_token_strip_workers(requested=0):
-    """Use all CPUs that fit the current RAM budget; no fixed worker cap.
+    """Use every CPU available through affinity/cgroup limits by default.
 
-    Explicit positive values remain honored. Automatic mode is limited by the
-    process CPU affinity/cgroup quota and by a per-worker RAM estimate. A
-    larger-memory host can therefore use more workers without a hard ceiling.
+    The worker count is not reduced by a guessed RAM-per-process allowance:
+    Stage 0 keeps its large inputs in shared memory and bounds work to one
+    512-word task per worker. Explicit positive values remain honored.
     """
     requested = int(requested or 0)
     if requested > 0:
         return safe_worker_count(requested)
-
-    cpu_workers = _stage0_available_cpu_count()
-    available = _stage0_available_memory_bytes()
-    if available is not None:
-        memory_workers = max(1, int(available // _STAGE0_RAM_PER_WORKER))
-        cpu_workers = min(cpu_workers, memory_workers)
-    return safe_worker_count(cpu_workers)
+    return safe_worker_count(_stage0_available_cpu_count())
 
 
-def resolve_token_strip_chunk_size(requested, workers):
-    """Bound aggregate worker-local candidate work while retaining CPU parallelism."""
+def resolve_token_strip_chunk_size(requested=0, workers=None):
+    """Use 512 words per worker task by default, with a hard 512-word ceiling."""
     requested = int(requested or 0)
-    worker_count = max(1, int(workers or 1))
-    aggregate_budget = max(1, _STAGE0_INFLIGHT_WORD_BUDGET // worker_count)
-    if requested > 0:
-        # An explicit value is an upper bound, not permission to multiply the
-        # aggregate in-flight word/result budget by the worker count.
-        return max(1, min(requested, _STAGE0_MAX_CHUNK_SIZE, aggregate_budget))
-    return max(1, min(_STAGE0_MAX_CHUNK_SIZE, aggregate_budget))
+    if requested <= 0:
+        return _STAGE0_MAX_CHUNK_SIZE
+    return max(1, min(requested, _STAGE0_MAX_CHUNK_SIZE))
 
 
 # ---------------------------------------------------------------------------
@@ -491,40 +444,79 @@ class PackedWordBuffer:
     )
 
     def __init__(self, words):
-        offsets = array("Q", [0])
-        if offsets.itemsize != 8:
+        word_count = len(words)
+        if array("Q").itemsize != 8:
             raise RuntimeError("PackedWordBuffer requires 64-bit unsigned offsets")
 
-        packed = bytearray()
-        word_count = len(words)
+        # First pass sizes the exact segments. The previous implementation
+        # built both a full Python bytearray and a full array('Q'), then copied
+        # both into SharedMemory. That created a second corpus-sized transient
+        # allocation in the parent immediately before workers started.
+        byte_length = 0
         for index, word in enumerate(words):
             if not isinstance(word, str):
                 raise TypeError(
                     f"target word at index {index} is {type(word).__name__}, expected str"
                 )
-            packed.extend(word.encode("utf-8"))
-            offsets.append(len(packed))
+            byte_length += len(word.encode("utf-8"))
 
         self.word_count = word_count
-        self.byte_length = len(packed)
+        self.byte_length = byte_length
         self.encoding = "utf-8"
         self._owner = True
         self._closed = False
-        self.data_shm = SharedMemory(create=True, size=max(1, self.byte_length))
+        self.data_shm = SharedMemory(create=True, size=max(1, byte_length))
         self.offsets_shm = None
+        self._offsets = None
+        offsets_view = None
+        data_view = None
         try:
-            self.offsets_shm = SharedMemory(create=True, size=len(offsets) * offsets.itemsize)
-            if packed:
-                self.data_shm.buf[:self.byte_length] = packed
-            self.offsets_shm.buf[:len(offsets) * offsets.itemsize] = offsets.tobytes()
-            self._offsets = self.offsets_shm.buf.cast("Q")
+            self.offsets_shm = SharedMemory(create=True, size=(word_count + 1) * 8)
+            offsets_view = self.offsets_shm.buf.cast("Q")
+            data_view = memoryview(self.data_shm.buf)
+            position = 0
+            offsets_view[0] = 0
+            actual_count = 0
+            for index, word in enumerate(words):
+                if not isinstance(word, str):
+                    raise TypeError(
+                        f"target word at index {index} is {type(word).__name__}, expected str"
+                    )
+                encoded = word.encode("utf-8")
+                end = position + len(encoded)
+                if encoded:
+                    data_view[position:end] = encoded
+                position = end
+                actual_count += 1
+                offsets_view[actual_count] = position
+            if actual_count != word_count or position != byte_length:
+                raise RuntimeError("Target words changed while being packed into shared memory")
+            self._offsets = offsets_view
+            offsets_view = None  # retained by the instance until close()
         except Exception:
+            if offsets_view is not None:
+                try:
+                    offsets_view.release()
+                except Exception:
+                    pass
+            if self._offsets is not None:
+                try:
+                    self._offsets.release()
+                except Exception:
+                    pass
+                self._offsets = None
             if self.offsets_shm is not None:
                 self.offsets_shm.close()
                 self.offsets_shm.unlink()
             self.data_shm.close()
             self.data_shm.unlink()
             raise
+        finally:
+            if data_view is not None:
+                try:
+                    data_view.release()
+                except Exception:
+                    pass
 
     @classmethod
     def from_file(cls, path, *, lowercase=False, encoding="utf-8"):
@@ -637,7 +629,10 @@ class PackedWordBuffer:
             raise IndexError("packed word index out of range")
         start = self._offsets[index]
         end = self._offsets[index + 1]
-        return self.data_shm.buf[start:end].tobytes().decode(self.encoding)
+        # Decode directly from the shared-memory view. Calling tobytes() first
+        # made a second per-word byte object that lived alongside the decoded
+        # Python string for the duration of rule extraction.
+        return codecs.decode(self.data_shm.buf[start:end], self.encoding)
 
     def __getitem__(self, index):
         if isinstance(index, slice):
@@ -795,7 +790,7 @@ class _OffsetRuleBuffer:
             end = offset + length
             if end > total:
                 raise ValueError("Truncated Stage-0 offset arena record")
-            yield bytes(memoryview(arena)[offset:end]).decode("utf-8")
+            yield codecs.decode(memoryview(arena)[offset:end], "utf-8")
             offset = end
 
     def __contains__(self, rule):
@@ -830,7 +825,7 @@ class _OffsetRuleBuffer:
         if stored_hash != fingerprint or stored_len != len(raw):
             return False
         start = offset + self._HEADER.size
-        return self._arena[start:start + stored_len] == raw
+        return memoryview(self._arena)[start:start + stored_len] == raw
 
     def _insert_without_resize(self, raw, fingerprint):
         slot = fingerprint & self._mask
@@ -875,8 +870,22 @@ class _OffsetRuleBuffer:
         return self._insert_without_resize(raw, fingerprint)
 
     def to_bytes(self):
-        """Return the compact record stream; the hash index is not serialized."""
+        """Return a compact immutable record stream (copying the arena)."""
         return bytes(self._arena)
+
+    def take_payload(self):
+        """Transfer the arena to the result path without making a second copy.
+
+        The worker no longer needs its local hash index once the range is
+        complete. Detaching the bytearray releases that index before the
+        multiprocessing result queue serializes the payload.
+        """
+        payload = self._arena
+        self._arena = bytearray()
+        self._slots = array("Q", bytes(16 * 8))
+        self._mask = 15
+        self._count = 0
+        return payload
 
 
 def _iter_offset_rule_payload(payload):
@@ -894,7 +903,7 @@ def _iter_offset_rule_payload(payload):
         end = offset + length
         if end > total:
             raise ValueError("Truncated Stage-0 worker result record")
-        yield bytes(view[offset:end]).decode("utf-8")
+        yield codecs.decode(view[offset:end], "utf-8")
         offset = end
 
 
@@ -919,7 +928,7 @@ def _process_range_p0(word_range):
         ):
             found.add(rule)
         processed_stop = index + 1
-    return start, processed_stop, found.to_bytes()
+    return start, processed_stop, found.take_payload()
 
 
 def _iter_word_ranges(n_words, chunk_size):
@@ -1012,16 +1021,18 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
     """
     if max_depth <= 0:
         max_depth = MAX_HASHCAT_CHAIN
-    n_workers = resolve_token_strip_workers(workers)
     n_words = len(target_words)
+    # Do not start idle processes for tiny target lists: each useful worker
+    # receives one 512-word batch, with no worker-side busy-wait loop.
+    n_workers = min(resolve_token_strip_workers(workers), max(1, n_words))
     max_rules = max(0, int(max_rules))
     if n_words == 0:
         return 0 if on_rule is not None else (set() if return_set else [])
     if start_method is None:
         start_method = "fork" if hasattr(os, "fork") else "spawn"
     # Workers yield candidates lazily into a compact byte/offset deduplicator.
-    # Keep one bounded range in flight per worker and scale the range size down
-    # as parallelism rises, limiting the amount of unconsumed result data.
+    # Keep exactly one bounded 512-word range in flight per worker. The parent
+    # consumes results through a blocking queue, so no polling/busy-pool is used.
     chunk_size = resolve_token_strip_chunk_size(chunk_size, n_workers)
 
     # Prefer the loader's compact shared membership index for SharedWordList.
@@ -1036,8 +1047,8 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
     membership_owned = False
     membership = None
 
-    if (bloom_mb == 0 and isinstance(base_set, (set, frozenset))
-            and (start_method == "fork" or len(base_set) <= 100_000)):
+    if (bloom_mb == 0 and start_method == "fork"
+            and isinstance(base_set, (set, frozenset))):
         membership = base_set
         mode_str = f"Python exact set ({len(membership):,} words)"
     else:
@@ -1069,7 +1080,7 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
     n_tasks = (n_words + chunk_size - 1) // chunk_size
     log_info(
         f"[S0]    Workers: {bold(str(n_workers))}  |  "
-        f"ranges: {bold(f'{n_tasks:,}')} × up to {chunk_size:,} words"
+        f"ranges: {bold(f'{n_tasks:,}')} × up to {chunk_size:,} words/worker"
     )
     ncols = shutil.get_terminal_size((80, 24)).columns
 

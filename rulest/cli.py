@@ -158,7 +158,7 @@ def main():
     pt.add_argument('--token-strip-chunk-size', type=int, default=512,
                     help='Words per Stage-0 CPU worker task (default 512; values above 512 are clamped).')
     pt.add_argument('--token-strip-backend', choices=('gpu', 'auto', 'cpu'), default='gpu',
-                    help='Stage 0 backend: gpu (default; require native OpenCL generation), auto (GPU-native with CPU fallback on initialization failure), or cpu (CPU-only reference path). GPU emits rule candidates; CPU validates positive records.')
+                    help='Stage 0 backend: gpu (default; OpenCL generation + exact verification + global dedup), auto (GPU-native with CPU fallback on initialization failure), or cpu (CPU-only reference path). CPU replays unique GPU records for final parity.')
     pt.add_argument('--token-strip-gpu-batch', type=int, default=32768, metavar='N',
                     help='TARGET words per Stage-0 native OpenCL generation batch (default 32768; clamped to 1..65536; output buffer retries smaller batches on overflow).')
     pt.add_argument('--token-strip-local-size', type=int, choices=(16, 32, 64, 128), default=32, metavar='N',
@@ -399,7 +399,7 @@ def main():
         s0_workers = resolve_token_strip_workers(args.token_strip_workers) if args.token_strip_backend == "cpu" else 0
         s0_cpu_batch = resolve_token_strip_chunk_size(args.token_strip_chunk_size) if args.token_strip_backend == "cpu" else 0
         s0_profile_path = getattr(args, "stage0_profile_path", None) or ("auto" if getattr(args, "stage0_profile", False) else None)
-        log_info(f"  {bold(cyan('STAGE 0'))}  : {green('enabled')} — {('CPU exact-match' if args.token_strip_backend == 'cpu' else 'GPU-native candidate generation + CPU positive-record validation')}  min-stem={args.token_strip_min_stem}  prefix={args.token_strip_max_prefix}  suffix={args.token_strip_max_suffix}  leet-amb={args.token_strip_min_leet_amb}  workers={s0_workers}  cpu-batch={s0_cpu_batch}  bloom={bloom_desc}  backend={args.token_strip_backend}  gpu-batch={args.token_strip_gpu_batch:,}  local-size={args.token_strip_local_size}  profile={'on' if s0_profile_path else 'off'}  {_inj}  {_EXCL}")
+        log_info(f"  {bold(cyan('STAGE 0'))}  : {green('enabled')} — {('CPU exact-match' if args.token_strip_backend == 'cpu' else 'GPU-native generation + exact GPU verification/dedup + CPU reference parity')}  min-stem={args.token_strip_min_stem}  prefix={args.token_strip_max_prefix}  suffix={args.token_strip_max_suffix}  leet-amb={args.token_strip_min_leet_amb}  workers={s0_workers}  cpu-batch={s0_cpu_batch}  bloom={bloom_desc}  backend={args.token_strip_backend}  gpu-batch={args.token_strip_gpu_batch:,}  local-size={args.token_strip_local_size}  profile={'on' if s0_profile_path else 'off'}  {_inj}  {_EXCL}")
     else:
         log_info(f"  {bold(dim('STAGE 0'))}  : {red('disabled')}")
 

@@ -302,3 +302,47 @@ def test_gpu_native_record_handler_keeps_unprofiled_path_fast_and_profiled_path_
     assert stats["gpu_records_semantically_valid"] == 1
     assert stats["gpu_records_unique_accepted"] == 1
     assert stats["gpu_record_apply_chain_ms"] >= 0.0
+
+
+def test_gpu_native_verifies_candidates_and_exactly_deduplicates_rule_bytes():
+    from rulest.stage0_gpu_native import Stage0GPUNative, _STAGE0_NATIVE_KERNEL
+
+    assert "stage0_chain_matches" in _STAGE0_NATIVE_KERNEL
+    assert "if (!stage0_chain_matches(stem, stem_len, chain, chain_len, expected, expected_len))" in _STAGE0_NATIVE_KERNEL
+    assert "dedup_arena" in _STAGE0_NATIVE_KERNEL
+    assert "dedup_arena[arena_offset + 1U + i] != chain[i]" in _STAGE0_NATIVE_KERNEL
+    assert "dedup_hash_hi" not in _STAGE0_NATIVE_KERNEL
+    assert "dedup_hash_aux" not in _STAGE0_NATIVE_KERNEL
+    assert "stats[8]" in _STAGE0_NATIVE_KERNEL  # detailed hot-path atomics are opt-in
+    assert Stage0GPUNative.DEFAULT_DEDUP_ARENA_BYTES == 128 * 1024 * 1024
+    assert Stage0GPUNative.MAX_DEDUP_VRAM_BYTES <= 144 * 1024 * 1024
+    assert (Stage0GPUNative.DEFAULT_DEDUP_SLOTS * 4
+            + Stage0GPUNative.DEFAULT_DEDUP_ARENA_BYTES + 8
+            <= Stage0GPUNative.MAX_DEDUP_VRAM_BYTES + 8)
+
+
+def test_gpu_native_delete_edge_verification_uses_same_trimmed_target_as_cpu():
+    from rulest.common import py_apply_chain
+    from pathlib import Path
+
+    # The delete-edge modes deliberately search TARGET[1:] / TARGET[:-1],
+    # while the emitted chain retains the '[' / ']' operator.
+    left_target = "Xexample"
+    right_target = "exampleX"
+    assert py_apply_chain("[", left_target) == left_target[1:]
+    assert py_apply_chain("]", right_target) == right_target[:-1]
+
+    source = (Path(__file__).parents[1] / "rulest" / "token_strip.py").read_text(encoding="utf-8")
+    assert "target = target[1:]" in source
+    assert "target = target[:-1]" in source
+
+
+def test_gpu_native_profile_atomics_are_disabled_without_profile_mode():
+    from rulest.stage0_gpu_native import Stage0GPUNative, _STAGE0_NATIVE_KERNEL
+
+    assert Stage0GPUNative.DEDUP_STATS_COUNT == 9
+    assert "inline void stage0_stat_inc" in _STAGE0_NATIVE_KERNEL
+    assert "if (stats[8]) atomic_inc(&stats[index]);" in _STAGE0_NATIVE_KERNEL
+    assert "stats_host[8] = 1 if self.profiling else 0" in Path(__file__).parents[1].joinpath(
+        "rulest", "stage0_gpu_native.py"
+    ).read_text(encoding="utf-8")

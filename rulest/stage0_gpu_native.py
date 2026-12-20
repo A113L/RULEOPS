@@ -1,10 +1,10 @@
 """GPU-native Stage-0 Token-Strip candidate generation.
 
-The OpenCL kernels perform the Stage-0 inverse-transform search and emit
-compact (target index, target mode, BASE stem, rule chain) records.  Python is
-kept out of the candidate-generation hot path; it validates and deduplicates
-only records emitted by the GPU.  A tiny CPU fallback handles words whose
-Unicode semantics are not implemented by the Latin-1/ASCII kernel.
+The OpenCL kernels perform the Stage-0 inverse-transform search, replay each
+candidate chain against its TARGET bytes, and globally deduplicate exact rule
+bytes in a bounded VRAM arena before emitting compact records. Python performs
+reference-interpreter parity checks only for unique device-verified records. A
+tiny CPU fallback handles words outside the kernel's ASCII/length domain.
 """
 from __future__ import annotations
 
@@ -72,9 +72,263 @@ inline int base_contains(__private const uchar *word, uint length,
     }
     return 0;
 }
-inline void set_fallback(volatile __global uint *flags, uint tid) {
-    atomic_or(&flags[tid >> 5], 1U << (tid & 31U));
+inline uint stage0_hash32(__private const uchar *bytes, uint length) {
+    uint h = 2166136261U;
+    for (uint i = 0; i < length; ++i) {
+        h ^= (uint)bytes[i];
+        h *= 16777619U;
+    }
+    /* Final avalanche makes the second fingerprint independent of the FNV-64
+       table selector for practical candidate sets. */
+    h ^= h >> 16; h *= 0x7feb352dU;
+    h ^= h >> 15; h *= 0x846ca68bU;
+    h ^= h >> 16;
+    return h;
 }
+inline uint digit36_ascii(uchar c) {
+    if (c >= '0' && c <= '9') return (uint)(c - '0');
+    if (c >= 'A' && c <= 'Z') return (uint)(c - 'A' + 10);
+    return 0xFFFFFFFFU;
+}
+inline uchar toggle_ascii(uchar c) {
+    if (c >= 'a' && c <= 'z') return (uchar)(c - 32);
+    if (c >= 'A' && c <= 'Z') return (uchar)(c + 32);
+    return c;
+}
+
+/* Exact byte interpreter for the restricted operator vocabulary emitted by
+   Stage 0. A candidate is written to the output buffer only when this
+   interpreter reproduces the original TARGET bytes. */
+inline int stage0_chain_matches(__private const uchar *stem, uint stem_len,
+                                __private const uchar *chain, uint chain_len,
+                                __global const uchar *expected, uint expected_len) {
+    #define STAGE0_APPLY_MAX (MAX_WORD_LEN * 2)
+    if (stem_len > MAX_WORD_LEN || expected_len > MAX_WORD_LEN) return 0;
+    uchar word[STAGE0_APPLY_MAX];
+    uint length = stem_len;
+    for (uint i = 0; i < length; ++i) word[i] = stem[i];
+    uint pos = 0;
+    uint op_count = 0;
+    while (pos < chain_len) {
+        uchar op = chain[pos++];
+        if (op == ' ') continue;
+        if (++op_count > 31U) return 0;
+        if (op == 'l') {
+            for (uint i = 0; i < length; ++i) word[i] = lower_ascii(word[i]);
+        } else if (op == 'u') {
+            for (uint i = 0; i < length; ++i) word[i] = upper_ascii(word[i]);
+        } else if (op == 'c') {
+            if (length) word[0] = upper_ascii(word[0]);
+            for (uint i = 1; i < length; ++i) word[i] = lower_ascii(word[i]);
+        } else if (op == 'C') {
+            if (length) word[0] = lower_ascii(word[0]);
+            for (uint i = 1; i < length; ++i) word[i] = upper_ascii(word[i]);
+        } else if (op == 't') {
+            for (uint i = 0; i < length; ++i) word[i] = toggle_ascii(word[i]);
+        } else if (op == 'E') {
+            int capitalize = 1;
+            for (uint i = 0; i < length; ++i) {
+                uchar c = word[i];
+                if (capitalize) word[i] = upper_ascii(c);
+                else word[i] = lower_ascii(c);
+                capitalize = (c == (uchar)' ');
+            }
+        } else if (op == 'T') {
+            if (pos >= chain_len) return 0;
+            uint index = digit36_ascii(chain[pos++]);
+            if (index < length) word[index] = toggle_ascii(word[index]);
+        } else if (op == 'r') {
+            for (uint i = 0; i < length / 2U; ++i) {
+                uchar c = word[i]; word[i] = word[length - 1U - i]; word[length - 1U - i] = c;
+            }
+        } else if (op == '[') {
+            if (length) {
+                for (uint i = 1; i < length; ++i) word[i - 1U] = word[i];
+                --length;
+            }
+        } else if (op == ']') {
+            if (length) --length;
+        } else if (op == 'd' || op == 'f') {
+            if (length * 2U > STAGE0_APPLY_MAX) return 0;
+            uint original = length;
+            for (uint i = 0; i < original; ++i)
+                word[original + i] = (op == 'd') ? word[i] : word[original - 1U - i];
+            length = original * 2U;
+        } else if (op == '^') {
+            if (pos >= chain_len || length >= STAGE0_APPLY_MAX) return 0;
+            uchar c = chain[pos++];
+            for (uint i = length; i > 0; --i) word[i] = word[i - 1U];
+            word[0] = c; ++length;
+        } else if (op == '$') {
+            if (pos >= chain_len || length >= STAGE0_APPLY_MAX) return 0;
+            word[length++] = chain[pos++];
+        } else if (op == 's') {
+            if (pos + 1U >= chain_len) return 0;
+            uchar from = chain[pos++], to = chain[pos++];
+            for (uint i = 0; i < length; ++i) if (word[i] == from) word[i] = to;
+        } else if (op == 'i') {
+            if (pos + 1U >= chain_len) return 0;
+            uint index = digit36_ascii(chain[pos++]);
+            uchar c = chain[pos++];
+            if (index <= length && length < STAGE0_APPLY_MAX) {
+                for (uint i = length; i > index; --i) word[i] = word[i - 1U];
+                word[index] = c; ++length;
+            }
+        } else {
+            return 0;
+        }
+    }
+    if (length != expected_len) return 0;
+    for (uint i = 0; i < length; ++i) if (word[i] != expected[i]) return 0;
+    return 1;
+    #undef STAGE0_APPLY_MAX
+}
+
+inline void write_stage0_record(__global uchar *output, uint offset,
+                                uint target_index, uchar target_mode,
+                                __private const uchar *stem, uint stem_len,
+                                __private const uchar *chain, uint chain_len) {
+    output[offset + 0] = (uchar)(target_index & 255U);
+    output[offset + 1] = (uchar)((target_index >> 8) & 255U);
+    output[offset + 2] = (uchar)((target_index >> 16) & 255U);
+    output[offset + 3] = (uchar)((target_index >> 24) & 255U);
+    output[offset + 4] = target_mode;
+    output[offset + 5] = (uchar)(stem_len & 255U);
+    output[offset + 6] = (uchar)((stem_len >> 8) & 255U);
+    output[offset + 7] = (uchar)(chain_len & 255U);
+    output[offset + 8] = (uchar)((chain_len >> 8) & 255U);
+    output[offset + 9] = 0;
+    for (uint i = 0; i < stem_len; ++i) output[offset + 10U + i] = stem[i];
+    for (uint i = 0; i < chain_len; ++i) output[offset + 10U + stem_len + i] = chain[i];
+}
+
+inline void stage0_stat_inc(volatile __global uint *stats, uint index) {
+    if (stats[8]) atomic_inc(&stats[index]);
+}
+
+inline void emit_record(
+    volatile __global uint *cursor, volatile __global uint *overflow,
+    __global uchar *output, uint output_capacity,
+    uint target_index, uchar target_mode,
+    __private const uchar *stem, uint stem_len,
+    __private const uchar *chain, uint chain_len,
+    __global const uchar *expected, uint expected_len,
+    volatile __global uint *dedup_tags, __global uchar *dedup_arena,
+    uint dedup_arena_capacity, volatile __global uint *dedup_arena_cursor,
+    uint dedup_mask, volatile __global uint *dedup_disabled,
+    volatile __global uint *stats) {
+    stage0_stat_inc(stats, 0); /* candidate records presented for exact checking */
+    if (!stage0_chain_matches(stem, stem_len, chain, chain_len, expected, expected_len)) {
+        stage0_stat_inc(stats, 1);
+        return;
+    }
+    stage0_stat_inc(stats, 2); /* exact GPU verification succeeded */
+    uint need = 10U + stem_len + chain_len;
+    uint dedup_off = atomic_add(dedup_disabled, 0U);
+    if (!dedup_off) {
+        uint h = stage0_hash32(chain, chain_len);
+        uint slot = h & dedup_mask;
+        int use_raw = 0;
+        int table_saturated = 0;
+        for (uint probe = 0; probe <= dedup_mask; ++probe) {
+            stage0_stat_inc(stats, 6);
+            uint value = atomic_add(&dedup_tags[slot], 0U);
+            uint spins = 0U;
+            while (value == 0xFFFFFFFFU && spins < 512U) {
+                value = atomic_add(&dedup_tags[slot], 0U);
+                ++spins;
+            }
+            if (value == 0xFFFFFFFFU) { use_raw = 1; break; }
+            if (value == 0U) {
+                uint prior = atomic_cmpxchg(&dedup_tags[slot], 0U, 0xFFFFFFFFU);
+                if (prior == 0U) {
+                    uint output_offset = atomic_add(cursor, need);
+                    if (output_offset > output_capacity || need > output_capacity - output_offset) {
+                        atomic_or(overflow, 1U);
+                        stage0_stat_inc(stats, 7);
+                        atomic_xchg(dedup_disabled, 1U);
+                        atomic_xchg(&dedup_tags[slot], 0U);
+                        return;
+                    }
+                    uint arena_need = chain_len + 1U;
+                    uint arena_offset = atomic_add(dedup_arena_cursor, arena_need);
+                    if (arena_offset > dedup_arena_capacity ||
+                        arena_need > dedup_arena_capacity - arena_offset) {
+                        /* Keep correctness if the run exceeds the bounded GPU
+                           dedup arena: emit raw verified records for CPU set
+                           deduplication from this point onward. */
+                        atomic_xchg(dedup_disabled, 1U);
+                        atomic_xchg(&dedup_tags[slot], 0U);
+                        write_stage0_record(output, output_offset, target_index, target_mode,
+                                            stem, stem_len, chain, chain_len);
+                        stage0_stat_inc(stats, 5);
+                        stage0_stat_inc(stats, 4);
+                        return;
+                    }
+                    dedup_arena[arena_offset] = (uchar)chain_len;
+                    for (uint i = 0; i < chain_len; ++i)
+                        dedup_arena[arena_offset + 1U + i] = chain[i];
+                    mem_fence(CLK_GLOBAL_MEM_FENCE);
+                    write_stage0_record(output, output_offset, target_index, target_mode,
+                                        stem, stem_len, chain, chain_len);
+                    /* Publish only after the exact bytes are in the arena. */
+                    atomic_xchg(&dedup_tags[slot], arena_offset + 1U);
+                    stage0_stat_inc(stats, 4);
+                    return;
+                }
+                value = prior;
+                spins = 0U;
+                while (value == 0xFFFFFFFFU && spins < 512U) {
+                    value = atomic_add(&dedup_tags[slot], 0U);
+                    ++spins;
+                }
+                if (value == 0xFFFFFFFFU) { use_raw = 1; break; }
+            }
+            if (value != 0U && value != 0xFFFFFFFFU) {
+                mem_fence(CLK_GLOBAL_MEM_FENCE);
+                uint arena_offset = value - 1U;
+                uint stored_len = (uint)dedup_arena[arena_offset];
+                int same = stored_len == chain_len;
+                if (same) {
+                    for (uint i = 0; i < chain_len; ++i) {
+                        if (dedup_arena[arena_offset + 1U + i] != chain[i]) {
+                            same = 0;
+                            break;
+                        }
+                    }
+                }
+                if (same) {
+                    stage0_stat_inc(stats, 3);
+                    return;
+                }
+            }
+            slot = (slot + 1U) & dedup_mask;
+        }
+        if (!use_raw) {
+            table_saturated = 1;
+            use_raw = 1;
+        }
+        if (use_raw) {
+            if (table_saturated) atomic_xchg(dedup_disabled, 1U);
+            stage0_stat_inc(stats, 5);
+        }
+    } else {
+        stage0_stat_inc(stats, 5);
+    }
+
+    /* Dedup has been disabled (or saturated). Keep correctness by returning
+       verified records to the host; its exact Python set handles duplicates. */
+    uint output_offset = atomic_add(cursor, need);
+    if (output_offset > output_capacity || need > output_capacity - output_offset) {
+        atomic_or(overflow, 1U);
+        stage0_stat_inc(stats, 7);
+        return;
+    }
+    write_stage0_record(output, output_offset, target_index, target_mode,
+                        stem, stem_len, chain, chain_len);
+    stage0_stat_inc(stats, 4);
+}
+
 inline void append_token(__private uchar *out, __private uint *length,
                          uchar a, uchar b, uchar c, uint n) {
     if (*length && *length < MAX_RULE_BYTES) out[(*length)++] = (uchar)' ';
@@ -92,31 +346,6 @@ inline void append_tokens(__private uchar *out, __private uint *length,
         for (uint j = 0; j < n; ++j) out[(*length)++] = tokens[i * 3U + j];
     }
 }
-inline void emit_record(volatile __global uint *cursor,
-                        volatile __global uint *overflow,
-                        __global uchar *output, uint output_capacity,
-                        uint target_index, uchar target_mode,
-                        __private const uchar *stem, uint stem_len,
-                        __private const uchar *chain, uint chain_len) {
-    uint need = 10U + stem_len + chain_len;
-    uint offset = atomic_add(cursor, need);
-    if (offset > output_capacity || need > output_capacity - offset) {
-        atomic_or(overflow, 1U);
-        return;
-    }
-    output[offset + 0] = (uchar)(target_index & 255U);
-    output[offset + 1] = (uchar)((target_index >> 8) & 255U);
-    output[offset + 2] = (uchar)((target_index >> 16) & 255U);
-    output[offset + 3] = (uchar)((target_index >> 24) & 255U);
-    output[offset + 4] = target_mode;
-    output[offset + 5] = (uchar)(stem_len & 255U);
-    output[offset + 6] = (uchar)((stem_len >> 8) & 255U);
-    output[offset + 7] = (uchar)(chain_len & 255U);
-    output[offset + 8] = (uchar)((chain_len >> 8) & 255U);
-    output[offset + 9] = 0;
-    for (uint i = 0; i < stem_len; ++i) output[offset + 10U + i] = stem[i];
-    for (uint i = 0; i < chain_len; ++i) output[offset + 10U + stem_len + i] = chain[i];
-}
 inline int token_group_nonempty(__private const uchar *lens, uint count) {
     for (uint i = 0; i < count; ++i) if (lens[i]) return 1;
     return 0;
@@ -124,6 +353,7 @@ inline int token_group_nonempty(__private const uchar *lens, uint count) {
 inline void emit_chain_orders(
     uint target_index, uchar target_mode,
     __private const uchar *stem, uint stem_len,
+    __global const uchar *expected, uint expected_len,
     __private const uchar *lead, uint lead_len,
     __private const uchar *case_tokens, __private const uchar *case_lens, uint case_count,
     __private const uchar *leet_tokens, __private const uchar *leet_lens, uint leet_count,
@@ -131,7 +361,11 @@ inline void emit_chain_orders(
     __private const uchar *suf_tokens, __private const uchar *suf_lens, uint suf_count,
     uint max_depth,
     volatile __global uint *cursor, volatile __global uint *overflow,
-    __global uchar *output, uint output_capacity) {
+    __global uchar *output, uint output_capacity,
+    volatile __global uint *dedup_tags, __global uchar *dedup_arena,
+    uint dedup_arena_capacity, volatile __global uint *dedup_arena_cursor,
+    uint dedup_mask, volatile __global uint *dedup_disabled,
+    volatile __global uint *stats) {
     int has_case = token_group_nonempty(case_lens, case_count);
     int has_leet = token_group_nonempty(leet_lens, leet_count);
     int has_pre = token_group_nonempty(pre_lens, pre_count);
@@ -161,7 +395,9 @@ inline void emit_chain_orders(
         append_tokens(chain, &n, suf_tokens, suf_lens, suf_count);
         if (!n || n > MAX_RULE_BYTES) continue;
         emit_record(cursor, overflow, output, output_capacity, target_index, target_mode,
-                    stem, stem_len, chain, n);
+                    stem, stem_len, chain, n, expected, expected_len,
+                    dedup_tags, dedup_arena, dedup_arena_capacity, dedup_arena_cursor, dedup_mask,
+                    dedup_disabled, stats);
     }
 }
 
@@ -313,13 +549,18 @@ inline uint make_leet_tokens(__private const uchar *mid, uint length, uint combo
 
 inline void decode_and_emit(__global const uchar *bytes, int mid_start, int mid_end,
                             int reverse_mid, int target_mode, uint target_index,
+                            __global const uchar *expected, uint expected_len,
                             __private const uchar *pre_chars, uint pre_count,
                             __private const uchar *suf_chars, uint suf_count,
                             __private const uchar *lead, uint lead_len,
                             uint min_stem_len, uint max_ambiguous, uint max_depth,
                             __global const ulong *base_table, uint base_mask,
                             volatile __global uint *cursor, volatile __global uint *overflow,
-                            __global uchar *output, uint output_capacity) {
+                            __global uchar *output, uint output_capacity,
+                            volatile __global uint *dedup_tags, __global uchar *dedup_arena,
+                            uint dedup_arena_capacity, volatile __global uint *dedup_arena_cursor,
+                            uint dedup_mask, volatile __global uint *dedup_disabled,
+                            volatile __global uint *stats) {
     uint length = (uint)(mid_end - mid_start);
     if (length < min_stem_len || length > MAX_WORD_LEN) return;
     uchar mid[MAX_WORD_LEN];
@@ -347,13 +588,15 @@ inline void decode_and_emit(__global const uchar *bytes, int mid_start, int mid_
             uint case_count = case_counts[case_variant];
             if (case_count + leet_count + pre_count + suf_count + lead_len > max_depth) continue;
             emit_chain_orders(target_index, (uchar)target_mode, stem, length,
-                              lead, lead_len,
+                              expected, expected_len, lead, lead_len,
                               case_tokens + case_variant * MAX_CASE_TOKENS * 3U,
                               case_lens + case_variant * MAX_CASE_TOKENS, case_count,
                               leet_tokens, leet_lens, leet_count,
                               pre_tokens, pre_lens, pre_count,
                               suf_tokens, suf_lens, suf_count, max_depth,
-                              cursor, overflow, output, output_capacity);
+                              cursor, overflow, output, output_capacity,
+                              dedup_tags, dedup_arena, dedup_arena_capacity, dedup_arena_cursor, dedup_mask,
+                              dedup_disabled, stats);
         }
     }
 }
@@ -365,6 +608,10 @@ inline void scan_boundaries(__global const uchar *bytes, int start, int end,
                             __global const ulong *base_table, uint base_mask,
                             volatile __global uint *cursor, volatile __global uint *overflow,
                             __global uchar *output, uint output_capacity,
+                            volatile __global uint *dedup_tags, __global uchar *dedup_arena,
+                            uint dedup_arena_capacity, volatile __global uint *dedup_arena_cursor,
+                            uint dedup_mask, volatile __global uint *dedup_disabled,
+                            volatile __global uint *stats,
                             int alpha_bounds, uint lane, uint lanes) {
     int length = end - start;
     uint suffix_span = max_suf + 1U;
@@ -390,10 +637,11 @@ inline void scan_boundaries(__global const uchar *bytes, int start, int end,
         for (uint i = 0; i < pre; ++i) p[i] = bytes[start + (int)i];
         for (uint i = 0; i < suf; ++i) s[i] = bytes[end - (int)suf + (int)i];
         decode_and_emit(bytes, a, b, reverse_mid, target_mode,
-                        target_index, p, pre, s, suf, lead, lead_len,
+                        target_index, bytes + start, (uint)length, p, pre, s, suf, lead, lead_len,
                         min_stem_len, max_ambiguous, max_depth,
                         base_table, base_mask, cursor, overflow, output,
-                        output_capacity);
+                        output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity, dedup_arena_cursor,
+                        dedup_mask, dedup_disabled, stats);
     }
 }
 
@@ -403,6 +651,10 @@ inline void scan_numeric_boundaries(__global const uchar *bytes, int start, int 
                                     __global const ulong *base_table, uint base_mask,
                                     volatile __global uint *cursor, volatile __global uint *overflow,
                                     __global uchar *output, uint output_capacity,
+                                    volatile __global uint *dedup_tags, __global uchar *dedup_arena,
+                                    uint dedup_arena_capacity, volatile __global uint *dedup_arena_cursor,
+                                    uint dedup_mask, volatile __global uint *dedup_disabled,
+                                    volatile __global uint *stats,
                                     uint lane, uint lanes) {
     int length = end - start;
     uint suffix_span = max_suf + 1U;
@@ -440,18 +692,32 @@ inline void scan_numeric_boundaries(__global const uchar *bytes, int start, int 
                 append_token(chain, &clen, '$', bytes[end - (int)suf + (int)i], 0, 2);
             if (clen && (pre + suf) <= max_depth)
                 emit_record(cursor, overflow, output, output_capacity,
-                            target_index, 0, stem, n, chain, clen);
+                            target_index, 0, stem, n, chain, clen,
+                            bytes + start, (uint)length,
+                            dedup_tags, dedup_arena, dedup_arena_capacity, dedup_arena_cursor, dedup_mask,
+                            dedup_disabled, stats);
         }
     }
+}
+
+inline void set_fallback(volatile __global uint *flags, uint target_index) {
+    atomic_or(&flags[target_index >> 5U], 1U << (target_index & 31U));
 }
 
 inline void emit_simple(__private const uchar *stem, uint stem_len,
                         __private const uchar *chain, uint chain_len,
                         uint target_index, uchar target_mode,
+                        __global const uchar *expected, uint expected_len,
                         volatile __global uint *cursor, volatile __global uint *overflow,
-                        __global uchar *output, uint output_capacity) {
+                        __global uchar *output, uint output_capacity,
+                        volatile __global uint *dedup_tags, __global uchar *dedup_arena,
+                        uint dedup_arena_capacity, volatile __global uint *dedup_arena_cursor,
+                        uint dedup_mask, volatile __global uint *dedup_disabled,
+                        volatile __global uint *stats) {
     emit_record(cursor, overflow, output, output_capacity, target_index, target_mode,
-                stem, stem_len, chain, chain_len);
+                stem, stem_len, chain, chain_len, expected, expected_len,
+                dedup_tags, dedup_arena, dedup_arena_capacity, dedup_arena_cursor, dedup_mask,
+                dedup_disabled, stats);
 }
 
 __kernel void stage0_native_generate(
@@ -461,6 +727,10 @@ __kernel void stage0_native_generate(
     __global const ulong *base_table, uint base_mask,
     volatile __global uint *output_cursor, volatile __global uint *overflow,
     __global uchar *output, uint output_capacity,
+    volatile __global uint *dedup_tags, __global uchar *dedup_arena,
+    uint dedup_arena_capacity, volatile __global uint *dedup_arena_cursor,
+    uint dedup_mask, volatile __global uint *dedup_disabled,
+    volatile __global uint *stats,
     volatile __global uint *fallback_flags) {
     uint tid = get_global_id(0);
     if (tid >= batch_count) return;
@@ -502,29 +772,31 @@ __kernel void stage0_native_generate(
         scan_numeric_boundaries(word_bytes, start, end, target_index,
                                 max_prefix, max_suffix, min_stem_len, max_depth,
                                 1, base_table, base_mask, output_cursor, overflow,
-                                output, output_capacity, lane, lanes);
+                                output, output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity, dedup_arena_cursor,
+                                dedup_mask, dedup_disabled, stats, lane, lanes);
         if (alpha>=min_stem_len)
-            scan_boundaries(word_bytes,start,end,0,target_index,max_prefix,max_suffix,min_stem_len,max_ambiguous,max_depth,0,no_lead,0,base_table,base_mask,output_cursor,overflow,output,output_capacity,0,lane,lanes);
+            scan_boundaries(word_bytes,start,end,0,target_index,max_prefix,max_suffix,min_stem_len,max_ambiguous,max_depth,0,no_lead,0,base_table,base_mask,output_cursor,overflow,output,output_capacity,dedup_tags,dedup_arena,dedup_arena_capacity,dedup_arena_cursor,dedup_mask,dedup_disabled,stats,0,lane,lanes);
     } else {
-        scan_boundaries(word_bytes,start,end,0,target_index,max_prefix,max_suffix,min_stem_len,max_ambiguous,max_depth,0,no_lead,0,base_table,base_mask,output_cursor,overflow,output,output_capacity,0,lane,lanes);
+        scan_boundaries(word_bytes,start,end,0,target_index,max_prefix,max_suffix,min_stem_len,max_ambiguous,max_depth,0,no_lead,0,base_table,base_mask,output_cursor,overflow,output,output_capacity,dedup_tags,dedup_arena,dedup_arena_capacity,dedup_arena_cursor,dedup_mask,dedup_disabled,stats,0,lane,lanes);
         if (digits>0) {
             scan_numeric_boundaries(word_bytes, start, end, target_index,
                                     max_prefix, max_suffix, min_stem_len, max_depth,
                                     1, base_table, base_mask, output_cursor, overflow,
-                                    output, output_capacity, lane, lanes);
+                                    output, output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity, dedup_arena_cursor,
+                                dedup_mask, dedup_disabled, stats, lane, lanes);
         }
     }
 
     if (max_depth>=2U) {
         /* Reverse mode: lead operator r, boundaries are taken from original. */
         uchar rlead[1]={'r'};
-        scan_boundaries(word_bytes,start,end,0,target_index,max_prefix,max_suffix,min_stem_len,max_ambiguous,max_depth,1,rlead,1,base_table,base_mask,output_cursor,overflow,output,output_capacity,0,lane,lanes);
+        scan_boundaries(word_bytes,start,end,0,target_index,max_prefix,max_suffix,min_stem_len,max_ambiguous,max_depth,1,rlead,1,base_table,base_mask,output_cursor,overflow,output,output_capacity,dedup_tags,dedup_arena,dedup_arena_capacity,dedup_arena_cursor,dedup_mask,dedup_disabled,stats,0,lane,lanes);
 
         /* Delete-first and delete-last modes search the trimmed TARGET. */
         if (length>1) {
             uchar leftlead[1]={'['}, rightlead[1]={']'};
-            scan_boundaries(word_bytes,start+1,end,1,target_index,max_prefix,max_suffix,min_stem_len,max_ambiguous,max_depth,0,leftlead,1,base_table,base_mask,output_cursor,overflow,output,output_capacity,0,lane,lanes);
-            scan_boundaries(word_bytes,start,end-1,2,target_index,max_prefix,max_suffix,min_stem_len,max_ambiguous,max_depth,0,rightlead,1,base_table,base_mask,output_cursor,overflow,output,output_capacity,0,lane,lanes);
+            scan_boundaries(word_bytes,start+1,end,1,target_index,max_prefix,max_suffix,min_stem_len,max_ambiguous,max_depth,0,leftlead,1,base_table,base_mask,output_cursor,overflow,output,output_capacity,dedup_tags,dedup_arena,dedup_arena_capacity,dedup_arena_cursor,dedup_mask,dedup_disabled,stats,0,lane,lanes);
+            scan_boundaries(word_bytes,start,end-1,2,target_index,max_prefix,max_suffix,min_stem_len,max_ambiguous,max_depth,0,rightlead,1,base_table,base_mask,output_cursor,overflow,output,output_capacity,dedup_tags,dedup_arena,dedup_arena_capacity,dedup_arena_cursor,dedup_mask,dedup_disabled,stats,0,lane,lanes);
         }
     }
 
@@ -535,8 +807,10 @@ __kernel void stage0_native_generate(
             for(int i=0;i<n;++i){stem[i]=word_bytes[start+i];if(word_bytes[start+i]!=word_bytes[start+n+i])dup=0;if(word_bytes[start+i]!=word_bytes[end-1-i])fold=0;}
             if ((dup||fold) && base_contains(stem,(uint)n,base_table,base_mask)) {
                 uchar d[1]={'d'}, f[1]={'f'};
-                if(dup)emit_simple(stem,(uint)n,d,1,target_index,0,output_cursor,overflow,output,output_capacity);
-                if(fold)emit_simple(stem,(uint)n,f,1,target_index,0,output_cursor,overflow,output,output_capacity);
+                if(dup)emit_simple(stem,(uint)n,d,1,target_index,0,word_bytes+start,(uint)length,
+                    output_cursor,overflow,output,output_capacity,dedup_tags,dedup_arena,dedup_arena_capacity,dedup_arena_cursor,dedup_mask,dedup_disabled,stats);
+                if(fold)emit_simple(stem,(uint)n,f,1,target_index,0,word_bytes+start,(uint)length,
+                    output_cursor,overflow,output,output_capacity,dedup_tags,dedup_arena,dedup_arena_capacity,dedup_arena_cursor,dedup_mask,dedup_disabled,stats);
             }
         }
     }
@@ -549,7 +823,8 @@ __kernel void stage0_native_generate(
             for(int p=start;p<end;++p)if(p!=start+a)stem[n++]=word_bytes[p];
             if(base_contains(stem,n,base_table,base_mask)){
                 uchar chain[4]={'i',(uchar)('0'+a),word_bytes[start+a]};
-                emit_simple(stem,n,chain,3,target_index,0,output_cursor,overflow,output,output_capacity);
+                emit_simple(stem,n,chain,3,target_index,0,word_bytes+start,(uint)length,
+                    output_cursor,overflow,output,output_capacity,dedup_tags,dedup_arena,dedup_arena_capacity,dedup_arena_cursor,dedup_mask,dedup_disabled,stats);
             }
         }
         if(max_depth>=3U && length-2 >= (int)min_stem_len){
@@ -568,7 +843,8 @@ __kernel void stage0_native_generate(
                     uchar chain[8];uint clen=0;
                     append_token(chain,&clen,'i',(uchar)('0'+a),word_bytes[start+(int)a],3);
                     append_token(chain,&clen,'i',(uchar)('0'+(b+1U)),word_bytes[start+(int)b],3);
-                    emit_simple(stem,n,chain,clen,target_index,0,output_cursor,overflow,output,output_capacity);
+                    emit_simple(stem,n,chain,clen,target_index,0,word_bytes+start,(uint)length,
+                        output_cursor,overflow,output,output_capacity,dedup_tags,dedup_arena,dedup_arena_capacity,dedup_arena_cursor,dedup_mask,dedup_disabled,stats);
                 }
             }
         }
@@ -584,6 +860,10 @@ class Stage0GPUNative:
     DEFAULT_OUTPUT_BYTES = 16 * 1024 * 1024
     MAX_OUTPUT_BYTES = 256 * 1024 * 1024
     MAX_KERNEL_DEPTH = 32
+    DEFAULT_DEDUP_SLOTS = 1 << 22
+    DEFAULT_DEDUP_ARENA_BYTES = 128 * 1024 * 1024
+    MAX_DEDUP_VRAM_BYTES = 144 * 1024 * 1024
+    DEDUP_STATS_COUNT = 9
 
     def __init__(self, device_spec=None, *, profiling=False, local_size=32):
         import pyopencl as cl
@@ -602,6 +882,15 @@ class Stage0GPUNative:
         self._batch_buffer_sizes = {}
         self._batch_buffer_allocations = 0
         self._batch_buffer_reuses = 0
+        self._dedup_tags_buf = None
+        self._dedup_arena_buf = None
+        self._dedup_arena_cursor_buf = None
+        self._dedup_disabled_buf = None
+        self._dedup_slots = 0
+        self._dedup_arena_capacity = 0
+        self._dedup_initialized = False
+        self._dedup_disabled_host = False
+        self.dedup_init_ms = 0.0
         self.requested_local_size = max(1, int(local_size or 32))
         self.local_size = self.requested_local_size
         try:
@@ -663,6 +952,14 @@ class Stage0GPUNative:
             try: self._base_buf.release()
             except Exception: pass
             self._base_buf = None
+        for name in ("_dedup_tags_buf", "_dedup_arena_buf",
+                     "_dedup_arena_cursor_buf", "_dedup_disabled_buf"):
+            obj = getattr(self, name, None)
+            if obj is not None:
+                try: obj.release()
+                except Exception: pass
+                setattr(self, name, None)
+        self._dedup_initialized = False
         for obj in self._batch_buffers.values():
             try: obj.release()
             except Exception: pass
@@ -695,6 +992,91 @@ class Stage0GPUNative:
         self._base_key = key
         return int(membership.mask)
 
+    def _ensure_dedup_buffers(self):
+        """Allocate exact byte-comparison GPU deduplication within a 144 MiB budget.
+
+        The table stores a 32-bit arena offset (zero means empty); collisions
+        are resolved by comparing the complete rule bytes in the arena. This
+        is exact deduplication, not a probabilistic fingerprint. If allocation
+        or capacity is exhausted, the kernel switches to raw verified records
+        and the host set remains the lossless fallback.
+        """
+        if self._dedup_tags_buf is not None:
+            return
+        slots = self.DEFAULT_DEDUP_SLOTS
+        budget = min(self.MAX_DEDUP_VRAM_BYTES, max(32 * 1024 * 1024, int(self.global_mem * 0.02)))
+        min_arena = 8 * 1024 * 1024
+        while slots > (1 << 18) and (slots * 4 + min_arena + 8) > budget:
+            slots >>= 1
+        table_bytes = slots * 4
+        arena_capacity = min(
+            self.DEFAULT_DEDUP_ARENA_BYTES,
+            self.max_alloc,
+            max(0, budget - table_bytes - 8),
+        )
+        arena_capacity = (arena_capacity // (1024 * 1024)) * (1024 * 1024)
+        if arena_capacity < min_arena:
+            raise MemoryError("Insufficient VRAM budget for exact Stage-0 deduplication")
+
+        mf = self.cl.mem_flags
+        # Driver allocation can fail due to fragmentation even when reported
+        # global free memory is sufficient; progressively shrink the arena.
+        while arena_capacity >= min_arena:
+            allocated = []
+            try:
+                tags = self.cl.Buffer(self.context, mf.READ_WRITE, size=table_bytes)
+                allocated.append(tags)
+                arena = self.cl.Buffer(self.context, mf.READ_WRITE, size=arena_capacity)
+                allocated.append(arena)
+                arena_cursor = self.cl.Buffer(self.context, mf.READ_WRITE, size=4)
+                allocated.append(arena_cursor)
+                disabled = self.cl.Buffer(self.context, mf.READ_WRITE, size=4)
+                allocated.append(disabled)
+                self._dedup_tags_buf = tags
+                self._dedup_arena_buf = arena
+                self._dedup_arena_cursor_buf = arena_cursor
+                self._dedup_disabled_buf = disabled
+                self._dedup_slots = slots
+                self._dedup_arena_capacity = arena_capacity
+                self._dedup_initialized = False
+                return
+            except Exception:
+                for obj in reversed(allocated):
+                    try:
+                        obj.release()
+                    except Exception:
+                        pass
+                arena_capacity //= 2
+                arena_capacity = (arena_capacity // (1024 * 1024)) * (1024 * 1024)
+        raise MemoryError("Unable to allocate bounded Stage-0 exact dedup buffers")
+
+    def _reset_dedup(self, *, disabled=False):
+        """Clear the exact chain index and reset its arena cursor."""
+        self._ensure_dedup_buffers()
+        zero = np.uint32(0)
+        one = np.uint32(1 if disabled else 0)
+        events = [
+            self.cl.enqueue_fill_buffer(self.queue, self._dedup_tags_buf, zero, 0, self._dedup_slots * 4),
+            self.cl.enqueue_fill_buffer(self.queue, self._dedup_arena_cursor_buf, zero, 0, 4),
+            self.cl.enqueue_fill_buffer(self.queue, self._dedup_disabled_buf, one, 0, 4),
+        ]
+        for event in events:
+            event.wait()
+        self._dedup_initialized = True
+        self._dedup_disabled_host = bool(disabled)
+
+    def begin_run(self):
+        """Reset persistent GPU dedup state for one complete Stage-0 pass."""
+        started = time.perf_counter()
+        self._reset_dedup(disabled=False)
+        self.dedup_init_ms = (time.perf_counter() - started) * 1000.0
+
+    def disable_dedup_for_retry(self):
+        """Disable persistent dedup after an output overflow, preserving results."""
+        if not self._dedup_initialized:
+            return
+        self._reset_dedup(disabled=True)
+
     @staticmethod
     def _wordlist_parts(words):
         if not (hasattr(words, "_data_shm") and hasattr(words, "_offsets") and
@@ -705,9 +1087,9 @@ class Stage0GPUNative:
     def _ensure_batch_buffer(self, name, flags, required_size, *, round_allocation=True):
         """Reuse a device batch buffer until the requested capacity grows.
 
-        Stage 0 processes thousands of similarly-sized batches. Recreating six
+        Stage 0 processes thousands of similarly-sized batches. Recreating
         OpenCL allocations per batch was unnecessary driver overhead; buffers
-        are now retained for the lifetime of this short-lived Stage-0 context.
+        are retained for the lifetime of this short-lived Stage-0 context.
         """
         required_size = max(4, int(required_size))
         current = self._batch_buffers.get(name)
@@ -768,6 +1150,9 @@ class Stage0GPUNative:
                             "h2d_offsets_bytes": 0},
             }
         base_mask = self._ensure_base(membership)
+        self._ensure_dedup_buffers()
+        if not self._dedup_initialized:
+            self.begin_run()
         prepare_started = time.perf_counter()
         byte_start = int(offsets[start])
         byte_end = int(offsets[stop])
@@ -815,10 +1200,30 @@ class Stage0GPUNative:
             fallback_buf, _ = self._ensure_batch_buffer(
                 "fallback", mf.READ_WRITE, fallback_words.nbytes,
             )
+            stats_host = np.zeros(self.DEDUP_STATS_COUNT, dtype=np.uint32)
+            stats_host[8] = 1 if self.profiling else 0
+            arena_cursor_host = np.empty(1, dtype=np.uint32) if self.profiling else None
+            dedup_disabled_host = np.empty(1, dtype=np.uint32) if self.profiling else None
+            stats_buf, _ = self._ensure_batch_buffer(
+                "stats", mf.READ_WRITE, stats_host.nbytes, round_allocation=False,
+            )
             profile["buffer_alloc_ms"] = (time.perf_counter() - alloc_started) * 1000.0
             profile["buffer_allocations_total"] = self._batch_buffer_allocations - allocations_before
             profile["buffer_reuses_total"] = self._batch_buffer_reuses - reuses_before
-            profile["device_buffer_bytes"] = int(sum(self._batch_buffer_sizes.values()))
+            profile["batch_buffer_bytes"] = int(sum(self._batch_buffer_sizes.values()))
+            profile["dedup_table_bytes"] = int(self._dedup_slots * 4)
+            profile["dedup_arena_capacity_bytes"] = int(self._dedup_arena_capacity)
+            profile["dedup_control_bytes"] = 8
+            profile["dedup_buffers_bytes"] = (
+                profile["dedup_table_bytes"] + profile["dedup_arena_capacity_bytes"]
+                + profile["dedup_control_bytes"]
+            )
+            profile["dedup_slots"] = int(self._dedup_slots)
+            profile["base_buffer_bytes"] = int(self.base_upload_bytes)
+            profile["device_buffer_bytes"] = (
+                profile["batch_buffer_bytes"] + profile["dedup_buffers_bytes"]
+                + profile["base_buffer_bytes"]
+            )
 
             enqueue_started = time.perf_counter()
             word_upload = cl.enqueue_copy(
@@ -833,17 +1238,23 @@ class Stage0GPUNative:
             fallback_zero = cl.enqueue_fill_buffer(
                 self.queue, fallback_buf, zero_pattern, 0, fallback_words.nbytes,
             )
+            stats_upload = cl.enqueue_copy(
+                self.queue, stats_buf, stats_host, is_blocking=False,
+            )
             self.kernel.set_args(
                 word_buf, offsets_buf, np.uint32(batch_count), np.uint32(start),
                 np.uint32(min_stem_len), np.uint32(max_prefix), np.uint32(max_suffix),
                 np.uint32(max_ambiguous), np.uint32(max_depth), self._base_buf,
                 np.uint32(base_mask), cursor_buf, overflow_buf, output_buf,
-                np.uint32(capacity), fallback_buf,
+                np.uint32(capacity), self._dedup_tags_buf, self._dedup_arena_buf,
+                np.uint32(self._dedup_arena_capacity), self._dedup_arena_cursor_buf,
+                np.uint32(self._dedup_slots - 1), self._dedup_disabled_buf, stats_buf, fallback_buf,
             )
             kernel_event = cl.enqueue_nd_range_kernel(
                 self.queue, self.kernel,
                 (batch_count, self.local_size), (1, self.local_size),
-                wait_for=[word_upload, offsets_upload, cursor_zero, overflow_zero, fallback_zero],
+                wait_for=[word_upload, offsets_upload, cursor_zero, overflow_zero,
+                          fallback_zero, stats_upload],
             )
             cursor = np.empty(1, dtype=np.uint32)
             overflow = np.empty(1, dtype=np.uint32)
@@ -857,6 +1268,22 @@ class Stage0GPUNative:
                 self.queue, fallback_words, fallback_buf, is_blocking=False,
                 wait_for=[kernel_event],
             )
+            stats_event = None
+            arena_cursor_event = None
+            dedup_disabled_event = None
+            if self.profiling:
+                stats_event = cl.enqueue_copy(
+                    self.queue, stats_host, stats_buf, is_blocking=False,
+                    wait_for=[kernel_event],
+                )
+                arena_cursor_event = cl.enqueue_copy(
+                    self.queue, arena_cursor_host, self._dedup_arena_cursor_buf,
+                    is_blocking=False, wait_for=[kernel_event],
+                )
+                dedup_disabled_event = cl.enqueue_copy(
+                    self.queue, dedup_disabled_host, self._dedup_disabled_buf,
+                    is_blocking=False, wait_for=[kernel_event],
+                )
             profile["enqueue_ms"] = (time.perf_counter() - enqueue_started) * 1000.0
             profile["submit_wall_ms"] = (time.perf_counter() - total_started) * 1000.0
             return {
@@ -867,10 +1294,14 @@ class Stage0GPUNative:
                 "word_buf": word_buf, "offsets_buf": offsets_buf,
                 "cursor_buf": cursor_buf, "overflow_buf": overflow_buf,
                 "output_buf": output_buf, "fallback_buf": fallback_buf,
+                "stats_host": stats_host, "stats_buf": stats_buf,
                 "word_upload": word_upload, "offsets_upload": offsets_upload,
                 "kernel_event": kernel_event, "cursor_event": cursor_event,
                 "overflow_event": overflow_event, "fallback_event": fallback_event,
-                "profile": profile,
+                "stats_event": stats_event, "arena_cursor_host": arena_cursor_host,
+                "arena_cursor_event": arena_cursor_event,
+                "dedup_disabled_host": dedup_disabled_host,
+                "dedup_disabled_event": dedup_disabled_event, "profile": profile,
             }
         except Exception:
             try: self.queue.finish()
@@ -888,10 +1319,20 @@ class Stage0GPUNative:
         try:
             control_started = time.perf_counter()
             pending["fallback_event"].wait()
+            if pending["stats_event"] is not None:
+                pending["stats_event"].wait()
+            if pending["arena_cursor_event"] is not None:
+                pending["arena_cursor_event"].wait()
+            if pending["dedup_disabled_event"] is not None:
+                pending["dedup_disabled_event"].wait()
             profile["control_wait_wall_ms"] = (time.perf_counter() - control_started) * 1000.0
             used = int(pending["cursor"][0])
             overflowed = bool(pending["overflow"][0]) or used > int(pending["capacity"])
             if overflowed:
+                # The failed batch output is discarded and retried. Clear the
+                # cross-batch exact-rule index and disable device dedup so no
+                # already-inserted chain can suppress a retry result.
+                self.disable_dedup_for_retry()
                 raise BufferError(
                     f"Stage-0 GPU output buffer overflow ({used:,} > {pending['capacity']:,} bytes)"
                 )
@@ -914,10 +1355,32 @@ class Stage0GPUNative:
             profile["cursor_readback_ms"] = self._event_ms(pending["cursor_event"])
             profile["overflow_readback_ms"] = self._event_ms(pending["overflow_event"])
             profile["fallback_readback_ms"] = self._event_ms(pending["fallback_event"])
+            profile["stats_readback_ms"] = self._event_ms(pending["stats_event"])
+            profile["dedup_arena_cursor_readback_ms"] = self._event_ms(pending["arena_cursor_event"])
+            profile["dedup_disabled_readback_ms"] = self._event_ms(pending["dedup_disabled_event"])
+            profile["dedup_arena_used_bytes"] = (
+                int(pending["arena_cursor_host"][0])
+                if pending["arena_cursor_host"] is not None else 0
+            )
+            profile["dedup_arena_capacity_bytes"] = int(self._dedup_arena_capacity)
             profile["control_readback_ms"] = max(
                 profile["cursor_readback_ms"], profile["overflow_readback_ms"],
-                profile["fallback_readback_ms"],
+                profile["fallback_readback_ms"], profile["stats_readback_ms"],
+                profile["dedup_arena_cursor_readback_ms"], profile["dedup_disabled_readback_ms"],
             )
+            stats = pending["stats_host"]
+            for i, name in enumerate((
+                "gpu_candidates_seen", "gpu_verify_rejected", "gpu_verified_candidates",
+                "gpu_dedup_duplicates", "gpu_records_emitted", "gpu_dedup_fallback",
+                "gpu_dedup_probes", "gpu_output_overflows",
+            )):
+                profile[name] = int(stats[i])
+            profile["dedup_disabled"] = bool(
+                self._dedup_disabled_host
+                or (pending["dedup_disabled_host"] is not None and pending["dedup_disabled_host"][0])
+            )
+            if self.profiling:
+                self._dedup_disabled_host = profile["dedup_disabled"]
             profile["output_readback_ms"] = self._event_ms(output_event)
             profile["used_output_bytes"] = used
             profile["collect_wall_ms"] = (time.perf_counter() - collect_started) * 1000.0
@@ -984,7 +1447,8 @@ def _stage0_profile_summary(batches, *, target_words, processed_words, total_wal
         "cursor_readback_ms", "overflow_readback_ms", "fallback_readback_ms",
         "control_readback_ms", "output_readback_wall_ms", "output_readback_ms",
         "cpu_record_consume_ms", "cpu_fallback_ms", "fallback_bitmap_ms",
-        "progress_callback_ms", "submit_wall_ms", "collect_wall_ms",
+        "progress_callback_ms", "submit_wall_ms", "collect_wall_ms", "stats_readback_ms",
+        "dedup_arena_cursor_readback_ms", "dedup_disabled_readback_ms",
     )
     totals = {
         key: round(sum(float(batch.get(key, 0.0)) for batch in batches), 4)
@@ -1026,6 +1490,20 @@ def _stage0_profile_summary(batches, *, target_words, processed_words, total_wal
         device_info["batch_buffer_allocations"] = int(getattr(device, "_batch_buffer_allocations", 0))
         device_info["batch_buffer_reuses"] = int(getattr(device, "_batch_buffer_reuses", 0))
         device_info["retained_batch_buffer_bytes"] = int(sum(getattr(device, "_batch_buffer_sizes", {}).values()))
+        device_info["dedup_slots"] = int(getattr(device, "_dedup_slots", 0))
+        device_info["dedup_table_bytes"] = int(getattr(device, "_dedup_slots", 0) * 4)
+        device_info["dedup_arena_capacity_bytes"] = int(getattr(device, "_dedup_arena_capacity", 0))
+        device_info["dedup_control_bytes"] = 8 if getattr(device, "_dedup_slots", 0) else 0
+        device_info["dedup_buffers_bytes"] = (
+            device_info["dedup_table_bytes"] + device_info["dedup_arena_capacity_bytes"]
+            + device_info["dedup_control_bytes"]
+        )
+        device_info["base_device_bytes"] = int(getattr(device, "base_upload_bytes", 0))
+        device_info["estimated_resident_buffers_bytes"] = (
+            device_info["dedup_buffers_bytes"] + device_info["retained_batch_buffer_bytes"]
+            + device_info["base_device_bytes"]
+        )
+        device_info["dedup_disabled"] = bool(getattr(device, "_dedup_disabled_host", False))
 
     wall_s = max(1e-9, total_wall_ms / 1000.0)
     report = {
@@ -1038,6 +1516,7 @@ def _stage0_profile_summary(batches, *, target_words, processed_words, total_wal
             "program_build_ms": round(float(getattr(device, "program_build_ms", 0.0)), 4),
             "base_upload_ms": round(float(getattr(device, "base_upload_ms", 0.0)), 4),
             "base_upload_bytes": int(getattr(device, "base_upload_bytes", 0)),
+            "dedup_init_ms": round(float(getattr(device, "dedup_init_ms", 0.0)), 4),
         },
         "host_record_profile": dict(host_profile or {}),
         "measurement": {
@@ -1070,6 +1549,18 @@ def _stage0_profile_summary(batches, *, target_words, processed_words, total_wal
             "submit_wall_ms_p95": percentile(submit_samples, 95),
             "host_prepare_ms_p50": percentile(prepare_samples, 50),
             "host_prepare_ms_p95": percentile(prepare_samples, 95),
+            "gpu_candidates_seen": int(sum(int(b.get("gpu_candidates_seen", 0)) for b in batches)),
+            "gpu_verify_rejected": int(sum(int(b.get("gpu_verify_rejected", 0)) for b in batches)),
+            "gpu_verified_candidates": int(sum(int(b.get("gpu_verified_candidates", 0)) for b in batches)),
+            "gpu_dedup_duplicates": int(sum(int(b.get("gpu_dedup_duplicates", 0)) for b in batches)),
+            "gpu_records_emitted": int(sum(int(b.get("gpu_records_emitted", 0)) for b in batches)),
+            "gpu_dedup_fallback": int(sum(int(b.get("gpu_dedup_fallback", 0)) for b in batches)),
+            "gpu_dedup_probes": int(sum(int(b.get("gpu_dedup_probes", 0)) for b in batches)),
+            "gpu_output_overflows": int(sum(int(b.get("gpu_output_overflows", 0)) for b in batches)),
+            "dedup_arena_peak_used_bytes": max(
+                (int(b.get("dedup_arena_used_bytes", 0)) for b in batches), default=0
+            ),
+            "dedup_arena_capacity_bytes": int(getattr(device, "_dedup_arena_capacity", 0)),
         },
         "batches": batches,
     }
@@ -1096,10 +1587,10 @@ def run_stage0_gpu_native(target_words, membership, *, min_stem_len, max_prefix,
     """Run native GPU extraction with one-batch lookahead and optional profiling.
 
     The next batch is submitted to the in-order OpenCL queue before the current
-    batch's records are decoded/validated by Python. This overlaps GPU compute
-    with CPU result handling without introducing a worker pool or unbounded
-    buffers. Every submitted batch remains bounded by the configured output
-    allocation and is retried at a smaller input range on overflow.
+    batch's unique, GPU-verified records are checked by the Python reference
+    interpreter. GPU-side exact chain verification and global byte-comparison
+    dedup keep the host result stream compact. Every batch remains bounded by
+    the output allocation and is retried at a smaller input range on overflow.
     """
     from .common import log_info
     owns_device = device is None
@@ -1123,7 +1614,7 @@ def run_stage0_gpu_native(target_words, membership, *, min_stem_len, max_prefix,
         device_name = getattr(device.device, "name", "OpenCL device")
         base_bytes = int(getattr(membership, "size_bytes", 0))
         log_info(
-            f"[S0]    GPU native: full candidate generation on-device  "
+            f"[S0]    GPU native: generation + exact verification + global dedup on-device  "
             f"device={device_name}  BASE-VRAM={base_bytes / (1024 * 1024):.1f} MiB  "
             f"batch={batch:,}  local-size={getattr(device, 'local_size', 32)}  "
             f"output-buffer={int(output_capacity or Stage0GPUNative.DEFAULT_OUTPUT_BYTES)//(1024*1024)} MiB  "
@@ -1297,6 +1788,10 @@ def run_stage0_gpu_native(target_words, membership, *, min_stem_len, max_prefix,
                 f"D2H={summary['phase_totals_ms']['output_readback_ms']:.1f}ms  "
                 f"CPU-records={summary['phase_totals_ms']['cpu_record_consume_ms']:.1f}ms  "
                 f"CPU-fallback={summary['phase_totals_ms']['cpu_fallback_ms']:.1f}ms  "
+                f"GPU-candidates={summary['gpu_candidates_seen']:,}  "
+                f"verified={summary['gpu_verified_candidates']:,}  "
+                f"dedup-drop={summary['gpu_dedup_duplicates']:,}  "
+                f"emitted={summary['gpu_records_emitted']:,}  "
                 f"buf-alloc/reuse={getattr(device, '_batch_buffer_allocations', 0)}/"
                 f"{getattr(device, '_batch_buffer_reuses', 0)}"
             )

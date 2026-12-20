@@ -86,18 +86,27 @@ python programs/cli/run_rulest.py BASE.txt TARGET.txt \
   device batch-buffer bytes;
 - each batch's word/offset H2D transfers, buffer allocation/reuse, enqueue and
   host preparation, kernel event time, control-buffer synchronization, output
-  readback, CPU record validation/consumption and fallback processing;
+  readback, CPU reference validation/consumption and fallback processing;
+- GPU candidate verification rejects/accepts, exact rule-chain dedup hits and
+  probes, raw fallback count, output overflow count, dedup arena use/capacity,
+  and whether device deduplication was disabled for the remainder of the run;
 - totals, effective TARGET words/s and records/s, plus p50/p95 distributions
   for kernel, H2D, D2H, CPU consume, host preparation and submit wall time;
 - a `host_record_profile` section that separates record decode, TARGET lookup,
   Hashcat-rule validation, Python `py_apply_chain` parity checks and final
   dedup/emit time, with valid/duplicate/rejected/mismatch counters and separate
-  CPU fallback rule counts. These fine-grained per-record timers are enabled
-  only when Stage-0 profiling is requested.
+  CPU fallback rule counts. After GPU verification/dedup, `gpu_records_seen`
+  counts compact records received by the host; the per-batch `gpu_candidates_seen`
+  counter counts pre-verification candidates. Fine-grained counters and their
+  device atomics are enabled only when Stage-0 profiling is requested.
 
 The Stage-0 GPU path overlaps one submitted batch with CPU consumption of the
-previous batch. Consequently, phase totals can overlap and must not be summed
-to reconstruct total wall time. OpenCL event durations are device-side;
+previous batch. GPU performs byte-exact candidate replay and global chain
+byte-equality dedup in VRAM; Python retains a final interpreter parity check on
+the compact unique stream. The device dedup arena is bounded to 144 MiB by
+default and falls back losslessly to the host set if exhausted. Consequently,
+phase totals can overlap and must not be summed to reconstruct total wall time.
+OpenCL event durations are device-side;
 `*_wall_ms` fields are host wall-clock measurements. A large `kernel_ms`
 relative to H2D/D2H points toward kernel work or occupancy; high CPU consume
 time points toward record validation/deduplication; high H2D or D2H indicates

@@ -2,6 +2,11 @@
 
 ## 2.9.1 — 2026-12-20
 
+- Move Stage-0 candidate replay verification onto the GPU: generated rule chains are applied to their BASE stems and compared byte-for-byte with the same full/trimmed TARGET variant used by the CPU reference path; only verified records reach the host.
+- Add exact cross-batch GPU rule deduplication using a 4-byte open-addressed slot table and a bounded byte arena (no probabilistic fingerprint-only equality). Keep a lossless CPU-set fallback if the VRAM arena/table is exhausted or an output batch must be retried.
+- Bound Stage-0 dedup VRAM to 144 MiB; on an RTX 3060 Ti the full resident working set is expected to remain below ~200 MiB including BASE and batch buffers. Report arena capacity/usage, table state and device buffer totals in the profiler.
+- Disable per-candidate global statistics atomics in ordinary runs; detailed counters are enabled only with `--stage0-profile`, preventing profiling instrumentation from serializing the normal GPU hot path.
+- Reduce Python record consumption to unique GPU-verified chains while retaining final Hashcat validator and `py_apply_chain` parity checks on the host. Throttle progress refresh/cache clearing to reduce callback overhead.
 - Stage 0 GPU throughput: distribute boundary, reverse/delete, duplicate/fold and insertion candidates across a per-TARGET OpenCL work-group; tune lanes with `--token-strip-local-size` (16/32/64/128).
 - Reuse OpenCL batch buffers across the Stage-0 run, reducing driver allocation overhead while keeping host and device memory bounded.
 - Add detailed Stage-0 JSON profiling (`--stage0-profile` / `--stage0-profile-path`) with OpenCL event timings, H2D/kernel/readback, host preparation, buffer reuse, per-record CPU decode/validation/apply/dedup timings, fallback timings, initialization costs, and batch percentiles.

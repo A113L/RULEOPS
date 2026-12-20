@@ -1,8 +1,8 @@
 """
 Stage 0 (--token-strip): extracts exact BASE-to-TARGET rule chains.
-The CPU backend uses bounded multiprocessing. The GPU backend generates
-complete candidate chains in OpenCL and sends only positive records to the
-CPU for final interpreter validation and deduplication.
+The CPU backend uses bounded multiprocessing. The GPU backend generates,
+byte-verifies and globally deduplicates candidate chains in OpenCL; CPU keeps
+a final reference-interpreter parity check on unique emitted records.
 
 Membership structure for the base wordlist can be either a plain set[str]
 (exact, higher RAM) or a Bloom filter (compact, false-positive safe
@@ -1039,7 +1039,7 @@ def _extract_token_strip_rules_gpu_native(
     workers, chunk_size, max_rules, return_set, on_rule,
     profile_path=None, local_size=32,
 ):
-    """Consume GPU-generated Stage-0 rules without starting Python workers."""
+    """Consume unique GPU-verified Stage-0 rules without starting Python workers."""
     from .stage0_gpu_native import run_stage0_gpu_native
 
     n_words = len(target_words)
@@ -1047,13 +1047,14 @@ def _extract_token_strip_rules_gpu_native(
     found = None if stream_results else set()
     unique_count = 0
     words_done = 0
+    progress_batches = 0
     started = time.time()
     ncols = shutil.get_terminal_size((80, 24)).columns
 
     record_profile = None
     if profile_path:
         record_profile = {
-            "gpu_records_seen": 0, "gpu_records_semantically_valid": 0,
+            "gpu_records_seen": 0, "cpu_records_received": 0, "gpu_records_semantically_valid": 0,
             "gpu_records_unique_accepted": 0, "gpu_records_duplicate": 0,
             "gpu_records_mode_rejected": 0, "gpu_records_hashcat_rejected": 0,
             "gpu_records_apply_mismatch": 0, "gpu_records_decode_or_lookup_error": 0,
@@ -1079,15 +1080,17 @@ def _extract_token_strip_rules_gpu_native(
         return False
 
     def _handle_record(target_index, target_mode, stem_view, chain_view):
-        # Records are already BASE-membership hits and have had their complete
-        # inverse transform chain generated on-device. CPU work is restricted
-        # to compact record decoding and exact interpreter parity. Fine-grained
-        # per-record timers are enabled only in explicit profile mode.
+        # Records are already BASE-membership hits, byte-exactly replayed against
+        # their (possibly trimmed) TARGET and globally deduplicated on-device.
+        # CPU retains a final reference-interpreter parity check. Per-record
+        # timers are enabled only in explicit profile mode.
         if record_profile is None:
             try:
                 stem = codecs.decode(stem_view, "latin-1")
                 chain = codecs.decode(chain_view, "latin-1")
                 target = target_words[target_index]
+                # Delete-edge generation intentionally searches a trimmed TARGET;
+                # the leading '[' / trailing ']' operator is retained in the rule.
                 if target_mode == 1:
                     target = target[1:]
                 elif target_mode == 2:
@@ -1173,10 +1176,11 @@ def _extract_token_strip_rules_gpu_native(
     )
     with tqdm(
         total=n_words, desc=green("  STAGE 0 "), unit="word", ncols=ncols,
-        bar_format=STANDARD_PROGRESS_BAR_FORMAT,
+        bar_format=STANDARD_PROGRESS_BAR_FORMAT, mininterval=0.5,
     ) as pbar:
         def _progress(completed, output_bytes):
-            nonlocal words_done
+            nonlocal words_done, progress_batches
+            progress_batches += 1
             words_done += int(completed)
             elapsed = max(1e-9, time.time() - started)
             current_count = unique_count if stream_results else len(found)
@@ -1186,10 +1190,11 @@ def _extract_token_strip_rules_gpu_native(
                 "gpu-out": f"{int(output_bytes) / (1024 * 1024):.1f}MiB",
             }, refresh=False)
             pbar.update(int(completed))
-            # _py_apply_single_rule is LRU-cached for other stages. Stage 0
-            # positive-record verification is streaming, so retaining every
-            # (rule,stem) pair would recreate the RAM growth we are removing.
-            _py_apply_single_rule.cache_clear()
+            # Bound progress overhead and avoid clearing the LRU cache on
+            # every GPU batch. This cache is not used by the native candidate
+            # path; periodic eviction keeps its footprint bounded.
+            if progress_batches % 16 == 0:
+                _py_apply_single_rule.cache_clear()
 
         run_stage0_gpu_native(
             target_words, membership,

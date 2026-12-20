@@ -33,7 +33,7 @@ try:
         HashcatRuleValidator,
         split_rule_chain,
     )
-    from .token_strip import _OffsetRuleBuffer
+    from .token_strip import _OffsetRuleBuffer, _stage0_available_cpu_count
 except ImportError:  # pragma: no cover - direct script execution
     from rulest.common import (
         SPECIAL_CHARS_TOP,
@@ -42,7 +42,7 @@ except ImportError:  # pragma: no cover - direct script execution
         HashcatRuleValidator,
         split_rule_chain,
     )
-    from rulest.token_strip import _OffsetRuleBuffer
+    from rulest.token_strip import _OffsetRuleBuffer, _stage0_available_cpu_count
 
 
 try:
@@ -483,12 +483,26 @@ MIN_PASSWORDS_FOR_PARALLEL_SCAN = 50_000
 
 
 def default_worker_count() -> int:
-    """All logical CPUs by default; falls back to 1 if undetectable."""
+    """Return CPUs available through the process affinity and cgroup quota."""
     try:
-        n = os.cpu_count()
+        return max(1, int(_stage0_available_cpu_count()))
     except Exception:
-        n = None
-    return n if n else 1
+        try:
+            count = os.cpu_count()
+        except Exception:
+            count = None
+        return max(1, int(count or 1))
+
+
+def resolve_affix_scan_workers(n_passwords: int, workers: Optional[int] = None) -> int:
+    """Resolve the actual process count for the CPU-bound Top-N affix scan."""
+    n_passwords = max(0, int(n_passwords))
+    requested = default_worker_count() if workers is None or int(workers) <= 0 else int(workers)
+    if n_passwords < MIN_PASSWORDS_FOR_PARALLEL_SCAN:
+        return 1
+    # Keep each process busy with a meaningful contiguous range.
+    useful = max(1, n_passwords // (MIN_PASSWORDS_FOR_PARALLEL_SCAN // 5))
+    return max(1, min(max(1, requested), useful))
 
 
 _AFFIX_WORKER_PASSWORDS = None
@@ -500,8 +514,8 @@ def _init_affix_worker(passwords) -> None:
     _AFFIX_WORKER_PASSWORDS = passwords
 
 
-def _extract_affixes_range(bounds: Tuple[int, int]) -> Tuple[Counter, Counter, Counter]:
-    """Scan an index range without creating a sliced list of Python strings."""
+def _extract_affixes_range(bounds: Tuple[int, int]):
+    """Scan one index range and return its exact completed-word count."""
     start, stop = bounds
     suffixes: Counter = Counter()
     prefixes: Counter = Counter()
@@ -509,12 +523,13 @@ def _extract_affixes_range(bounds: Tuple[int, int]) -> Tuple[Counter, Counter, C
     words = _AFFIX_WORKER_PASSWORDS
     for index in range(start, stop):
         _scan_password_affixes(words[index], suffixes, prefixes, years)
-    return suffixes, prefixes, years
+    return stop - start, suffixes, prefixes, years
 
 
-def _extract_affixes_chunk(passwords_chunk: Iterable[str]) -> Tuple[Counter, Counter, Counter]:
+def _extract_affixes_chunk(passwords_chunk: Iterable[str]):
     """Spawn-only fallback for plain Python lists; scan one bounded chunk."""
-    return extract_affixes(passwords_chunk)
+    chunk = passwords_chunk if hasattr(passwords_chunk, "__len__") else list(passwords_chunk)
+    return len(chunk), *extract_affixes(chunk)
 
 
 def _has_shared_word_source(words) -> bool:
@@ -530,34 +545,37 @@ def _has_shared_word_source(words) -> bool:
 
 
 def extract_affixes_parallel(
-    passwords: List[str], workers: Optional[int] = None
+    passwords: List[str], workers: Optional[int] = None, progress_callback=None,
 ) -> Tuple[Counter, Counter, Counter]:
-    """Same result as extract_affixes(), computed across multiple CPU cores.
+    """Scan affixes across CPU cores and report progress as chunks finish.
 
-    Splits `passwords` into `workers` contiguous chunks, scans each chunk in
-    its own process, then merges the per-chunk Counters. Falls back to the
-    single-process path for small inputs or when only one worker is usable,
-    since process start-up cost would dominate a short scan.
+    Work is split into several bounded tasks per worker, rather than one huge
+    range per process. This keeps all processes busy near the end of the scan
+    and lets the parent update a truthful word-count progress bar. On fork and
+    SharedWordList/spawn paths, workers receive only integer ranges or shared
+    descriptors; no sliced list of tens of millions of Python string refs is
+    created.
     """
     n_pw = len(passwords)
-    if workers is None:
-        workers = default_worker_count()
-    workers = max(1, int(workers))
+    workers = resolve_affix_scan_workers(n_pw, workers)
 
-    if workers <= 1 or n_pw < MIN_PASSWORDS_FOR_PARALLEL_SCAN:
-        return extract_affixes(passwords)
-
-    # Cap workers to the number of chunks that actually makes sense so we
-    # don't spin up processes with nothing to do on small-but-not-tiny inputs.
-    workers = min(workers, max(1, n_pw // (MIN_PASSWORDS_FOR_PARALLEL_SCAN // 5)))
     if workers <= 1:
-        return extract_affixes(passwords)
+        result = extract_affixes(passwords)
+        if progress_callback is not None:
+            progress_callback(n_pw, n_pw, 1, 1)
+        return result
 
-    chunk_size = max(1, -(-n_pw // workers))  # ceil division
+    # Eight tasks per worker provide useful load balancing for skewed word
+    # lengths while keeping IPC and Counter merge overhead modest. The lower
+    # bound prevents tiny tasks on medium-sized lists.
+    chunk_size = max(10_000, -(-n_pw // (workers * 8)))
+    n_tasks = (n_pw + chunk_size - 1) // chunk_size
 
     suffixes: Counter = Counter()
     prefixes: Counter = Counter()
     years: Counter = Counter()
+    completed_words = 0
+    completed_chunks = 0
 
     # "fork" workers inherit the source list; SharedWordList/lazy views carry
     # only a pair of shared-memory descriptors under "spawn". In both cases
@@ -567,31 +585,40 @@ def extract_affixes_parallel(
     ctx = get_context(ctx_name)
     use_index_ranges = ctx_name == "fork" or _has_shared_word_source(passwords)
     if use_index_ranges:
-        ranges = ((start, min(n_pw, start + chunk_size)) for start in range(0, n_pw, chunk_size))
+        tasks = ((start, min(n_pw, start + chunk_size)) for start in range(0, n_pw, chunk_size))
         with ctx.Pool(
             processes=workers,
             initializer=_init_affix_worker,
             initargs=(passwords,),
         ) as pool:
-            # Consume partial Counters as they finish; Pool.map retained every
-            # worker's three full partial dictionaries until the last worker.
-            for s_part, p_part, y_part in pool.imap_unordered(
-                _extract_affixes_range, ranges, chunksize=1,
+            for n_done, s_part, p_part, y_part in pool.imap_unordered(
+                _extract_affixes_range, tasks, chunksize=1,
             ):
                 suffixes.update(s_part)
                 prefixes.update(p_part)
                 years.update(y_part)
                 s_part.clear(); p_part.clear(); y_part.clear()
+                completed_words += int(n_done)
+                completed_chunks += 1
+                if progress_callback is not None:
+                    progress_callback(completed_words, n_pw, completed_chunks, n_tasks)
     else:
+        # On spawn with an ordinary list, each task is a bounded slice. The
+        # generator plus Pool's limited prefetch prevents all chunks being
+        # materialized in the parent at once.
         chunks = (passwords[i:i + chunk_size] for i in range(0, n_pw, chunk_size))
         with ctx.Pool(processes=workers) as pool:
-            for s_part, p_part, y_part in pool.imap_unordered(
+            for n_done, s_part, p_part, y_part in pool.imap_unordered(
                 _extract_affixes_chunk, chunks, chunksize=1,
             ):
                 suffixes.update(s_part)
                 prefixes.update(p_part)
                 years.update(y_part)
                 s_part.clear(); p_part.clear(); y_part.clear()
+                completed_words += int(n_done)
+                completed_chunks += 1
+                if progress_callback is not None:
+                    progress_callback(completed_words, n_pw, completed_chunks, n_tasks)
 
     return suffixes, prefixes, years
 
@@ -748,42 +775,68 @@ def generate_seeds(
         n_pw = max(1, len(passwords))
         bar = None
         if show_progress and ProgressBar is not None:
-            bar = ProgressBar(total=100, desc="TOP-N", unit="%", min_interval=0.25)
+            # Do not start a heartbeat thread before the multiprocessing Pool
+            # forks; the parent refreshes on every completed chunk/candidate.
+            bar = ProgressBar(
+                total=100, desc="TOP-N affix scan", unit="%",
+                min_interval=0.25, heartbeat=False,
+            )
             bar.update(0)
 
-        # Affix pass. Defaults to using every CPU core: this scan is the one
-        # genuinely CPU-bound, embarrassingly-parallel part of seed
-        # generation (each password's affixes are independent of every
-        # other's), so for large inputs it's split across worker processes
-        # instead of running on a single core.
-        effective_workers = default_worker_count() if workers is None else max(1, int(workers))
-        use_parallel = effective_workers > 1 and n_pw >= MIN_PASSWORDS_FOR_PARALLEL_SCAN
+        # Affix pass is the genuinely CPU-bound, embarrassingly-parallel part
+        # of Top-N. Report completed input words from the parent as each
+        # multiprocessing chunk returns; never leave the bar at 0% while the
+        # workers are scanning tens of millions of entries.
+        effective_workers = resolve_affix_scan_workers(n_pw, workers)
+        use_parallel = effective_workers > 1
+        scan_started = __import__("time").monotonic()
+
+        def _scan_progress(done, total, chunks_done, chunks_total):
+            if bar is None:
+                return
+            pct = min(30, int(__import__("math").ceil(30 * int(done) / max(1, int(total)))))
+            if pct > bar.n:
+                # Use ProgressBar.update() rather than assigning .n so its
+                # trailing-window rate and ETA are based on worker completions.
+                bar.update(pct - bar.n, refresh=False)
+            rate = int(done / max(1e-9, __import__("time").monotonic() - scan_started))
+            bar.set_postfix_str(
+                f"affix scan | {int(done):,}/{int(total):,} words | "
+                f"workers={effective_workers} | {int(chunks_done)}/{int(chunks_total)} chunks "
+                f"| {rate:,} words/s",
+                refresh=False,
+            )
+            bar.refresh()
 
         if use_parallel:
-            # Multiprocessing can't report fine-grained progress from inside
-            # worker processes without extra IPC, so just show the pass as
-            # a single 0 -> 30 jump once every worker is done.
-            suffixes, prefixes, years = extract_affixes_parallel(passwords, workers=effective_workers)
-            if bar is not None:
-                bar.n = 30
-                bar.refresh()
-        elif bar is not None and n_pw > 5000:
-            suffixes = __import__("collections").Counter()
-            prefixes = __import__("collections").Counter()
-            years = __import__("collections").Counter()
-            step = max(1, n_pw // 20)
+            suffixes, prefixes, years = extract_affixes_parallel(
+                passwords, workers=effective_workers, progress_callback=_scan_progress,
+            )
+        elif n_pw > 5000:
+            suffixes = Counter()
+            prefixes = Counter()
+            years = Counter()
+            step = max(1, n_pw // 120)
             for i, pw in enumerate(passwords):
                 _scan_password_affixes(pw, suffixes, prefixes, years)
-                if i % step == 0:
-                    bar.n = int(30 * (i + 1) / n_pw)
-                    bar.refresh()
-            bar.n = 30
-            bar.refresh()
+                if (i + 1) % step == 0 or i + 1 == n_pw:
+                    _scan_progress(i + 1, n_pw, min(120, (i + 1 + step - 1) // step), 120)
         else:
             suffixes, prefixes, years = extract_affixes(passwords)
-            if bar is not None:
-                bar.n = 30
-                bar.refresh()
+            _scan_progress(n_pw, n_pw, 1, 1)
+
+        if bar is not None:
+            if bar.n < 30:
+                bar.update(30 - bar.n, refresh=False)
+            bar.set_description("TOP-N seed generation", refresh=False)
+            # Start a fresh rate/ETA window for the second, distinct phase.
+            bar.reset_rate_window()
+            bar.set_postfix_str(
+                f"affix scan complete | {n_pw:,} words | workers={effective_workers} | "
+                f"{__import__('time').monotonic() - scan_started:.1f}s",
+                refresh=False,
+            )
+            bar.refresh(force=True)
 
         # Unlimited: grow attempt budget from observed affix inventory so a
         # multi-million target is not stuck at the provisional 500k base when
@@ -847,19 +900,30 @@ def generate_seeds(
         # string set with the shared compact byte-arena membership index.
         seen = _OffsetRuleBuffer()
         _add_count = [0]
+        _attempt_count = [0]
         _target_for_bar = max(1, min(max_seeds, budget_base) if not unlimited else budget_base)
+        _estimated_attempts = max(2_000, int(sum(budgets.values()) * 1.45 + 2_000))
 
         def add(rule: str) -> bool:
-            if rule and _valid(rule) and seen.add(rule):
+            _attempt_count[0] += 1
+            accepted = bool(rule and _valid(rule) and seen.add(rule))
+            if accepted:
                 seeds.append(rule)
                 _add_count[0] += 1
-                if bar is not None and _add_count[0] % 64 == 0:
-                    # map generated count into 30..99
-                    frac = min(1.0, len(seeds) / _target_for_bar)
-                    bar.n = 30 + int(69 * frac)
-                    bar.refresh()
-                return True
-            return False
+            if bar is not None and _attempt_count[0] % 256 == 0:
+                # Attempts, not only successful unique rules, move the bar.
+                # Duplicate-heavy corpora therefore still show real progress.
+                frac = min(0.99, _attempt_count[0] / max(1, _estimated_attempts))
+                next_progress = max(bar.n, min(99, 30 + int(69 * frac)))
+                if next_progress > bar.n:
+                    bar.update(next_progress - bar.n, refresh=False)
+                bar.set_postfix_str(
+                    f"seed generation | attempts={_attempt_count[0]:,} | "
+                    f"unique={len(seeds):,} | workers={effective_workers}",
+                    refresh=False,
+                )
+                bar.refresh()
+            return accepted
 
         # --- High-ROI expansions first (survive max_seeds truncation) --------
         for r in (":", "l", "u", "c", "C", "t", "r"):
@@ -1125,8 +1189,9 @@ def generate_seeds(
             bar.close()
         raise
     if bar is not None:
-        bar.n = 100
-        bar.refresh()
+        if bar.n < 100:
+            bar.update(100 - bar.n, refresh=False)
+        bar.refresh(force=True)
         bar.close()
     return seeds
 
@@ -1175,7 +1240,9 @@ def run(
         "output": str(output_path),
         "complementary": complementary,
         "adaptive": adaptive,
-        "workers": workers if workers is not None else default_worker_count(),
+        "workers": default_worker_count() if workers is None or int(workers) <= 0 else int(workers),
+        "affix_scan_workers": resolve_affix_scan_workers(len(passwords), workers),
+        "affix_scan_parallel": resolve_affix_scan_workers(len(passwords), workers) > 1,
         "pcfg_profile_applied": profile_summary is not None,
         "pcfg_profile_summary": profile_summary,
     }
@@ -1192,9 +1259,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--complementary", action="store_true")
     p.add_argument("--no-adaptive-budget", action="store_false", dest="adaptive", default=True,
                     help="Disable data-driven family-budget reallocation and use only the static priors.")
-    p.add_argument("-w", "--workers", type=int, default=default_worker_count(),
-                    help="CPU worker processes for the affix scan. Defaults to all detected "
-                         "logical cores (%(default)s on this machine). Use 1 to force single-core.")
+    p.add_argument("-w", "--workers", type=int, default=0,
+                    help="CPU worker processes for the affix scan. 0 = all CPUs available to this process; "
+                         "use 1 to force single-core.")
     p.add_argument("--pcfg-profile", type=Path, default=None,
                     help="Optional ruleops.pcfg-profile.v1 JSON report (see programs/cli/run_pcfg_profile.py). "
                          "Nudges the family-budget priors toward this corpus's measured digit/"
@@ -1213,7 +1280,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         workers=args.workers, pcfg_profile=args.pcfg_profile,
     )
     mode = "complementary" if stats["complementary"] else "standard"
-    print(f"[topn-seedgen] mode={mode} loaded {stats['passwords_loaded']:,} → {stats['seeds_generated']:,} seeds → {stats['output']} (workers={stats['workers']})")
+    scan_mode = "multiprocessing" if stats.get("affix_scan_parallel") else "single-process"
+    print(f"[topn-seedgen] mode={mode} loaded {stats['passwords_loaded']:,} → {stats['seeds_generated']:,} seeds → {stats['output']} "
+          f"(affix-scan={scan_mode}, workers={stats.get('affix_scan_workers', 1)})")
     if stats.get("pcfg_profile_applied"):
         ps = stats["pcfg_profile_summary"]
         print(

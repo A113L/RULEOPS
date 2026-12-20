@@ -138,6 +138,8 @@ def main():
     topn.add_argument('--topn-inject-cap', type=int, default=100000, metavar='N',
                       help='Max Top-N chain seeds injected into Stage S / Stage 2 after quality sort '
                            '(atomic seeds are always kept). 0 = no cap. Default 100000.')
+    topn.add_argument('--topn-workers', type=int, default=0, metavar='N',
+                      help='Top-N affix scan worker processes: 0 = all CPUs available through affinity/cgroup limits (default), 1 = serial, positive = explicit worker count.')
     stage_s = ap.add_argument_group('STAGE S — Built-in seed families')
     stage_s.add_argument('--stage-s-a-string-max-rules', type=int, default=DEFAULT_STAGE_S_A_STRING_MAX_RULES, metavar='N',
                          help='Maximum total Stage-S A-string rules across user-file and built-in payloads; 0 = unlimited (default). Positive values cap the shared total. User payloads have priority; positions use UTF-8 byte lengths and every valid insertion position plus append.')
@@ -154,7 +156,17 @@ def main():
     pt.add_argument('--token-strip-workers', type=int, default=0,
                     help='Worker processes (0 = all CPUs available through affinity/cgroup limits; positive values set an explicit count).')
     pt.add_argument('--token-strip-chunk-size', type=int, default=512,
-                    help='Words per Stage-0 worker task (default 512; values above 512 are clamped).')
+                    help='Words per Stage-0 CPU worker task (default 512; values above 512 are clamped).')
+    pt.add_argument('--token-strip-backend', choices=('gpu', 'auto', 'cpu'), default='gpu',
+                    help='Stage 0 backend: gpu (default; require native OpenCL generation), auto (GPU-native with CPU fallback on initialization failure), or cpu (CPU-only reference path). GPU emits rule candidates; CPU validates positive records.')
+    pt.add_argument('--token-strip-gpu-batch', type=int, default=32768, metavar='N',
+                    help='TARGET words per Stage-0 native OpenCL generation batch (default 32768; clamped to 1..65536; output buffer retries smaller batches on overflow).')
+    pt.add_argument('--token-strip-local-size', type=int, choices=(16, 32, 64, 128), default=32, metavar='N',
+                    help='Stage-0 OpenCL lanes per TARGET work-group (default 32). Benchmark 16/32/64/128 on your GPU.')
+    pt.add_argument('--stage0-profile', action='store_true',
+                    help='Enable detailed Stage-0 OpenCL/host profiling and write reports/stage0-profile-*.json.')
+    pt.add_argument('--stage0-profile-path', default=None, metavar='PATH',
+                    help='Write detailed Stage-0 profile JSON to PATH (also enables profiling).')
     pt.add_argument('--token-strip-max-rules', type=int, default=DEFAULT_TOKEN_STRIP_MAX_RULES, metavar='N',
                     help='Optional maximum unique ordinary Stage-0 Token-Strip rules; 0 (default) means unlimited. A-string candidates are generated separately in Stage S.')
     pt.add_argument('--token-strip-bloom-mb', type=int, default=0,
@@ -367,7 +379,7 @@ def main():
         cap = getattr(args, "topn_inject_cap", 100000)
         cap_note = f", inject_cap={cap:,}" if cap and cap > 0 else ", inject_cap=none"
         log_info(f"  topn      : {green('enabled')} [{mode}] — in-memory injection "
-                 f"(top_n={getattr(args,'topn_n',400000):,}, max_seeds={getattr(args,'topn_max_seeds',150000):,}{cap_note}){prof_note}")
+                 f"(top_n={getattr(args,'topn_n',400000):,}, max_seeds={getattr(args,'topn_max_seeds',150000):,}, workers={getattr(args,'topn_workers',0) or 'auto'}{cap_note}){prof_note}")
     if args.seed is not None:
         log_info(f"  rng seed  : {bold(str(args.seed))}  {dim('(deterministic — reruns on the same data will match)')}")
     print()
@@ -384,7 +396,10 @@ def main():
             bloom_desc = 'auto'
         else:
             bloom_desc = f'{bloom_desc}MB'
-        log_info(f"  {bold(cyan('STAGE 0'))}  : {green('enabled')} — CPU exact-match (core+insert)  min-stem={args.token_strip_min_stem}  prefix={args.token_strip_max_prefix}  suffix={args.token_strip_max_suffix}  leet-amb={args.token_strip_min_leet_amb}  workers={resolve_token_strip_workers(args.token_strip_workers)}  batch={resolve_token_strip_chunk_size(args.token_strip_chunk_size)}  bloom={bloom_desc}  {_inj}  {_EXCL}")
+        s0_workers = resolve_token_strip_workers(args.token_strip_workers) if args.token_strip_backend == "cpu" else 0
+        s0_cpu_batch = resolve_token_strip_chunk_size(args.token_strip_chunk_size) if args.token_strip_backend == "cpu" else 0
+        s0_profile_path = getattr(args, "stage0_profile_path", None) or ("auto" if getattr(args, "stage0_profile", False) else None)
+        log_info(f"  {bold(cyan('STAGE 0'))}  : {green('enabled')} — {('CPU exact-match' if args.token_strip_backend == 'cpu' else 'GPU-native candidate generation + CPU positive-record validation')}  min-stem={args.token_strip_min_stem}  prefix={args.token_strip_max_prefix}  suffix={args.token_strip_max_suffix}  leet-amb={args.token_strip_min_leet_amb}  workers={s0_workers}  cpu-batch={s0_cpu_batch}  bloom={bloom_desc}  backend={args.token_strip_backend}  gpu-batch={args.token_strip_gpu_batch:,}  local-size={args.token_strip_local_size}  profile={'on' if s0_profile_path else 'off'}  {_inj}  {_EXCL}")
     else:
         log_info(f"  {bold(dim('STAGE 0'))}  : {red('disabled')}")
 
@@ -431,7 +446,7 @@ def main():
     try:
         base_words = load_wordlist(
             args.base_wordlist,
-            retain_membership_index=bool(args.token_strip and args.token_strip_bloom_mb == 0),
+            retain_membership_index=bool(args.token_strip and (args.token_strip_bloom_mb == 0 or args.token_strip_backend != "cpu")),
         )
         target_words = load_wordlist(args.target_wordlist)
     except EarlyExitRequested:
@@ -472,6 +487,10 @@ def main():
         token_strip_min_leet_amb=args.token_strip_min_leet_amb,
         token_strip_workers=args.token_strip_workers,
         token_strip_chunk_size=args.token_strip_chunk_size,
+        token_strip_backend=args.token_strip_backend,
+        token_strip_gpu_batch=args.token_strip_gpu_batch,
+        token_strip_local_size=args.token_strip_local_size,
+        stage0_profile_path=(args.stage0_profile_path or ("auto" if args.stage0_profile else None)),
         token_strip_bloom_mb=args.token_strip_bloom_mb,
         token_strip_max_rules=args.token_strip_max_rules,
         stage_s_a_string_max_rules=args.stage_s_a_string_max_rules,
@@ -485,6 +504,7 @@ def main():
         topn_adaptive=args.topn_adaptive,
         topn_profile=getattr(args, "topn_profile", None),
         topn_inject_cap=getattr(args, "topn_inject_cap", 100000),
+        topn_workers=getattr(args, "topn_workers", 0),
     )
     depth_overrides = {f'depth{i}_override': getattr(args, f'depth{i}_chains') for i in range(2,11)}
     # Greedy CELF selection (below) still needs one live GPU from this same

@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.9.1 — 2026-12-20
+
+- Stage 0 GPU throughput: distribute boundary, reverse/delete, duplicate/fold and insertion candidates across a per-TARGET OpenCL work-group; tune lanes with `--token-strip-local-size` (16/32/64/128).
+- Reuse OpenCL batch buffers across the Stage-0 run, reducing driver allocation overhead while keeping host and device memory bounded.
+- Add detailed Stage-0 JSON profiling (`--stage0-profile` / `--stage0-profile-path`) with OpenCL event timings, H2D/kernel/readback, host preparation, buffer reuse, per-record CPU decode/validation/apply/dedup timings, fallback timings, initialization costs, and batch percentiles.
+- Top-N affix scanning uses bounded, multi-chunk multiprocessing tasks and reports completed TARGET words as chunks return; add `--topn-workers` (0=auto, 1=serial, positive=explicit).
+- Replace the competing Top-N heartbeat with one phase-aware progress bar that shows exact affix-scan words/chunks/workers and seed-generation attempts/unique rules; disable the progress heartbeat thread before forking worker processes.
+- Use the same affinity- and cgroup-aware CPU availability calculation for Top-N and Stage 0 worker defaults.
+
+
+## 2.9.0 — 2026-12-20
+
+- Make the GPU-native OpenCL implementation the default Stage-0 Token-Strip backend in the CLI, Control Center and RULEST extractor. Keep `auto` as an explicit GPU-initialization fallback mode and `cpu` as the explicit CPU-only reference path.
+- Silence only PyOpenCL's benign `CompilerWarning` during the Stage-0 kernel build; genuine OpenCL compilation failures continue to raise and are reported normally.
+- Set the Stage-0 GPU batch default to 32,768 and update the CLI help, Control Center defaults, README and engineering documentation to describe GPU-native candidate generation rather than the retired prefilter path.
+- Bump the project version, health endpoint, startup banner, application UI, email utility and documentation index to 2.9.0.
+
 ## 2.8.9 — 2026-12-17
 
 - Restore the Stage-0 maximum chunk size to 512 words and the previous 4,096-word aggregate in-flight budget. Eight workers can again process 512-word ranges; larger worker counts share the same aggregate budget rather than being capped at eight.

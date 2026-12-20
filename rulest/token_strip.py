@@ -1,9 +1,8 @@
 """
-Stage 0 (--token-strip): cheap CPU pre-pass that tries to explain each
-target word as a base-wordlist word plus a short, exact-match transform
-(case toggling, leet substitution, reversal, duplication, edge deletion,
-insertion, prefix/suffix boundary stripping) before any GPU work happens.
-Runs across a multiprocessing pool for throughput on large target lists.
+Stage 0 (--token-strip): extracts exact BASE-to-TARGET rule chains.
+The CPU backend uses bounded multiprocessing. The GPU backend generates
+complete candidate chains in OpenCL and sends only positive records to the
+CPU for final interpreter validation and deduplication.
 
 Membership structure for the base wordlist can be either a plain set[str]
 (exact, higher RAM) or a Bloom filter (compact, false-positive safe
@@ -30,7 +29,7 @@ from . import worker_state
 from .common import (
     log_info, log_warn, bold, green, cyan, yellow, dim, _fmt_speed,
     STANDARD_PROGRESS_BAR_FORMAT,
-    safe_worker_count, HashcatRuleValidator, py_apply_chain,
+    safe_worker_count, HashcatRuleValidator, py_apply_chain, _py_apply_single_rule,
     MAX_WORD_LEN, MAX_HASHCAT_CHAIN,
     _TOKEN_STRIP_LEET_BY_CHAR,
     TOKEN_STRIP_LEET_CHARS, TOKEN_STRIP_BOUNDARY, TOKEN_STRIP_ALPHA_BOUNDARY,
@@ -672,12 +671,15 @@ class PackedWordBuffer:
 
 _P0_WORD_BUFFER = None
 _P0_WORKER_CONFIG = None
+_P0_PREFILTER_SHM = None
+_P0_PREFILTER_FLAGS = None
 
 
 def _worker_init_p0(membership_spec, data_name, offsets_name, word_count, byte_length,
-                    word_encoding, max_depth, min_len, max_amb, max_pre, max_suf):
+                    word_encoding, max_depth, min_len, max_amb, max_pre, max_suf,
+                    prefilter_name=None, prefilter_word_count=0):
     """Attach workers to the shared membership index and packed target words."""
-    global _P0_WORD_BUFFER, _P0_WORKER_CONFIG
+    global _P0_WORD_BUFFER, _P0_WORKER_CONFIG, _P0_PREFILTER_SHM, _P0_PREFILTER_FLAGS
     if isinstance(membership_spec, tuple) and membership_spec:
         kind = membership_spec[0]
         if kind == "flat64":
@@ -697,6 +699,14 @@ def _worker_init_p0(membership_spec, data_name, offsets_name, word_count, byte_l
         data_name, offsets_name, word_count, byte_length, encoding=word_encoding
     )
     _P0_WORKER_CONFIG = (max_depth, min_len, max_amb, max_pre, max_suf, word_encoding)
+    if prefilter_name:
+        _P0_PREFILTER_SHM = SharedMemory(name=prefilter_name, create=False)
+        _P0_PREFILTER_FLAGS = _P0_PREFILTER_SHM.buf.cast("I")
+        if len(_P0_PREFILTER_FLAGS) < (int(prefilter_word_count) + 31) // 32:
+            raise ValueError("Stage-0 GPU prefilter bitmap is shorter than the target word count")
+    else:
+        _P0_PREFILTER_SHM = None
+        _P0_PREFILTER_FLAGS = None
     # Shared memory must be closed in every spawned worker.  The owner process
     # alone unlinks the segments after the Pool has shut down.
     atexit.register(_worker_close_p0)
@@ -704,11 +714,23 @@ def _worker_init_p0(membership_spec, data_name, offsets_name, word_count, byte_l
 
 def _worker_close_p0():
     """Close a worker's local shared-memory handles without unlinking owners."""
-    global _P0_WORD_BUFFER, _P0_WORKER_CONFIG
+    global _P0_WORD_BUFFER, _P0_WORKER_CONFIG, _P0_PREFILTER_SHM, _P0_PREFILTER_FLAGS
     if _P0_WORD_BUFFER is not None:
         _P0_WORD_BUFFER.close()
         _P0_WORD_BUFFER = None
     _P0_WORKER_CONFIG = None
+    if _P0_PREFILTER_FLAGS is not None:
+        try:
+            _P0_PREFILTER_FLAGS.release()
+        except Exception:
+            pass
+        _P0_PREFILTER_FLAGS = None
+    if _P0_PREFILTER_SHM is not None:
+        try:
+            _P0_PREFILTER_SHM.close()
+        except Exception:
+            pass
+        _P0_PREFILTER_SHM = None
     membership = worker_state.p0_worker_base_set
     if hasattr(membership, "close"):
         try:
@@ -916,9 +938,17 @@ def _process_range_p0(word_range):
     base_set = worker_state.p0_worker_base_set
     found = _OffsetRuleBuffer()
     processed_stop = start
+    prefilter_flags = _P0_PREFILTER_FLAGS
     for index in range(start, stop):
         if _kb.poll():
             break
+        # GPU prefilter is only a conservative candidate sieve. A clear bit
+        # proves no Stage-0 candidate can match; set bits still go through the
+        # unchanged CPU rule extraction and exact chain validation.
+        if prefilter_flags is not None:
+            if not (prefilter_flags[index >> 5] & (1 << (index & 31))):
+                processed_stop = index + 1
+                continue
         word = _P0_WORD_BUFFER[index]
         # Candidate chains are yielded lazily. No per-word or per-range
         # Python set[str] is constructed; the compact index handles exact dedupe.
@@ -1003,60 +1033,241 @@ def _generate_toggle_chain_seeds(max_depth):
     for l in leet_ops: _add(['T0',l]); _add([l,'T0'])
     return sorted(seeds)
 
+def _extract_token_strip_rules_gpu_native(
+    target_words, membership, device, *, max_depth, min_stem_len,
+    max_prefix_len, max_suffix_len, max_leet_ambiguity, gpu_batch_size,
+    workers, chunk_size, max_rules, return_set, on_rule,
+    profile_path=None, local_size=32,
+):
+    """Consume GPU-generated Stage-0 rules without starting Python workers."""
+    from .stage0_gpu_native import run_stage0_gpu_native
+
+    n_words = len(target_words)
+    stream_results = on_rule is not None and max_rules == 0
+    found = None if stream_results else set()
+    unique_count = 0
+    words_done = 0
+    started = time.time()
+    ncols = shutil.get_terminal_size((80, 24)).columns
+
+    record_profile = None
+    if profile_path:
+        record_profile = {
+            "gpu_records_seen": 0, "gpu_records_semantically_valid": 0,
+            "gpu_records_unique_accepted": 0, "gpu_records_duplicate": 0,
+            "gpu_records_mode_rejected": 0, "gpu_records_hashcat_rejected": 0,
+            "gpu_records_apply_mismatch": 0, "gpu_records_decode_or_lookup_error": 0,
+            "gpu_record_decode_ms": 0.0, "gpu_record_target_lookup_ms": 0.0,
+            "gpu_record_hashcat_validation_ms": 0.0, "gpu_record_apply_chain_ms": 0.0,
+            "gpu_record_dedup_ms": 0.0, "cpu_fallback_rules_generated": 0,
+            "cpu_fallback_rules_unique_accepted": 0,
+        }
+
+    def _accept(rule):
+        nonlocal unique_count
+        if stream_results:
+            accepted = on_rule(rule)
+            if accepted is not False:
+                unique_count += 1
+                return True
+            return False
+        before = len(found)
+        found.add(rule)
+        if len(found) != before:
+            unique_count += 1
+            return True
+        return False
+
+    def _handle_record(target_index, target_mode, stem_view, chain_view):
+        # Records are already BASE-membership hits and have had their complete
+        # inverse transform chain generated on-device. CPU work is restricted
+        # to compact record decoding and exact interpreter parity. Fine-grained
+        # per-record timers are enabled only in explicit profile mode.
+        if record_profile is None:
+            try:
+                stem = codecs.decode(stem_view, "latin-1")
+                chain = codecs.decode(chain_view, "latin-1")
+                target = target_words[target_index]
+                if target_mode == 1:
+                    target = target[1:]
+                elif target_mode == 2:
+                    target = target[:-1]
+                elif target_mode != 0:
+                    return
+                if not HashcatRuleValidator.validate_rule_for_gpu(chain):
+                    return
+                if py_apply_chain(chain, stem) != target:
+                    return
+                _accept(chain)
+            except (UnicodeError, IndexError, ValueError, TypeError):
+                return
+            return
+
+        record_profile["gpu_records_seen"] += 1
+        try:
+            phase_started = time.perf_counter()
+            stem = codecs.decode(stem_view, "latin-1")
+            chain = codecs.decode(chain_view, "latin-1")
+            record_profile["gpu_record_decode_ms"] += (time.perf_counter() - phase_started) * 1000.0
+
+            phase_started = time.perf_counter()
+            target = target_words[target_index]
+            if target_mode == 1:
+                target = target[1:]
+            elif target_mode == 2:
+                target = target[:-1]
+            elif target_mode != 0:
+                record_profile["gpu_records_mode_rejected"] += 1
+                return
+            record_profile["gpu_record_target_lookup_ms"] += (time.perf_counter() - phase_started) * 1000.0
+
+            phase_started = time.perf_counter()
+            valid_rule = HashcatRuleValidator.validate_rule_for_gpu(chain)
+            record_profile["gpu_record_hashcat_validation_ms"] += (time.perf_counter() - phase_started) * 1000.0
+            if not valid_rule:
+                record_profile["gpu_records_hashcat_rejected"] += 1
+                return
+
+            phase_started = time.perf_counter()
+            transformed = py_apply_chain(chain, stem)
+            record_profile["gpu_record_apply_chain_ms"] += (time.perf_counter() - phase_started) * 1000.0
+            if transformed != target:
+                record_profile["gpu_records_apply_mismatch"] += 1
+                return
+
+            record_profile["gpu_records_semantically_valid"] += 1
+            phase_started = time.perf_counter()
+            accepted = _accept(chain)
+            record_profile["gpu_record_dedup_ms"] += (time.perf_counter() - phase_started) * 1000.0
+            if accepted:
+                record_profile["gpu_records_unique_accepted"] += 1
+            else:
+                record_profile["gpu_records_duplicate"] += 1
+        except (UnicodeError, IndexError, ValueError, TypeError):
+            record_profile["gpu_records_decode_or_lookup_error"] += 1
+            return
+
+    def _handle_fallback(_target_index, word):
+        # The kernel deliberately diverts non-ASCII and >64-byte words here:
+        # Python/Unicode remains the exact reference for those rare entries.
+        for rule in _process_one_word_p0(
+            word, membership, max_depth, min_stem_len, max_leet_ambiguity,
+            max_prefix_len, max_suffix_len, word_encoding="latin-1",
+        ):
+            if record_profile is not None:
+                record_profile["cpu_fallback_rules_generated"] += 1
+            accepted = _accept(rule)
+            if accepted and record_profile is not None:
+                record_profile["cpu_fallback_rules_unique_accepted"] += 1
+
+    batch_size = max(1, min(65536, int(gpu_batch_size or 32768)))
+    # The legacy capped mode consumes deterministic 512-word prefixes. Keep
+    # that contract by committing one 512-word GPU batch at a time.
+    if max_rules > 0:
+        batch_size = resolve_token_strip_chunk_size(chunk_size, workers)
+
+    log_info(
+        f"[S0]    GPU native: full Token-Strip generation on-device  "
+        f"batch={batch_size:,}  local-size={getattr(device, 'local_size', local_size)}  "
+        f"CPU-workers=0  output=bounded  profile={'on' if profile_path else 'off'}"
+    )
+    with tqdm(
+        total=n_words, desc=green("  STAGE 0 "), unit="word", ncols=ncols,
+        bar_format=STANDARD_PROGRESS_BAR_FORMAT,
+    ) as pbar:
+        def _progress(completed, output_bytes):
+            nonlocal words_done
+            words_done += int(completed)
+            elapsed = max(1e-9, time.time() - started)
+            current_count = unique_count if stream_results else len(found)
+            pbar.set_postfix({
+                "rules": cyan(str(current_count)),
+                "spd": green(_fmt_speed(words_done / elapsed, "words")),
+                "gpu-out": f"{int(output_bytes) / (1024 * 1024):.1f}MiB",
+            }, refresh=False)
+            pbar.update(int(completed))
+            # _py_apply_single_rule is LRU-cached for other stages. Stage 0
+            # positive-record verification is streaming, so retaining every
+            # (rule,stem) pair would recreate the RAM growth we are removing.
+            _py_apply_single_rule.cache_clear()
+
+        run_stage0_gpu_native(
+            target_words, membership,
+            min_stem_len=min_stem_len,
+            max_prefix=max_prefix_len,
+            max_suffix=max_suffix_len,
+            max_ambiguous=max_leet_ambiguity,
+            max_depth=max_depth,
+            batch_size=batch_size,
+            fallback_word_handler=_handle_fallback,
+            record_handler=_handle_record,
+            progress_handler=_progress,
+            device=device,
+            should_stop=lambda: max_rules > 0 and len(found) >= max_rules,
+            profile_path=profile_path,
+            host_profile=record_profile,
+        )
+
+    _py_apply_single_rule.cache_clear()
+    if stream_results:
+        return unique_count
+    if max_rules > 0 and len(found) > max_rules:
+        found = set(sorted(found)[:max_rules])
+    if on_rule is not None:
+        for rule in sorted(found):
+            on_rule(rule)
+        return len(found)
+    return found if return_set else sorted(found)
+
+
 def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=4,
                               max_prefix_len=4, max_suffix_len=4, max_leet_ambiguity=3,
                               workers=0, chunk_size=0, bloom_mb=0, start_method=None,
                               max_rules=DEFAULT_TOKEN_STRIP_MAX_RULES, return_set=False,
-                              on_rule=None):
-    """Extract Stage-0 rules using shared-memory word and membership buffers.
+                              on_rule=None, backend="gpu", gpu_device_spec=None,
+                              gpu_batch_size=32768, profile_path=None,
+                              local_size=32):
+    """Extract Stage-0 rules using shared-memory inputs and CPU/GPU backends.
 
-    Target tasks contain only ``(start, stop)`` word-index ranges.  When the
-    loader supplied a :class:`SharedWordList`, workers attach directly to its
-    existing UTF-8/Latin-1 byte and uint64-offset segments without repacking it.
-    The base-word membership table is also shared, so no Python ``set[str]`` is
-    pickled into each Windows ``spawn`` worker. This Stage-0 pass generates
-    ordinary reverse-extracted rules only. Hashcat 8.1 A-string insertions are
-    generated exclusively by the dedicated Stage-S family and never consume
-    this Stage-0 rule budget.
+    The CPU backend uses bounded multiprocessing ranges. The GPU backend uses
+    OpenCL to generate complete rule candidates in bounded batches; CPU code
+    validates and deduplicates only emitted positive records. Both paths reuse
+    the loader's packed Latin-1 TARGET corpus and compact BASE membership
+    index. Hashcat 8.1 A-string insertions remain exclusive to Stage S.
     """
     if max_depth <= 0:
         max_depth = MAX_HASHCAT_CHAIN
     n_words = len(target_words)
-    # Do not start idle processes for tiny target lists: each useful worker
-    # receives one 512-word batch, with no worker-side busy-wait loop.
-    n_workers = min(resolve_token_strip_workers(workers), max(1, n_words))
     max_rules = max(0, int(max_rules))
+    backend = str(backend or "gpu").strip().lower()
+    if backend not in {"cpu", "auto", "gpu"}:
+        raise ValueError("Stage-0 backend must be one of: cpu, auto, gpu")
     if n_words == 0:
         return 0 if on_rule is not None else (set() if return_set else [])
     if start_method is None:
         start_method = "fork" if hasattr(os, "fork") else "spawn"
-    # Workers yield candidates lazily into a compact byte/offset deduplicator.
-    # Keep exactly one bounded 512-word range in flight per worker. The parent
-    # consumes results through a blocking queue, so no polling/busy-pool is used.
-    chunk_size = resolve_token_strip_chunk_size(chunk_size, n_workers)
 
-    # Prefer the loader's compact shared membership index for SharedWordList.
-    # Do NOT promote a large shared wordlist to ``set[str]`` automatically:
-    # that conversion temporarily keeps the packed corpus, its fingerprint
-    # table and millions of new Python string objects alive at once. The old
-    # host-wide SC_AVPHYS_PAGES heuristic also ignored cgroup/container limits
-    # and could therefore approve a conversion that exceeded the real RAM
-    # budget. Callers that deliberately provide a Python set still use it.
-    existing_shared = getattr(base_set, "membership_index", None) if bloom_mb == 0 else None
+    # GPU-native candidate generation requires the exact compact BASE index.
+    # It intentionally does not build per-worker Python sets or Bloom-only
+    # membership structures. The loader's existing shared index is reused.
+    effective_bloom_mb = 0 if backend != "cpu" else bloom_mb
+    if backend != "cpu" and bloom_mb != 0:
+        log_warn("[S0] GPU-native requires exact BASE membership; ignoring the Stage-0 Bloom setting for this run")
+    existing_shared = getattr(base_set, "membership_index", None) if effective_bloom_mb == 0 else None
     membership_from_base = existing_shared is not None
     membership_owned = False
     membership = None
 
-    if (bloom_mb == 0 and start_method == "fork"
+    if (backend == "cpu" and effective_bloom_mb == 0 and start_method == "fork"
             and isinstance(base_set, (set, frozenset))):
         membership = base_set
         mode_str = f"Python exact set ({len(membership):,} words)"
     else:
         membership = existing_shared
-        if membership is None and isinstance(base_set, FlatHashSet64) and bloom_mb == 0:
+        if membership is None and isinstance(base_set, FlatHashSet64) and effective_bloom_mb == 0:
             membership = base_set
         if membership is None:
-            membership, mode_str = _build_membership(base_set, bloom_mb=bloom_mb)
+            membership, mode_str = _build_membership(base_set, bloom_mb=effective_bloom_mb)
             membership_owned = True
         elif isinstance(membership, FlatHashSet64):
             mode_str = (
@@ -1068,6 +1279,68 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
         else:
             mode_str = f"Python exact set ({len(membership):,} words)"
     log_info(f"[S0]    Membership : {mode_str}")
+
+    if backend != "cpu":
+        gpu = None
+        try:
+            from .stage0_gpu_native import Stage0GPUNative
+            gpu_spec = gpu_device_spec
+            if gpu_spec == "all":
+                gpu_spec = None
+            elif isinstance(gpu_spec, str) and "," in gpu_spec:
+                gpu_spec = gpu_spec.split(",", 1)[0].strip()
+            gpu = Stage0GPUNative(
+                gpu_spec, profiling=bool(profile_path), local_size=local_size,
+            )
+            # Force device compilation and BASE upload before any caller
+            # callback is invoked. `auto` may safely fall back only here.
+            gpu._ensure_base(membership)
+            gpu._wordlist_parts(target_words)
+        except Exception as exc:
+            if gpu is not None:
+                gpu.close()
+            if backend == "gpu":
+                if (membership_owned or membership_from_base) and hasattr(membership, "close"):
+                    membership.close(unlink=True)
+                    if membership_from_base:
+                        base_set.membership_index = None
+                raise RuntimeError(f"Stage-0 GPU-native backend could not initialize: {exc}") from exc
+            log_warn(f"[S0] GPU-native unavailable; falling back to CPU: {exc}")
+        else:
+            worker_state.p0_worker_base_set = set()
+            try:
+                return _extract_token_strip_rules_gpu_native(
+                    target_words, membership, gpu,
+                    max_depth=max_depth,
+                    min_stem_len=min_stem_len,
+                    max_prefix_len=max_prefix_len,
+                    max_suffix_len=max_suffix_len,
+                    max_leet_ambiguity=max_leet_ambiguity,
+                    gpu_batch_size=gpu_batch_size,
+                    workers=workers,
+                    chunk_size=chunk_size,
+                    max_rules=max_rules,
+                    return_set=return_set,
+                    on_rule=on_rule,
+                    profile_path=profile_path,
+                    local_size=local_size,
+                )
+            finally:
+                gpu.close()
+                _py_apply_single_rule.cache_clear()
+                if (membership_owned or membership_from_base) and hasattr(membership, "close"):
+                    membership.close(unlink=True)
+                    if membership_from_base:
+                        base_set.membership_index = None
+                worker_state.p0_worker_base_set = set()
+
+    # CPU reference backend: multiprocessing uses only shared descriptors and
+    # one bounded 512-word task per active worker.
+    n_workers = min(resolve_token_strip_workers(workers), max(1, n_words))
+    chunk_size = resolve_token_strip_chunk_size(chunk_size, n_workers)
+    prefilter_shm = None
+    prefilter_view = None
+    prefilter_name = None
 
     worker_state.p0_worker_base_set = membership
     # Unlimited Stage 0 streams into the caller's final collections. This avoids
@@ -1117,6 +1390,8 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
             max_leet_ambiguity,
             max_prefix_len,
             max_suffix_len,
+            prefilter_name,
+            n_words if prefilter_name else 0,
         )
         with ctx.Pool(
             processes=n_workers,
@@ -1219,6 +1494,19 @@ def extract_token_strip_rules(target_words, base_set, max_depth=0, min_stem_len=
                     if not quit_draining:
                         _submit_one()
     finally:
+        if prefilter_view is not None:
+            try:
+                prefilter_view.release()
+            except Exception:
+                pass
+        if prefilter_shm is not None:
+            try:
+                prefilter_shm.close()
+            finally:
+                try:
+                    prefilter_shm.unlink()
+                except FileNotFoundError:
+                    pass
         if packed_words_owner is not None:
             packed_words_owner.close()
         if (membership_owned or membership_from_base) and hasattr(membership, "close"):

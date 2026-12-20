@@ -311,6 +311,7 @@ BOOL_OPTIONS = {
     "no_builtin_seeds": "--no-builtin-seeds",
     "topn_seeds": "--topn-seeds",
     "topn_complementary": "--topn-complementary",
+    "stage0_profile": "--stage0-profile",
     "token_strip": "--token-strip",
     "exact_recovery": "--exact-recovery",
     "debug": "--debug",
@@ -321,6 +322,7 @@ VALUE_OPTIONS = {
     "max_chains": "--max-chains", "bloom_mb": "--bloom-mb",
     "topn_n": "--topn-n", "topn_max_seeds": "--topn-max-seeds",
     "topn_inject_cap": "--topn-inject-cap",
+    "topn_workers": "--topn-workers",
     "stage_s_a_string_max_rules": "--stage-s-a-string-max-rules",
     "stage2_a_chain_atom_limit": "--stage2-a-chain-atom-limit",
     "stage2_a_chain_fraction": "--stage2-a-chain-fraction",
@@ -331,6 +333,10 @@ VALUE_OPTIONS = {
     "token_strip_min_leet_amb": "--token-strip-min-leet-amb",
     "token_strip_workers": "--token-strip-workers",
     "token_strip_chunk_size": "--token-strip-chunk-size",
+    "token_strip_backend": "--token-strip-backend",
+    "token_strip_gpu_batch": "--token-strip-gpu-batch",
+    "token_strip_local_size": "--token-strip-local-size",
+    "stage0_profile_path": "--stage0-profile-path",
     "token_strip_max_rules": "--token-strip-max-rules",
     "token_strip_bloom_mb": "--token-strip-bloom-mb",
     "select_mode": "--select-mode",
@@ -4688,7 +4694,7 @@ class Handler(BaseHTTPRequestHandler):
         # the browser can distinguish a dead/unrouted backend from an auth/session
         # endpoint problem.
         if path in ("/api/health", "/healthz"):
-            self.send_json({"ok": True, "service": "RULEOPS", "version": "2.8.9"})
+            self.send_json({"ok": True, "service": "RULEOPS", "version": "2.9.1"})
             return
 
         # Login/setup endpoints and the branded favicon are intentionally public.
@@ -6548,7 +6554,7 @@ def main():
     server = RulestHTTPServer((args.host, args.port), Handler)
     actual_port = server.server_address[1]
     print()
-    print("  RULEOPS v2.8.9  /  HASHCAT RULE TOOLCHAIN")
+    print("  RULEOPS v2.9.1  /  HASHCAT RULE TOOLCHAIN")
     print(f"  Listening on: {args.host}:{actual_port}")
     print(f"  Connection limit: {MAX_CONCURRENT_CONNECTIONS} concurrent clients")
     print(f"  Upload limits: {MAX_UPLOAD_BYTES / 1024**3:.1f} GiB/file, {MAX_TOTAL_UPLOAD_BYTES / 1024**3:.1f} GiB total")

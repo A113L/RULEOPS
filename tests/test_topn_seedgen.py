@@ -124,11 +124,30 @@ def test_parallel_affix_scan_matches_single_process_result(monkeypatch):
     assert actual == expected
 
 
-def test_default_worker_count_uses_all_logical_cpus(monkeypatch):
-    monkeypatch.setattr(topn.os, "cpu_count", lambda: 16)
-    assert topn.default_worker_count() == 16
+def test_parallel_affix_scan_reports_completed_word_progress(monkeypatch):
+    monkeypatch.setattr(topn, "MIN_PASSWORDS_FOR_PARALLEL_SCAN", 10)
+    passwords = [f"account{index % 17}2025!" for index in range(25000)]
+    updates = []
 
-    monkeypatch.setattr(topn.os, "cpu_count", lambda: None)
+    expected = topn.extract_affixes(passwords)
+    actual = topn.extract_affixes_parallel(
+        passwords, workers=2,
+        progress_callback=lambda done, total, chunks_done, chunks_total: updates.append(
+            (done, total, chunks_done, chunks_total)
+        ),
+    )
+
+    assert actual == expected
+    assert updates
+    assert updates[-1][0:2] == (len(passwords), len(passwords))
+    assert updates[-1][2] == updates[-1][3]
+    assert all(a[0] <= b[0] for a, b in zip(updates, updates[1:]))
+
+
+def test_default_worker_count_uses_affinity_and_cgroup_resolver(monkeypatch):
+    monkeypatch.setattr(topn, "_stage0_available_cpu_count", lambda: 16)
+    assert topn.default_worker_count() == 16
+    monkeypatch.setattr(topn, "_stage0_available_cpu_count", lambda: 1)
     assert topn.default_worker_count() == 1
 
 
@@ -326,3 +345,57 @@ def test_parallel_affix_scan_uses_shared_wordlist_ranges_without_slices(tmp_path
         assert actual == expected
     finally:
         words.close()
+
+
+def test_topn_progress_bar_has_distinct_scan_and_seed_generation_phases(monkeypatch):
+    seen = {}
+
+    class FakeProgressBar:
+        def __init__(self, total, desc, unit, min_interval, heartbeat=True):
+            self.total = total
+            self.heartbeat = heartbeat
+            self.desc = desc
+            self.unit = unit
+            self.n = 0
+            self.updates = []
+            self.reset_count = 0
+            self.closed = False
+            seen["bar"] = self
+
+        def update(self, value=1, refresh=True):
+            delta = max(0, int(value))
+            self.n += delta
+            if delta:
+                self.updates.append(self.n)
+
+        def set_postfix_str(self, value, refresh=True):
+            self.postfix = value
+
+        def set_description(self, value, refresh=True):
+            self.desc = value
+
+        def reset_rate_window(self):
+            self.reset_count += 1
+
+        def refresh(self, force=False):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(topn, "ProgressBar", FakeProgressBar)
+    topn.generate_seeds(
+        ["password123", "hello2024", "example!", "summer2025"],
+        max_seeds=300,
+        show_progress=True,
+        workers=1,
+    )
+
+    bar = seen["bar"]
+    assert bar.total == 100
+    assert bar.heartbeat is False  # no heartbeat thread is alive when Pool forks
+    assert bar.updates[0] == 30  # exact affix scan completes phase one
+    assert bar.reset_count == 1  # ETA/rate resets for seed generation
+    assert bar.desc == "TOP-N seed generation"
+    assert bar.n == 100
+    assert bar.closed

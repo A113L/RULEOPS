@@ -93,6 +93,7 @@ def test_ordered_pool_progress_uses_completed_range(monkeypatch):
         min_stem_len=4,
         workers=1,
         chunk_size=2,
+        backend="cpu",
     )
 
     assert {"c", "E", "u"}.issubset(set(result))
@@ -107,10 +108,12 @@ def test_real_pool_matches_single_and_multi_worker_results():
     single = token_strip.extract_token_strip_rules(
         targets, base_words, max_depth=2, min_stem_len=4,
         workers=1, chunk_size=1,
+        backend="cpu",
     )
     parallel = token_strip.extract_token_strip_rules(
         targets, base_words, max_depth=2, min_stem_len=4,
         workers=2, chunk_size=1,
+        backend="cpu",
     )
     assert parallel == single
 
@@ -135,6 +138,7 @@ def test_shared_wordlist_stage0_uses_spawn_without_serializing_words(tmp_path):
             workers=2,
             chunk_size=1,
             start_method="spawn",
+            backend="cpu",
         )
         assert {"c", "E", "u"}.issubset(set(result))
         assert base.membership_index is None  # Released after Stage 0.
@@ -164,6 +168,7 @@ def test_spawn_stage0_preserves_latin1_words(tmp_path):
             workers=1,
             chunk_size=1,
             start_method="spawn",
+            backend="cpu",
         )
         assert "$!" in result
     finally:
@@ -201,6 +206,7 @@ def test_shared_wordlist_keeps_compact_membership_on_fork(tmp_path, monkeypatch)
             workers=1,
             chunk_size=2,
             start_method="fork",
+            backend="cpu",
         )
         assert {"c", "E", "u"}.issubset(set(result))
         assert any("shared exact hash table" in message and "no Python set expansion" in message
@@ -216,10 +222,12 @@ def test_return_set_mode_avoids_sorted_list_materialization():
     base_words = {"hello"}
     as_list = token_strip.extract_token_strip_rules(
         targets, base_words, max_depth=2, min_stem_len=4, workers=1, chunk_size=1,
+        backend="cpu",
     )
     as_set = token_strip.extract_token_strip_rules(
         targets, base_words, max_depth=2, min_stem_len=4, workers=1, chunk_size=1,
         return_set=True,
+        backend="cpu",
     )
     assert isinstance(as_set, set)
     assert as_set == set(as_list)
@@ -364,6 +372,7 @@ def test_spawn_stage0_converts_small_python_base_set_to_shared_descriptor(monkey
     result = token_strip.extract_token_strip_rules(
         ["Hello"], {"hello"}, max_depth=2, min_stem_len=4,
         workers=1, chunk_size=512, start_method="spawn",
+        backend="cpu",
     )
 
     assert {"c", "E"}.issubset(set(result))
@@ -386,6 +395,7 @@ def test_stage0_streams_unique_rules_to_callback_without_global_result_set():
         workers=2,
         chunk_size=1,
         on_rule=collect,
+        backend="cpu",
     )
     assert count == len(received)
     assert {"c", "E", "u"}.issubset(received)

@@ -150,6 +150,7 @@ def test_token_strip_does_not_generate_a_string_family() -> None:
     rules = extract_token_strip_rules(
         targets, {'password'}, max_depth=1, min_stem_len=1,
         workers=1, chunk_size=2, start_method='spawn', max_rules=3_700,
+        backend="cpu",
     )
     assert len(rules) <= 3_700
     assert rules
@@ -158,6 +159,7 @@ def test_token_strip_does_not_generate_a_string_family() -> None:
     unlimited_rules = extract_token_strip_rules(
         targets, {'password'}, max_depth=1, min_stem_len=1,
         workers=1, chunk_size=2, start_method='spawn', max_rules=0,
+        backend="cpu",
     )
     assert unlimited_rules
     assert not any(rule.startswith('A') for rule in unlimited_rules)

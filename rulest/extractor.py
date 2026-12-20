@@ -45,7 +45,9 @@ class GPUExtractor:
                  stage_s_a_string_max_rules=DEFAULT_STAGE_S_A_STRING_MAX_RULES,
                  stage_s_a_string_enabled=True, a_string_payloads=None, rng_seed=None,
                  topn_seeds=False, topn_n=400000, topn_max_seeds=150000, topn_complementary=False,
-                 topn_adaptive=True, topn_profile=None, topn_inject_cap=100000):
+                 topn_adaptive=True, topn_profile=None, topn_inject_cap=100000,
+                 topn_workers=0, token_strip_backend="gpu", token_strip_gpu_batch=32768,
+                 token_strip_local_size=32, stage0_profile_path=None):
         self.base_count = base_count
         self.target_count = target_count
         self.user_max_depth = max_depth
@@ -62,6 +64,10 @@ class GPUExtractor:
         self.token_strip_min_leet_amb = token_strip_min_leet_amb
         self.token_strip_workers = token_strip_workers
         self.token_strip_chunk_size = token_strip_chunk_size
+        self.token_strip_backend = str(token_strip_backend or "gpu").lower()
+        self.token_strip_gpu_batch = max(256, min(65536, int(token_strip_gpu_batch or 32768)))
+        self.token_strip_local_size = max(1, min(128, int(token_strip_local_size or 32)))
+        self.stage0_profile_path = stage0_profile_path
         self.token_strip_bloom_mb = token_strip_bloom_mb
         self.token_strip_max_rules = max(0, int(token_strip_max_rules))
         self.stage_s_a_string_max_rules = int(stage_s_a_string_max_rules)
@@ -82,6 +88,7 @@ class GPUExtractor:
         self.topn_complementary = bool(topn_complementary)
         self.topn_adaptive = bool(topn_adaptive)
         self.topn_profile = topn_profile
+        self.topn_workers = max(0, int(topn_workers or 0))
         # 0 = no quality inject cap (inject every non-duplicate chain).
         self.topn_inject_cap = int(topn_inject_cap) if topn_inject_cap is not None else 100000
         self.params = calculate_dynamic_parameters(base_count, target_count, None, target_hours,
@@ -189,7 +196,7 @@ class GPUExtractor:
             with stage_profiler.track("STAGE 0 — Token-Strip", unit="word") as _s0t:
                 n_base = len(base_words)
                 limit_desc = f"{self.token_strip_max_rules:,}" if self.token_strip_max_rules > 0 else "unlimited"
-                log_info(f"[S0]    {len(target_words):,} target words  base {n_base:,}  min-stem={self.token_strip_min_stem}  prefix={self.token_strip_max_prefix}  suffix={self.token_strip_max_suffix}  leet-amb={self.token_strip_min_leet_amb}  bloom-mb={self.token_strip_bloom_mb}  max-rules={limit_desc}")
+                log_info(f"[S0]    {len(target_words):,} target words  base {n_base:,}  backend={self.token_strip_backend}  gpu-batch={self.token_strip_gpu_batch:,}  min-stem={self.token_strip_min_stem}  prefix={self.token_strip_max_prefix}  suffix={self.token_strip_max_suffix}  leet-amb={self.token_strip_min_leet_amb}  bloom-mb={self.token_strip_bloom_mb}  max-rules={limit_desc}")
                 s0_max_depth = min(self.user_max_depth, MAX_HASHCAT_CHAIN)
                 # Pass the raw list so token_strip can build either an exact set
                 # or a compact Bloom filter (avoids a temporary full set[str]
@@ -218,6 +225,11 @@ class GPUExtractor:
                     bloom_mb=self.token_strip_bloom_mb,
                     max_rules=self.token_strip_max_rules,
                     on_rule=_accept_stage0_rule,
+                    backend=self.token_strip_backend,
+                    gpu_device_spec=self.device_spec,
+                    gpu_batch_size=self.token_strip_gpu_batch,
+                    local_size=self.token_strip_local_size,
+                    profile_path=self.stage0_profile_path,
                 )
                 if _kb.poll():
                     log_warn("[S0] Early exit — skipping later stages after preserving completed Stage 0 work")
@@ -329,18 +341,23 @@ class GPUExtractor:
                 log_info(
                     f"[TOPN]   Analysing {len(sample):,} target passwords → up to {max_seeds_label} seeds ({budget_mode} budget)"
                 )
-                line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
-                with ActivityHeartbeat(
-                    f"[TOPN] Analysing {len(sample):,} target words and generating seed candidates",
-                    interval=1.0, line_mode=line_mode,
-                ):
-                    topn_raw = generate_seeds(
-                        sample,
-                        max_seeds=self.topn_max_seeds,
-                        complementary=self.topn_complementary,
-                        adaptive=self.topn_adaptive,
-                        pcfg_profile=self.topn_profile,
-                    )
+                from .topn_seedgen import resolve_affix_scan_workers
+                topn_workers = resolve_affix_scan_workers(len(sample), self.topn_workers)
+                log_info(
+                    f"[TOPN] Affix scan: mode={'multiprocessing' if topn_workers > 1 else 'single-process'} "
+                    f"workers={topn_workers} (requested={self.topn_workers or 'auto'})"
+                )
+                # generate_seeds owns one truthful progress bar. A second
+                # ActivityHeartbeat here used to repaint the terminal every
+                # second and collide with that bar, obscuring real progress.
+                topn_raw = generate_seeds(
+                    sample,
+                    max_seeds=self.topn_max_seeds,
+                    complementary=self.topn_complementary,
+                    adaptive=self.topn_adaptive,
+                    workers=self.topn_workers,
+                    pcfg_profile=self.topn_profile,
+                )
 
                 # Compact membership index avoids copying all source strings
                 # into another Python set. Filter topn_raw in place so the old

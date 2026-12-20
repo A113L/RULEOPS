@@ -25,6 +25,7 @@ def test_build_command_maps_all_cli_options(tmp_path, monkeypatch):
         "token_strip": True, "token_strip_min_stem": 5, "token_strip_max_prefix": 2,
         "token_strip_max_suffix": 3, "token_strip_min_leet_amb": 4,
         "token_strip_workers": 6, "token_strip_chunk_size": 512,
+        "token_strip_backend": "gpu", "token_strip_gpu_batch": 16384,
         "select_mode": "greedy", "select_budget": 800,
         "select_budgets": "100,500", "select_cost_alpha": 0.5,
         "exact_recovery": True, "debug": True, "profile": True,
@@ -34,7 +35,8 @@ def test_build_command_maps_all_cli_options(tmp_path, monkeypatch):
     assert output == "rules.txt"
     expected = [
         "--device", "0,1", "--max-depth", "4", "--target-hours", "1.5",
-        "--max-chains", "200", "--seed", "123456789", "--bloom-mb", "512", "--seed-rules",
+        "--max-chains", "200", "--seed", "123456789", "--bloom-mb", "512",
+        "--token-strip-backend", "gpu", "--token-strip-gpu-batch", "16384", "--seed-rules",
         str(uploads["seed"]["path"]), "--depth2-chains", "12", "--depth10-chains", "99",
         "--select-mode", "greedy", "--select-budget", "800", "--select-budgets", "100,500",
     ]

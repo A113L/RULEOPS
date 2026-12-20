@@ -80,6 +80,43 @@ native sets use Python's normal exact string equality checks. When a Bloom
 filter is explicitly selected instead, false positives can add CPU work, but
 rule-chain verification still checks actual transformations.
 
+## Stage 0 GPU-native backend
+
+`--token-strip-backend gpu` selects the native OpenCL Stage-0 generator and is the default in RULEST CLI and Control Center. Use `--token-strip-backend auto` for CPU fallback if GPU initialization or kernel compilation is unavailable, or `--token-strip-backend cpu` to force the CPU reference path.
+Unlike the earlier candidate-prefilter prototype, the native path emits full
+candidate `(stem, rule-chain)` records from the device for letter/leet,
+digit-boundary, reverse, edge-delete, duplicate/fold and one-/two-character
+insert families. Python multiprocessing workers are not started on this path.
+The CPU validates only emitted positive records with the existing Hashcat
+interpreter, then streams them into the caller's final deduplication buckets.
+
+The GPU path reuses the BASE `FlatHashSet64` index and copies it to VRAM once.
+TARGET bytes remain in the loader's shared RAM segment; only one bounded batch
+of bytes and rebased `uint32` offsets is uploaded at a time. A fixed-size
+output allocation is used per batch. If it overflows, the same range is retried
+with smaller batches; a pathological single TARGET that still overflows the
+maximum buffer is sent to the reference CPU generator so no result is dropped.
+Non-ASCII and over-64-byte TARGET entries are likewise sent individually to
+the CPU reference path because Python's Unicode case semantics are broader
+than the current ASCII OpenCL kernel. The per-rule Python apply cache is
+cleared after each batch to prevent it retaining Stage-0-only validation data.
+
+`--token-strip-backend auto` attempts native GPU initialization and falls back
+to the CPU backend if initialization or kernel compilation is unavailable. A
+runtime failure after GPU processing starts is surfaced rather than silently
+restarting and duplicating caller callbacks. `gpu` is strict and reports such
+initialization failures directly. GPU-native currently requires the exact
+compact BASE index; when a Stage-0 Bloom setting is supplied, the run builds or
+reuses an exact index for this backend instead of accepting Bloom false
+positives as membership hits.
+
+The output is still validated on the CPU and the GPU backend has not been
+benchmarked against a physical device in the development environment. The
+OpenCL 1.2 source is syntax-checked, but hardware parity, throughput and peak
+VRAM/RAM must be measured on the target machine before treating performance
+or memory improvements as established. The CPU backend remains the reference
+implementation and fallback for unsupported inputs.
+
 ## GPU host buffers
 
 `GPUEngine._flatten()` now uses a view over shared word bytes when the source

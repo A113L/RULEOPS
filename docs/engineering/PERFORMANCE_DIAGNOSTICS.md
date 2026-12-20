@@ -58,6 +58,81 @@ table. It supports timestamp-derived stage durations and progress-reporter
 throughput only. The run is documented separately below and must not be used
 to infer GPU-event breakdowns or peak RAM.
 
+## Stage-0 GPU-native profiling and throughput tuning
+
+Stage 0 has a separate profiler because the main `--profile` table only reports
+stage-level wall time. Use the same BASE/TARGET inputs and Token-Strip settings
+for each comparison, and record the selected device, driver and local size.
+
+```bash
+# Automatic timestamped JSON report in reports/
+python programs/cli/run_rulest.py BASE.txt TARGET.txt \
+  --token-strip-backend gpu --token-strip-gpu-batch 32768 \
+  --token-strip-local-size 32 --stage0-profile
+
+# Or choose an explicit report path
+python programs/cli/run_rulest.py BASE.txt TARGET.txt \
+  --token-strip-backend gpu --token-strip-gpu-batch 32768 \
+  --token-strip-local-size 64 --stage0-profile-path reports/s0-local64.json
+```
+
+`--stage0-profile` writes `reports/stage0-profile-YYYYMMDD-HHMMSS.json`;
+`--stage0-profile-path PATH` enables the same collection and writes exactly to
+`PATH`. The report schema is `ruleops.stage0-profile.v1`. It records:
+
+- device/vendor/driver/OpenCL versions, compute units and work-group limits;
+- context, queue, kernel-program compilation and BASE upload initialization time;
+- requested/effective local size, preferred work-group multiple and retained
+  device batch-buffer bytes;
+- each batch's word/offset H2D transfers, buffer allocation/reuse, enqueue and
+  host preparation, kernel event time, control-buffer synchronization, output
+  readback, CPU record validation/consumption and fallback processing;
+- totals, effective TARGET words/s and records/s, plus p50/p95 distributions
+  for kernel, H2D, D2H, CPU consume, host preparation and submit wall time;
+- a `host_record_profile` section that separates record decode, TARGET lookup,
+  Hashcat-rule validation, Python `py_apply_chain` parity checks and final
+  dedup/emit time, with valid/duplicate/rejected/mismatch counters and separate
+  CPU fallback rule counts. These fine-grained per-record timers are enabled
+  only when Stage-0 profiling is requested.
+
+The Stage-0 GPU path overlaps one submitted batch with CPU consumption of the
+previous batch. Consequently, phase totals can overlap and must not be summed
+to reconstruct total wall time. OpenCL event durations are device-side;
+`*_wall_ms` fields are host wall-clock measurements. A large `kernel_ms`
+relative to H2D/D2H points toward kernel work or occupancy; high CPU consume
+time points toward record validation/deduplication; high H2D or D2H indicates
+transfer pressure; large `buffer_alloc_ms` on early batches followed by many
+reuses is expected. Compare `local_size` values 16, 32, 64 and 128 with the
+same batch size and exact same inputs. Do not infer a speedup from source-level
+changes alone: run the measurements on the target GPU.
+
+The OpenCL event profile introduces some measurement overhead. For a separate
+throughput-only baseline, rerun without `--stage0-profile` after selecting the
+best local size.
+
+## Top-N multiprocessing and progress
+
+Top-N affix analysis uses bounded multiprocessing tasks by default when the
+input is large enough. `--topn-workers 0` selects CPUs available through
+process affinity and cgroup quotas; `--topn-workers 1` forces the serial path;
+a positive value selects an explicit process count. Workers scan shared/inherited
+wordlist ranges where possible and return compact affix counters, not per-word
+results. Tasks are split into several chunks per worker so progress advances as
+completed chunks are merged by the parent process.
+
+The Top-N progress bar does not start a background heartbeat thread before
+creating its worker pool; the parent process refreshes the same bar as worker
+chunks complete. This avoids forking a multithreaded parent and prevents a
+second spinner from repainting over the real progress display. The bar has two
+labelled phases: 0–30% is the exact affix scan
+(the numerator is completed TARGET words reported by worker tasks), and 30–99%
+is seed-family generation (the bar advances from attempted candidates and
+shows attempts and unique accepted seeds). The last 100% is emitted only after
+generation completes. Thus the first phase does not remain at 0% until the full
+45-million-word scan finishes: each completed chunk advances the exact scan
+count. The two phase percentages are a user-facing stage estimate, not one
+mathematically exact denominator for heterogeneous tasks.
+
 ## RULEST GPU chain counting and BASE residency
 
 RULEST's Stage-S numeric seed pass and Stage 2 now use the OpenCL

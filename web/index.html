@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0c0e13">
   <title>RULEOPS — Hashcat Rule Toolchain</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=ruleops-brand-1">
-  <link rel="stylesheet" href="/styles.css?v=2.8.9-vram-budget-98-20261216&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a">
+  <link rel="stylesheet" href="/styles.css?v=2.9.1-stage0-throughput-profile-topn-mp-20261220&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a">
 </head>
 <body>
   <div class="app-shell">
@@ -61,7 +61,7 @@
           <p>Runs on your machine</p>
           <small>OpenCL · GPU accelerated</small>
         </div>
-        <div class="side-foot"><span class="version-dot"></span> RULEOPS <b>v2.8.9</b><br><span>Password protected · LAN access</span></div>
+        <div class="side-foot"><span class="version-dot"></span> RULEOPS <b>v2.9.1</b><br><span>Password protected · LAN access</span></div>
       </div>
     </aside>
 
@@ -153,6 +153,11 @@
                   <span>Inject cap (chains)</span>
                   <div class="input-suffix"><input type="number" min="0" step="5000" value="100000" id="topn_inject_cap"><b>chains</b></div>
                   <small>Max Top-N chain seeds into Stage S / Stage 2 after quality sort (atomic always kept). Prefer <b>60k–100k</b>; large floods dilute Seed Pass. 0 = no cap.</small>
+                </label>
+                <label class="field">
+                  <span>Top-N worker processes</span>
+                  <input type="number" min="0" step="1" value="0" id="topn_workers">
+                  <small>0 = all CPUs available through affinity/cgroup limits (default); 1 = serial. Progress reports completed words as worker chunks finish.</small>
                 </label>
               </div>
               <div class="optional-copy" style="margin-top:0.8rem">
@@ -270,14 +275,19 @@
           </section>
 
           <section class="panel stage-panel" id="token-stage-panel">
-            <div class="panel-heading"><div><span class="section-index">03</span><h2>Stage 0 · Token Strip</h2><p>CPU exact-match extraction for core and insertion patterns.</p></div><div class="stage-enable-control"><span class="stage-state-pill" id="token-state" data-enabled="false">DISABLED</span><label class="stage-enable-toggle"><input type="checkbox" id="token_strip" aria-label="Enable Stage 0 Token Strip"><span class="stage-toggle-track" aria-hidden="true"></span><span class="stage-toggle-caption">Enable Stage 0</span></label></div></div>
+            <div class="panel-heading"><div><span class="section-index">03</span><h2>Stage 0 · Token Strip</h2><p>GPU-native Token-Strip generation with CPU positive-record validation.</p></div><div class="stage-enable-control"><span class="stage-state-pill" id="token-state" data-enabled="false">DISABLED</span><label class="stage-enable-toggle"><input type="checkbox" id="token_strip" aria-label="Enable Stage 0 Token Strip"><span class="stage-toggle-track" aria-hidden="true"></span><span class="stage-toggle-caption">Enable Stage 0</span></label></div></div>
             <div class="stage-options" id="token-options">
               <label class="field"><span>Minimum stem length</span><input type="number" min="1" value="4" id="token_strip_min_stem"></label>
               <label class="field"><span>Maximum prefix length</span><input type="number" min="0" value="4" id="token_strip_max_prefix"></label>
               <label class="field"><span>Maximum suffix length</span><input type="number" min="0" value="4" id="token_strip_max_suffix"></label>
               <label class="field"><span>Minimum leet ambiguity</span><input type="number" min="0" value="3" id="token_strip_min_leet_amb"></label>
               <label class="field"><span>Worker processes</span><input type="number" min="0" value="0" id="token_strip_workers"><small>0 = auto-detect CPU count.</small></label>
-              <label class="field"><span>Batch size</span><input type="number" min="0" max="512" value="512" id="token_strip_chunk_size"><small>512 words per worker task (maximum 512); 0 = default 512.</small></label>
+              <label class="field"><span>CPU batch size</span><input type="number" min="0" max="512" value="512" id="token_strip_chunk_size"><small>512 words per CPU worker task (maximum 512); 0 = default 512.</small></label>
+              <label class="field"><span>Stage 0 backend</span><select id="token_strip_backend"><option value="gpu" selected>GPU-native (default)</option><option value="auto">GPU-native (CPU fallback on initialization failure)</option><option value="cpu">CPU only</option></select><small>GPU generates complete Token-Strip candidates; CPU validates positive records and deduplicates.</small></label>
+              <label class="field"><span>GPU-native batch size</span><input type="number" min="256" max="65536" step="256" value="32768" id="token_strip_gpu_batch"><small>Number of TARGET words per bounded OpenCL upload; 32768 default.</small></label>
+              <label class="field"><span>GPU local size (lanes per TARGET)</span><select id="token_strip_local_size"><option value="16">16</option><option value="32" selected>32 · default</option><option value="64">64</option><option value="128">128</option></select><small>Work-items cooperatively process candidate boundaries for each TARGET. Benchmark 16/32/64/128; device limits may clamp the requested size.</small></label>
+              <div class="toggle-row compact-toggle"><div><b>Detailed Stage 0 profiling</b><small>Enable OpenCL event timings and host-side timings for H2D, kernels, readback, record validation, fallback, and buffer reuse. Writes a JSON report under <code>reports/</code>.</small></div><label class="switch"><input type="checkbox" id="stage0_profile"><span></span></label></div>
+              <label class="field"><span>Stage 0 profile JSON path (optional)</span><input type="text" id="stage0_profile_path" placeholder="reports/stage0-profile-custom.json"><small>A custom path also enables detailed profiling; leave blank to use the automatic timestamped report name.</small></label>
               <label class="field"><span>Maximum generated rules (optional)</span><input type="number" min="0" step="10000" value="0" id="token_strip_max_rules"><small>0 = unlimited (default). Set a positive value only to stop Stage 0 after that many unique ordinary rules. A-string insertion is a separate, fixed Stage S family.</small></label>
               <label class="field"><span>Base Bloom size</span><div class="input-suffix"><input type="number" step="1" value="0" id="token_strip_bloom_mb"><b>MB</b></div><small>0 = exact set (default). &gt;0 = Bloom of this size. −1 = auto (Bloom for large bases). FP only costs CPU.</small></label>
             </div>
@@ -1298,7 +1308,7 @@
   </dialog>
   <div class="toast" id="toast" role="status"></div>
 
-      <script src="/app.js?v=2.8.9-vram-budget-98-20261216&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a&rulest-v286=20261206a&a-chain-pipeline=20261206b&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a"></script>
+      <script src="/app.js?v=2.9.1-stage0-throughput-profile-topn-mp-20261220&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a&rulest-v286=20261206a&a-chain-pipeline=20261206b&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a"></script>
   <script src="/rule-helper.js?v=20261202a&auth-diagnostics=20261206c" defer></script>
 </body>
 </html>

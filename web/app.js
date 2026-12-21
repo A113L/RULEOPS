@@ -13,7 +13,7 @@ const uploadState = {
 // every branch below (endpoint, limits, list rendering, removal, library-add,
 // pre-run validation) instead of a parallel hardcoded path per field.
 const MULTI_FILE_FIELDS = {
-  concentrator_files: { endpointBase: '/api/concentrator/upload', maxFiles: 32, label: 'Concentrator' },
+  concentrator_files: { endpointBase: '/api/concentrator/upload', maxFiles: 512, label: 'Concentrator' },
   aether_files: { endpointBase: '/api/aether/upload', maxFiles: 12, label: 'Aether' },
 };
 const uploadInProgress = Object.fromEntries(Object.keys(uploadState).map((key) => [key, false]));
@@ -25,6 +25,11 @@ let activeTool = 'rulest';
 let activeRankerWorkflow = 'rank';
 let activeRankingMode = 'mab';
 let activeConcentratorMode = 'extract';
+let concentratorPreviewRequestId = 0;
+let lastConcentratorPreviewFingerprint = '';
+// Directory handles are queued one at a time because browser-native directory
+// pickers do not expose a portable multi-directory selection dialog.
+let pendingConcentratorFolders = [];
 // Hard caps on how much log data the tab keeps, regardless of how long a run
 // lasts. Without these, a long CELF/ranker run used to append one DOM node
 // per log event forever, which slowed the page down more and more until the
@@ -326,6 +331,7 @@ async function selectLibraryAsset(field, assetId, select) {
     if (field in MULTI_FILE_FIELDS) {
       if (!result.already_selected) uploadState[field] = [...(uploadState[field] || []), meta];
       renderMultiFileState(field);
+      if (field === 'concentrator_files') await refreshConcentratorPreview();
     } else {
       uploadState[field] = meta;
       if (field === 'seed') setSeedFileStatus(`✓ ${result.name} · ${humanSize(result.size)} · saved`);
@@ -733,6 +739,10 @@ function setUploadError(field, message) {
 }
 function clearUploadField(field) {
   uploadState[field] = field in MULTI_FILE_FIELDS ? [] : null;
+  if (field === 'concentrator_files') {
+    pendingConcentratorFolders = [];
+    renderConcentratorFolderQueue();
+  }
   const stateEl = field === 'seed' ? $('seed-state') : $(`${field}-state`);
   stateEl.classList.remove('uploaded', 'error');
   if (field === 'seed') {
@@ -888,33 +898,332 @@ function uploadMultiFile(field, file) {
     xhr.send(file);
   });
 }
-async function uploadMultiFiles(field, files) {
+const CONCENTRATOR_RULE_FILE_EXTENSIONS = new Set(['.rule', '.rules', '.hr', '.hashcat', '.txt', '.lst']);
+const CONCENTRATOR_MAX_TOTAL_BYTES = 40 * 1024 * 1024 * 1024;
+function isSupportedConcentratorRuleFile(fileName) {
+  const name = String(fileName || '').split(/[\\/]/).pop();
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && CONCENTRATOR_RULE_FILE_EXTENSIONS.has(name.slice(dot).toLowerCase());
+}
+function supportedConcentratorFolderFiles(files) {
+  return files.filter((file) => isSupportedConcentratorRuleFile(file.name) && Number(file.size) >= 0);
+}
+
+// Iterate a selected folder lazily. Only a single File object is materialized
+// at a time; directory handles, not rule contents, are retained between passes.
+async function* enumerateConcentratorDirectoryFiles(directoryHandle, relativePath = '') {
+  for await (const [entryName, entryHandle] of directoryHandle.entries()) {
+    const nextPath = relativePath ? `${relativePath}/${entryName}` : entryName;
+    if (entryHandle.kind === 'directory') {
+      yield* enumerateConcentratorDirectoryFiles(entryHandle, nextPath);
+    } else if (entryHandle.kind === 'file') {
+      yield { name: entryName, relativePath: nextPath, getFile: () => entryHandle.getFile() };
+    }
+  }
+}
+
+function renderConcentratorFolderQueue() {
+  const root = $('concentrator-folder-queue');
+  const uploadButton = $('concentrator-folder-upload');
+  const clearButton = $('concentrator-folder-clear');
+  const addButton = $('concentrator-folder-picker');
+  if (!root || !uploadButton || !clearButton) return;
+  root.replaceChildren();
+  const busy = !!uploadInProgress.concentrator_files;
+  pendingConcentratorFolders.forEach((folderSource, index) => {
+    const row = document.createElement('span');
+    row.className = 'concentrator-folder-chip';
+    const name = document.createElement('span');
+    name.textContent = folderSource.name || `Folder ${index + 1}`;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'concentrator-folder-remove';
+    remove.textContent = '×';
+    remove.title = `Remove ${folderSource.name || 'folder'}`;
+    remove.disabled = busy;
+    remove.addEventListener('click', () => {
+      pendingConcentratorFolders.splice(index, 1);
+      renderConcentratorFolderQueue();
+    });
+    row.append(name, remove);
+    root.append(row);
+  });
+  if (!pendingConcentratorFolders.length) {
+    const empty = document.createElement('small');
+    empty.textContent = 'No folders queued. Use “Add folder” again to select another directory.';
+    root.append(empty);
+  }
+  uploadButton.disabled = busy || !pendingConcentratorFolders.length;
+  uploadButton.textContent = `Upload ${pendingConcentratorFolders.length} folder${pendingConcentratorFolders.length === 1 ? '' : 's'}`;
+  clearButton.disabled = busy || !pendingConcentratorFolders.length;
+  if (addButton) addButton.disabled = busy;
+}
+
+async function uploadConcentratorDirectorySources(sources, { clearQueueOnSuccess = false } = {}) {
+  if (uploadInProgress.concentrator_files || !sources.length) return;
+  const { maxFiles, label } = MULTI_FILE_FIELDS.concentrator_files;
+  const stateEl = $('concentrator_files-state');
+  uploadInProgress.concentrator_files = true;
+  renderConcentratorFolderQueue();
+  let uploadedCount = 0;
+  try {
+    // Metadata-only pass across every selected root. Unsupported extensions are
+    // rejected from the entry name before getFile() is called or bytes are read.
+    let supportedCount = 0;
+    let supportedBytes = 0;
+    let ignoredFiles = sources.reduce((sum, source) => sum + (Number(source.skippedCount) || 0), 0);
+    const existing = uploadState.concentrator_files || [];
+    const existingBytes = existing.reduce((sum, item) => sum + (Number(item.size) || 0), 0);
+    if (stateEl) stateEl.textContent = 'Scanning selected folders…';
+    for (const source of sources) {
+      for await (const entry of source.enumerate()) {
+        if (!isSupportedConcentratorRuleFile(entry.name)) {
+          ignoredFiles += 1;
+          continue;
+        }
+        const file = await entry.getFile();
+        supportedCount += 1;
+        supportedBytes += Number(file.size) || 0;
+        if (supportedCount + existing.length > maxFiles) {
+          throw new Error(`Select no more than ${maxFiles} ${label} files. The selected folders contain too many supported files.`);
+        }
+        if (existingBytes + supportedBytes > CONCENTRATOR_MAX_TOTAL_BYTES) {
+          throw new Error('The selected folders and current files exceed the 40 GiB combined upload limit.');
+        }
+      }
+    }
+    if (!supportedCount) {
+      throw new Error('The selected folders contain no supported rule files (.rule, .rules, .hr, .hashcat, .txt or .lst). Unsupported extensions were skipped.');
+    }
+
+    // Upload pass is also streaming: at most one File object is held here.
+    for (const source of sources) {
+      for await (const entry of source.enumerate()) {
+        if (!isSupportedConcentratorRuleFile(entry.name)) continue;
+        const file = await entry.getFile();
+        await uploadMultiFile('concentrator_files', file);
+        uploadedCount += 1;
+      }
+    }
+    if (clearQueueOnSuccess) pendingConcentratorFolders = [];
+    toast(`${uploadedCount} ${label} input file(s) uploaded from ${sources.length} folder(s).${ignoredFiles ? ` Skipped ${ignoredFiles} file(s) with unsupported extensions.` : ''}`);
+  } catch (error) {
+    toast(`${error.message}${uploadedCount ? ` ${uploadedCount} file(s) were uploaded before the error.` : ''}`, true);
+  } finally {
+    uploadInProgress.concentrator_files = false;
+    renderMultiFileState('concentrator_files');
+    renderConcentratorFolderQueue();
+    if ((uploadState.concentrator_files || []).length) await refreshConcentratorPreview();
+  }
+}
+
+async function uploadConcentratorDirectory(directoryHandle) {
+  return uploadConcentratorDirectorySources([{
+    name: directoryHandle.name,
+    enumerate: () => enumerateConcentratorDirectoryFiles(directoryHandle),
+  }]);
+}
+
+function readConcentratorDroppedDirectoryBatch(reader) {
+  return new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+}
+async function getConcentratorDroppedFile(entry) {
+  return new Promise((resolve, reject) => entry.file(resolve, reject));
+}
+async function* enumerateConcentratorDroppedEntry(entry, relativePath = '') {
+  if (entry.isDirectory) {
+    const reader = entry.createReader();
+    while (true) {
+      const entries = await readConcentratorDroppedDirectoryBatch(reader);
+      if (!entries.length) break;
+      for (const child of entries) {
+        const childPath = relativePath ? `${relativePath}/${child.name}` : child.name;
+        yield* enumerateConcentratorDroppedEntry(child, childPath);
+      }
+    }
+  } else if (entry.isFile) {
+    yield { name: entry.name, relativePath, getFile: () => getConcentratorDroppedFile(entry) };
+  }
+}
+async function uploadConcentratorDroppedItems(dataTransfer) {
+  const entries = Array.from(dataTransfer.items || [])
+    .map((item) => typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null)
+    .filter(Boolean);
+  if (entries.length) {
+    const sources = entries.map((entry) => ({ name: entry.name, enumerate: () => enumerateConcentratorDroppedEntry(entry) }));
+    await uploadConcentratorDirectorySources(sources);
+    return true;
+  }
+  const files = Array.from(dataTransfer.files || []);
+  if (files.length) await uploadMultiFiles('concentrator_files', files);
+  return files.length > 0;
+}
+
+async function* enumerateConcentratorFileObjects(files) {
+  // File objects are metadata handles supplied by the browser. The file bytes
+  // are not read here; each object is streamed only when its upload starts.
+  for (const file of files) {
+    yield {
+      name: file.webkitRelativePath || file.name,
+      relativePath: file.webkitRelativePath || file.name,
+      getFile: async () => file,
+    };
+  }
+}
+
+function queueConcentratorFallbackFolder(fileList) {
+  if (!fileList || !fileList.length) return;
+  // Walk the browser FileList once and retain only supported File handles.
+  // File contents are not read and unsupported files are never queued/uploaded.
+  const supported = [];
+  let ignored = 0;
+  let folderBytes = 0;
+  let folderName = 'Selected folder';
+  for (let index = 0; index < fileList.length; index += 1) {
+    const file = fileList[index];
+    if (!isSupportedConcentratorRuleFile(file.webkitRelativePath || file.name)) {
+      ignored += 1;
+      continue;
+    }
+    if (folderName === 'Selected folder') {
+      const relative = file.webkitRelativePath || '';
+      if (relative.includes('/')) folderName = relative.split('/')[0];
+    }
+    supported.push(file);
+    folderBytes += Number(file.size) || 0;
+  }
+  if (!supported.length) {
+    toast('This folder contains no supported rule files. Unsupported extensions were skipped.', true);
+    return;
+  }
+  const queuedFallbackFiles = pendingConcentratorFolders.reduce((sum, source) => sum + (Number(source.fileCount) || 0), 0);
+  const queuedFallbackBytes = pendingConcentratorFolders.reduce((sum, source) => sum + (Number(source.byteSize) || 0), 0);
+  const existing = uploadState.concentrator_files || [];
+  const existingBytes = existing.reduce((sum, item) => sum + (Number(item.size) || 0), 0);
+  if (existing.length + queuedFallbackFiles + supported.length > MULTI_FILE_FIELDS.concentrator_files.maxFiles) {
+    toast(`The selected folders exceed the ${MULTI_FILE_FIELDS.concentrator_files.maxFiles}-file limit. Unsupported extensions were skipped.`, true);
+    return;
+  }
+  if (existingBytes + queuedFallbackBytes + folderBytes > CONCENTRATOR_MAX_TOTAL_BYTES) {
+    toast('The selected folders and current collection exceed the 40 GiB combined upload limit.', true);
+    return;
+  }
+  pendingConcentratorFolders.push({
+    name: folderName,
+    fileCount: supported.length,
+    byteSize: folderBytes,
+    skippedCount: ignored,
+    enumerate: () => enumerateConcentratorFileObjects(supported),
+  });
+  renderConcentratorFolderQueue();
+  toast(`Queued “${folderName}” (${supported.length} supported files${ignored ? `, ${ignored} unsupported skipped` : ''}). Add another folder or upload the queue.`);
+}
+
+async function chooseConcentratorFolder() {
+  const fallback = $('concentrator_files-folder');
+  if (typeof window.showDirectoryPicker === 'function') {
+    try {
+      // Browsers expose one directory per picker dialog, not a multi-directory
+      // dialog. Retain each handle so repeated clicks queue multiple roots.
+      const directoryHandle = await window.showDirectoryPicker({ id: 'concentrator-rules', mode: 'read' });
+      pendingConcentratorFolders.push({
+        name: directoryHandle.name,
+        enumerate: () => enumerateConcentratorDirectoryFiles(directoryHandle),
+      });
+      renderConcentratorFolderQueue();
+      toast(`Added “${directoryHandle.name}”. Add another folder or upload ${pendingConcentratorFolders.length} queued folder(s).`);
+      return;
+    } catch (error) {
+      if (error && error.name === 'AbortError') return;
+      // Some deployments are not a secure context, so the modern picker API
+      // exists in the browser bundle but is unavailable for this origin.
+      if (fallback && (error?.name === 'SecurityError' || error?.name === 'NotAllowedError' || error?.name === 'TypeError')) {
+        fallback.click();
+        return;
+      }
+      toast(error && error.message ? error.message : 'Unable to select the folder.', true);
+      return;
+    }
+  }
+  // Compatibility fallback: each selected directory is queued as File handles;
+  // repeated Add folder clicks append further folders before a single upload.
+  if (fallback) fallback.click();
+}
+
+async function uploadMultiFiles(field, files, sourceInput = null) {
   if (!files.length) return;
   const { maxFiles, label } = MULTI_FILE_FIELDS[field] || { maxFiles: 32, label: field };
   uploadInProgress[field] = true;
-  const input = $(`${field}-file`);
+  const input = sourceInput || $(`${field}-file`);
+  let uploadedCount = 0;
   try {
-    if ((uploadState[field] || []).length + files.length > maxFiles) throw new Error(`Select no more than ${maxFiles} ${label} files.`);
-    for (const file of files) await uploadMultiFile(field, file);
-    toast(`${files.length} ${label} input file(s) uploaded.`);
+    let selectedFiles = files;
+    let ignoredFiles = 0;
+    if (field === 'concentrator_files') {
+      selectedFiles = supportedConcentratorFolderFiles(files);
+      ignoredFiles = files.length - selectedFiles.length;
+      if (!selectedFiles.length) throw new Error('The selected folder contains no supported rule files (.rule, .rules, .hr, .hashcat, .txt or .lst).');
+    }
+    if ((uploadState[field] || []).length + selectedFiles.length > maxFiles) throw new Error(`Select no more than ${maxFiles} ${label} files. Remove some selected files before adding this collection.`);
+    if (field === 'concentrator_files') {
+      const existingBytes = (uploadState[field] || []).reduce((sum, item) => sum + (Number(item.size) || 0), 0);
+      const incomingBytes = selectedFiles.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+      if (existingBytes + incomingBytes > CONCENTRATOR_MAX_TOTAL_BYTES) {
+        throw new Error('The selected files and current collection exceed the 40 GiB combined upload limit.');
+      }
+    }
+    for (const file of selectedFiles) {
+      await uploadMultiFile(field, file);
+      uploadedCount += 1;
+    }
+    toast(`${uploadedCount} ${label} input file(s) uploaded.${ignoredFiles ? ` Ignored ${ignoredFiles} unsupported file(s).` : ''}`);
   } catch (error) {
-    toast(error.message, true);
+    toast(`${error.message}${uploadedCount ? ` ${uploadedCount} file(s) were uploaded before the error.` : ''}`, true);
   } finally {
     uploadInProgress[field] = false;
     if (input) input.value = '';
     renderMultiFileState(field);
+    if (field === 'concentrator_files' && (uploadState[field] || []).length) await refreshConcentratorPreview();
   }
 }
 function configureFileInputs() {
   Object.keys(uploadState).forEach((field) => {
     if (field in MULTI_FILE_FIELDS) {
       const input = $(`${field}-file`);
-      if (input) input.addEventListener('change', (event) => uploadMultiFiles(field, Array.from(event.target.files || [])));
+      if (input && field === 'concentrator_files') {
+        input.addEventListener('change', (event) => uploadMultiFiles(field, Array.from(event.target.files || []), input));
+      } else if (input) {
+        input.addEventListener('change', (event) => uploadMultiFiles(field, Array.from(event.target.files || [])));
+      }
+      if (field === 'concentrator_files') {
+        const folderButton = $('concentrator-folder-picker');
+        if (folderButton) folderButton.addEventListener('click', () => { void chooseConcentratorFolder(); });
+        const folderInput = $('concentrator_files-folder');
+        if (folderInput) folderInput.addEventListener('change', (event) => { queueConcentratorFallbackFolder(event.target.files); folderInput.value = ''; });
+        const folderUpload = $('concentrator-folder-upload');
+        if (folderUpload) folderUpload.addEventListener('click', () => {
+          const sources = pendingConcentratorFolders.slice();
+          void uploadConcentratorDirectorySources(sources, { clearQueueOnSuccess: true });
+        });
+        const folderClear = $('concentrator-folder-clear');
+        if (folderClear) folderClear.addEventListener('click', () => {
+          pendingConcentratorFolders = [];
+          renderConcentratorFolderQueue();
+        });
+        renderConcentratorFolderQueue();
+      }
       const drop = document.querySelector(`[data-upload="${field}"] .drop-zone`);
       if (drop) {
         ['dragenter','dragover'].forEach(type => drop.addEventListener(type, (event) => { event.preventDefault(); drop.classList.add('dragover'); }));
         ['dragleave','drop'].forEach(type => drop.addEventListener(type, (event) => { event.preventDefault(); drop.classList.remove('dragover'); }));
-        drop.addEventListener('drop', (event) => { const files = Array.from(event.dataTransfer.files || []); if (files.length) uploadMultiFiles(field, files); });
+        drop.addEventListener('drop', (event) => {
+          if (field === 'concentrator_files') {
+            void uploadConcentratorDroppedItems(event.dataTransfer);
+            return;
+          }
+          const files = Array.from(event.dataTransfer.files || []);
+          if (files.length) uploadMultiFiles(field, files);
+        });
       }
       return;
     }
@@ -2424,6 +2733,12 @@ async function pollStatus() {
     }
     if (estimatorInputsChanged) scheduleRulestVramEstimate(100);
     renderStatus(data);
+    if (!['running', 'stopping'].includes(data.status) && !uploadInProgress.concentrator_files) {
+      const previewFingerprint = concentratorPreviewFingerprint();
+      if (previewFingerprint && previewFingerprint !== lastConcentratorPreviewFingerprint) {
+        void refreshConcentratorPreview();
+      }
+    }
     // Aether's persistent history now lives in the shared run-history view.
     // Refresh it after a run completes instead of calling the removed legacy
     // Aether-only history loader.
@@ -2923,6 +3238,8 @@ function selectConcentratorMode(mode) {
   document.querySelectorAll('[data-concentrator-panel]').forEach((panel) => {
     panel.hidden = panel.dataset.concentratorPanel !== activeConcentratorMode;
   });
+  const previewPanel = $('conc-preview-summary');
+  if (previewPanel) previewPanel.hidden = activeConcentratorMode !== 'extract';
   const copy = {
     extract: ['Extract top rules', 'Aggregate the uploaded rule files, rank unique rules by frequency and export the top entries.', 'Rule extraction ready', 'Upload at least one rule file, choose the extraction limit and launch the processor.'],
     combo: ['Combinatorial generation', 'Generate valid combinations from the most frequent safe operator tokens in the uploaded corpus.', 'Combinatorial generation ready', 'Set the target count and token length range before launching generation.'],
@@ -2933,6 +3250,52 @@ function selectConcentratorMode(mode) {
   $('concentrator-mode-description').textContent = copy[1];
   $('concentrator-launch-title').textContent = copy[2];
   $('concentrator-launch-hint').textContent = copy[3];
+}
+function concentratorPreviewFingerprint() {
+  const files = uploadState.concentrator_files || [];
+  if (!files.length) return '';
+  const maxLength = $('conc_max_length')?.value || '255';
+  const keys = files.map((file) => file.asset_id ? `asset:${file.asset_id}` : `file:${file.name || ''}:${Number(file.size) || 0}`).sort();
+  return `${maxLength}|${keys.join('|')}`;
+}
+function setConcentratorPreviewState(title, detail, isError = false) {
+  const count = $('conc-preview-unique-count');
+  const hint = $('conc-preview-detail');
+  const summary = $('conc-preview-summary');
+  if (count) count.textContent = title;
+  if (hint) hint.textContent = detail;
+  if (summary) summary.classList.toggle('error', isError);
+}
+async function refreshConcentratorPreview() {
+  if (!(uploadState.concentrator_files || []).length) {
+    setConcentratorPreviewState('—', 'Upload files or choose a folder to count unique valid rules after deduplication.');
+    return;
+  }
+  if (uploadInProgress.concentrator_files) return;
+  const requestId = ++concentratorPreviewRequestId;
+  const button = $('conc-preview-refresh');
+  const startButton = $('start-concentrator-run');
+  lastConcentratorPreviewFingerprint = concentratorPreviewFingerprint();
+  if (button) { button.disabled = true; button.textContent = 'Scanning…'; }
+  if (startButton) startButton.disabled = true;
+  setConcentratorPreviewState('Counting…', 'Scanning selected rule files and deduplicating normalized valid rules.');
+  try {
+    const maxLength = integerOrBlank('conc_max_length', 'Maximum input rule length', 1);
+    if (maxLength > 255) throw new Error('Maximum input rule length cannot exceed 255.');
+    const result = await apiPost('/api/concentrator/preview', { max_length: maxLength });
+    if (requestId !== concentratorPreviewRequestId) return;
+    setConcentratorPreviewState(
+      Number(result.unique_rules || 0).toLocaleString(),
+      `${Number(result.valid_rule_lines || 0).toLocaleString()} valid input lines · ${Number(result.duplicates_removed || 0).toLocaleString()} duplicates removed · ${Number(result.invalid_or_skipped || 0).toLocaleString()} invalid/over-length lines skipped across ${Number(result.files_scanned || 0).toLocaleString()} files · ${Number(result.workers_used || 1).toLocaleString()} workers.`
+    );
+  } catch (error) {
+    if (requestId === concentratorPreviewRequestId) setConcentratorPreviewState('Unavailable', error.message, true);
+  } finally {
+    if (requestId === concentratorPreviewRequestId) {
+      if (button) { button.disabled = false; button.textContent = '↻ Recount rules'; }
+      if (startButton) startButton.disabled = currentStatus === 'running' || uploadInProgress.concentrator_files;
+    }
+  }
 }
 function collectConcentratorOptions() {
   if (!(uploadState.concentrator_files || []).length) throw new Error('Upload at least one rule file for Concentrator.');
@@ -3141,6 +3504,8 @@ function initializeApp() {
   $('ranker-cancel').addEventListener('click', cancelRankerRun);
   $('start-concentrator-run').addEventListener('click', startConcentratorRun);
   $('concentrator-cancel').addEventListener('click', cancelConcentratorRun);
+  $('conc-preview-refresh').addEventListener('click', refreshConcentratorPreview);
+  $('conc_max_length').addEventListener('change', () => { if ((uploadState.concentrator_files || []).length) refreshConcentratorPreview(); });
   $('rulestripper-start').addEventListener('click', () => startUtilityRun('rulestripper'));
   $('rulestripper-cancel').addEventListener('click', () => cancelUtilityRun('rulestripper'));
   $('minimizer-start').addEventListener('click', () => startUtilityRun('minimizer'));

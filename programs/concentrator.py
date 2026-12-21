@@ -17,6 +17,7 @@ import math
 import itertools
 import multiprocessing
 import tempfile
+import shutil
 import random
 import datetime
 import threading
@@ -603,6 +604,320 @@ def gpu_validate_rules(rules_list: List[str], max_rule_length: int = HASHCAT_MAX
 # PARALLEL FILE PROCESSING
 # ==============================================================================
 
+def source_rule_tokens(line: str, max_rule_length: int) -> Optional[List[str]]:
+    """Return validated source tokens using the canonical Extract input contract."""
+    line = line.rstrip('\r\n')
+    if not line or not line.strip():
+        return None
+    try:
+        source_bytes = len(line.encode('utf-8', 'surrogateescape'))
+    except UnicodeEncodeError:
+        return None
+    if source_bytes > min(int(max_rule_length), HASHCAT_MAX_RULE_LINE_BYTES):
+        return None
+    if not is_valid_hashcat_rule_syntax(line):
+        return None
+    tokens = _rule_tokens(line)
+    if not tokens or any(token[0] in NEVER_PRODUCE_OPS for token in tokens):
+        return None
+    return tokens
+
+
+def normalize_source_rule_line(line: str, max_rule_length: int) -> Optional[str]:
+    """Return the canonical rule-file key used by both extraction and preview."""
+    tokens = source_rule_tokens(line, max_rule_length)
+    return ''.join(tokens) if tokens else None
+
+
+def _preview_available_cpu_count() -> int:
+    """Return every CPU available to this process, including container quotas."""
+    limits: List[int] = []
+    try:
+        affinity = os.sched_getaffinity(0)
+        if affinity:
+            limits.append(len(affinity))
+    except (AttributeError, OSError):
+        pass
+
+    if not limits:
+        limits.append(max(1, os.cpu_count() or multiprocessing.cpu_count() or 1))
+
+    # CPU affinity/cpuset alone can expose more logical CPUs than a container
+    # is allowed to consume. Respect cgroup quotas without imposing an arbitrary
+    # application-level cap (such as the former eight-worker limit).
+    quota_files = (
+        ("/sys/fs/cgroup/cpu.max", "v2"),
+        ("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "v1_quota"),
+        ("/sys/fs/cgroup/cpu/cpu.cfs_period_us", "v1_period"),
+    )
+    quota_limit_applied = False
+    try:
+        with open(quota_files[0][0], "r", encoding="ascii") as handle:
+            fields = handle.read().strip().split()
+        if len(fields) >= 2 and fields[0] != "max":
+            quota, period = int(fields[0]), int(fields[1])
+            if quota > 0 and period > 0:
+                limits.append(max(1, int(math.ceil(quota / period))))
+                quota_limit_applied = True
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
+
+    if not quota_limit_applied:
+        try:
+            with open(quota_files[1][0], "r", encoding="ascii") as handle:
+                quota = int(handle.read().strip())
+            with open(quota_files[2][0], "r", encoding="ascii") as handle:
+                period = int(handle.read().strip())
+            if quota > 0 and period > 0:
+                limits.append(max(1, int(math.ceil(quota / period))))
+        except (OSError, ValueError, ZeroDivisionError):
+            pass
+
+    return max(1, min(limits))
+
+
+def _normalize_preview_rule_line(line: str, source_byte_length: int, max_rule_length: int) -> Optional[bytes]:
+    """Normalize one decoded source line to its exact SQLite BLOB key.
+
+    The caller supplies the byte length measured before decoding, so this path
+    avoids an extra encode/decode round trip for every candidate. BLOB keys also
+    preserve surrogateescaped bytes without sqlite3 TEXT encoding conversions.
+    """
+    if not line.strip() or source_byte_length > max_rule_length:
+        return None
+    if not is_valid_hashcat_rule_syntax(line):
+        return None
+    tokens = _rule_tokens(line)
+    if not tokens or any(token[0] in NEVER_PRODUCE_OPS for token in tokens):
+        return None
+    return ''.join(tokens).encode('utf-8', errors='surrogateescape')
+
+
+def _preview_count_chunk(task: Tuple[str, int, int, str, int, int]) -> Tuple[int, int, int, int, int]:
+    """Process a byte range of one source file and insert keys into shared SQLite.
+
+    Worker arguments contain only paths, offsets and scalar options. Source rule
+    text is read locally by each process; no line/rule collections cross IPC.
+    Each process keeps only a bounded insert batch in Python memory.
+    """
+    filepath, start, end, db_path, max_rule_length, batch_size = task
+    connection = sqlite3.connect(db_path, timeout=120.0)
+    connection.execute('PRAGMA busy_timeout=120000')
+    connection.execute('PRAGMA synchronous=OFF')
+    connection.execute('PRAGMA temp_store=FILE')
+    connection.execute('PRAGMA mmap_size=0')
+    connection.execute('PRAGMA cache_size=-512')
+
+    candidate_lines = 0
+    valid_lines = 0
+    comment_lines = 0
+    blank_lines = 0
+    batch: List[Tuple[bytes]] = []
+    insert_sql = 'INSERT OR IGNORE INTO rules(rule) VALUES (?)'
+
+    def flush_batch() -> None:
+        if not batch:
+            return
+        # SQLite serializes writers; each process parses independently and only
+        # takes the write lock for a bounded batch. busy_timeout handles contention.
+        connection.execute('BEGIN IMMEDIATE')
+        try:
+            connection.executemany(insert_sql, batch)
+            connection.commit()
+            batch.clear()
+        except Exception:
+            connection.rollback()
+            raise
+
+    try:
+        with open(filepath, 'rb', buffering=256 * 1024) as handle:
+            if start > 0:
+                handle.seek(start - 1)
+                previous = handle.read(1)
+                if previous == b'\r':
+                    # Do not count the LF half of a CRLF separator as an empty line.
+                    current = handle.read(1)
+                    if current != b'\n':
+                        handle.seek(start)
+                elif previous != b'\n':
+                    handle.seek(start)
+                    handle.readline()  # discard the partial record at this boundary
+            else:
+                handle.seek(0)
+
+            while True:
+                line_start = handle.tell()
+                if line_start >= end:
+                    break
+                raw_line = handle.readline()
+                if not raw_line:
+                    break
+                line = raw_line.rstrip(b'\r\n')
+                if not line:
+                    blank_lines += 1
+                    continue
+                try:
+                    decoded = line.decode('utf-8', errors='surrogateescape')
+                except UnicodeDecodeError:
+                    candidate_lines += 1
+                    continue
+                if not decoded.strip():
+                    blank_lines += 1
+                    continue
+                if decoded.startswith('#'):
+                    comment_lines += 1
+                    continue
+
+                candidate_lines += 1
+                normalized = _normalize_preview_rule_line(decoded, len(line), max_rule_length)
+                if normalized is None:
+                    continue
+                valid_lines += 1
+                batch.append((normalized,))
+                if len(batch) >= batch_size:
+                    flush_batch()
+
+        flush_batch()
+        return candidate_lines, valid_lines, comment_lines, blank_lines, 1
+    finally:
+        connection.close()
+
+
+def _preview_multiprocessing_context():
+    """Use a clean forkserver where available, avoiding fork-from-web-thread hazards."""
+    methods = multiprocessing.get_all_start_methods()
+    if "forkserver" in methods:
+        try:
+            # Preload the module once in the single-threaded forkserver so worker
+            # processes share its code pages copy-on-write instead of re-importing
+            # the full Concentrator module independently.
+            multiprocessing.set_forkserver_preload([__name__])
+        except (AttributeError, RuntimeError, ValueError):
+            pass
+        return multiprocessing.get_context("forkserver")
+    return multiprocessing.get_context("spawn")
+
+
+def _build_preview_chunk_plan(
+    valid_paths: List[str],
+    total_bytes: int,
+    workers: int,
+) -> List[Tuple[str, int, int]]:
+    """Build small metadata-only byte-range tasks; never read file contents here."""
+    # Aim for four bounded tasks per worker. A smaller 16 KiB floor lets
+    # high-core-count hosts keep all available CPUs busy on medium-sized files;
+    # large inputs still scale chunk size up, keeping the task list compact.
+    chunk_bytes = max(16 * 1024, int(math.ceil(float(total_bytes) / max(1, workers * 4))))
+    tasks: List[Tuple[str, int, int]] = []
+    for filepath in valid_paths:
+        try:
+            size = os.path.getsize(filepath)
+        except OSError:
+            continue
+        if size <= 0:
+            continue
+        start = 0
+        while start < size:
+            end = min(size, start + chunk_bytes)
+            tasks.append((filepath, start, end))
+            start = end
+    return tasks
+
+
+def preview_unique_rule_count(
+    filepaths: List[str],
+    max_rule_length: int = HASHCAT_MAX_RULE_LINE_BYTES,
+    temp_root: Optional[str] = None,
+    batch_size: int = 1024,
+) -> Dict[str, int]:
+    """Count valid unique source rules with bounded-memory multiprocessing.
+
+    Workers receive file paths and byte ranges, not Python lists of rules. Each
+    worker streams its range and writes bounded batches to one disk-backed SQLite
+    index. SQLite provides exact cross-file/cross-process deduplication, while the
+    parent receives only five integer counters per completed range.
+    """
+    valid_paths = [str(path) for path in filepaths if os.path.isfile(path)]
+    if not valid_paths:
+        raise ValueError("No valid Concentrator rule files are selected.")
+    max_rule_length = int(max_rule_length)
+    if not 1 <= max_rule_length <= HASHCAT_MAX_RULE_LINE_BYTES:
+        raise ValueError(f"Maximum rule line length must be between 1 and {HASHCAT_MAX_RULE_LINE_BYTES} bytes.")
+    batch_size = max(128, min(int(batch_size), 4096))
+
+    sizes = [os.path.getsize(path) for path in valid_paths]
+    total_bytes = sum(sizes)
+    available_cpus = _preview_available_cpu_count()
+    # Use every CPU exposed to this process when there is enough input to
+    # create at least one bounded task per CPU. There is no fixed worker cap;
+    # tiny inputs naturally use fewer processes because they have fewer tasks.
+    tasks = _build_preview_chunk_plan(valid_paths, total_bytes, available_cpus)
+    workers = max(1, min(available_cpus, len(tasks) or 1))
+    db_parent = str(temp_root) if temp_root else None
+
+    with tempfile.TemporaryDirectory(prefix=".concentrator-preview-", dir=db_parent) as temp_dir:
+        db_path = os.path.join(temp_dir, "unique-rules.sqlite3")
+        connection = sqlite3.connect(db_path)
+        try:
+            # This is disposable preview data, never a project/library database.
+            connection.execute("PRAGMA journal_mode=OFF")
+            connection.execute("PRAGMA synchronous=OFF")
+            connection.execute("PRAGMA temp_store=FILE")
+            connection.execute("PRAGMA mmap_size=0")
+            connection.execute("PRAGMA cache_size=-512")
+            free_bytes = shutil.disk_usage(temp_dir).free
+            reserve_bytes = max(256 * 1024 * 1024, free_bytes // 10)
+            max_pages = max(1024, (free_bytes - reserve_bytes) // 4096)
+            connection.execute(f"PRAGMA max_page_count={int(max_pages)}")
+            connection.execute("CREATE TABLE rules (rule BLOB PRIMARY KEY) WITHOUT ROWID")
+            connection.commit()
+        finally:
+            # Close before forking/spawning so workers never inherit a live
+            # sqlite connection or its file descriptor.
+            connection.close()
+
+        candidate_lines = valid_lines = comment_lines = blank_lines = 0
+        if tasks:
+            worker_tasks = (
+                (filepath, start, end, db_path, max_rule_length, batch_size)
+                for filepath, start, end in tasks
+            )
+            if workers == 1:
+                results = map(_preview_count_chunk, worker_tasks)
+                for counts in results:
+                    candidate_lines += counts[0]
+                    valid_lines += counts[1]
+                    comment_lines += counts[2]
+                    blank_lines += counts[3]
+            else:
+                context = _preview_multiprocessing_context()
+                with context.Pool(processes=workers) as pool:
+                    for counts in pool.imap_unordered(_preview_count_chunk, worker_tasks, chunksize=1):
+                        candidate_lines += counts[0]
+                        valid_lines += counts[1]
+                        comment_lines += counts[2]
+                        blank_lines += counts[3]
+
+        connection = sqlite3.connect(db_path)
+        try:
+            unique_rules = int(connection.execute("SELECT COUNT(*) FROM rules").fetchone()[0])
+        finally:
+            connection.close()
+
+        return {
+            "files_scanned": len(valid_paths),
+            "candidate_lines": candidate_lines,
+            "valid_rule_lines": valid_lines,
+            "unique_rules": unique_rules,
+            "duplicates_removed": max(0, valid_lines - unique_rules),
+            "invalid_or_skipped": max(0, candidate_lines - valid_lines),
+            "comment_lines": comment_lines,
+            "blank_lines": blank_lines,
+            "workers_used": workers,
+            "chunks_scanned": len(tasks),
+        }
+
+
 def process_single_file(filepath: str, max_rule_length: int) -> Tuple[Dict[str, int], Dict[str, int], int]:
     """Read one rule file and return (operator_counts, rule_counts, comment_lines).
 
@@ -631,19 +946,10 @@ def process_single_file(filepath: str, max_rule_length: int) -> Tuple[Dict[str, 
                 if line.startswith('#'):
                     comment_lines += 1
                     continue
-                source_bytes = len(line.encode('utf-8', 'surrogateescape'))
-                if source_bytes > min(int(max_rule_length), HASHCAT_MAX_RULE_LINE_BYTES):
-                    continue
-                if not is_valid_hashcat_rule_syntax(line):
-                    continue
-                tokens = _rule_tokens(line)
+                tokens = source_rule_tokens(line, max_rule_length)
                 if not tokens:
                     continue
                 clean = ''.join(tokens)
-                if not clean:
-                    continue
-                if _has_banned_op(clean):
-                    continue
                 rule_counts[clean] += 1
                 for token in tokens:
                     operator_counts[token] += 1

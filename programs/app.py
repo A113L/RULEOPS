@@ -252,7 +252,7 @@ LIBRARY_FIELD_CATEGORIES = {
     "aether_files": "rules", "a_string_payloads": "a_string_payloads",
 }
 LIBRARY_ASSET_ID_RE = re.compile(r"^[a-f0-9]{32}_[A-Za-z0-9._ -]{1,180}$")
-MAX_CONCENTRATOR_FILES = 32
+MAX_CONCENTRATOR_FILES = 512
 MAX_CONCENTRATOR_TOTAL_BYTES = 40 * 1024 * 1024 * 1024
 # Aether benchmarks each rule file's chains individually on the GPU, so an
 # unbounded batch is far more time-costly per file than Concentrator's merge;
@@ -265,6 +265,7 @@ MULTI_FILE_UPLOAD_LIMITS = {
     "aether_files": (MAX_AETHER_FILES, MAX_AETHER_TOTAL_BYTES, "Aether"),
 }
 UPLOADS_ACTIVE = set()
+CONCENTRATOR_PREVIEW_LOCK = threading.Lock()
 UPLOAD_RESERVATIONS = {}  # field -> declared bytes, reserved before reading body
 PROCESS = None
 RUN_THREAD = None
@@ -5084,6 +5085,8 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_ranker_run()
         elif parsed.path == "/api/ranker/cancel":
             self.handle_ranker_cancel()
+        elif parsed.path == "/api/concentrator/preview":
+            self.handle_concentrator_preview()
         elif parsed.path == "/api/concentrator/run":
             self.handle_concentrator_run()
         elif parsed.path == "/api/concentrator/cancel":
@@ -5495,6 +5498,9 @@ class Handler(BaseHTTPRequestHandler):
             if field in UPLOADS_ACTIVE:
                 self.send_json({"error": f"A {field.upper()} upload is already in progress."}, 409)
                 return
+            if CONCENTRATOR_PREVIEW_LOCK.locked():
+                self.send_json({"error": "Wait for the Concentrator rule-count preview to finish before uploading files."}, 409)
+                return
             current_meta = UPLOADS_META.get(field)
             # Only transient files are actually replaced/deleted. Saved library
             # assets remain reusable even when an input slot switches to a new file.
@@ -5719,6 +5725,9 @@ class Handler(BaseHTTPRequestHandler):
             if UPLOADS_ACTIVE:
                 self.send_json({"error": "Wait for active uploads to finish before selecting saved inputs."}, 409)
                 return
+            if field == "concentrator_files" and CONCENTRATOR_PREVIEW_LOCK.locked():
+                self.send_json({"error": "Wait for the Concentrator rule-count preview to finish before changing the rule collection."}, 409)
+                return
             multi_file_limits = MULTI_FILE_UPLOAD_LIMITS.get(field)
             if multi_file_limits:
                 max_files, max_total_bytes, label = multi_file_limits
@@ -5930,6 +5939,50 @@ class Handler(BaseHTTPRequestHandler):
         thread.start()
         self.send_json({"ok": True, "job_id": run_id, "output": output_name, "tool": "ranker", "mode": mode})
 
+    def handle_concentrator_preview(self):
+        """Return an exact, low-RAM deduplicated rule count for Extract preflight."""
+        data = self.read_json_body(32 * 1024)
+        if self._body_read_failed:
+            return
+        if not isinstance(data, dict):
+            self.send_json({"error": "Invalid Concentrator preview request."}, 400)
+            return
+        try:
+            max_length = int(data.get("max_length", HASHCAT_MAX_RULE_LINE_BYTES))
+        except (TypeError, ValueError):
+            self.send_json({"error": "Maximum rule line length must be an integer."}, 400)
+            return
+        if not 1 <= max_length <= HASHCAT_MAX_RULE_LINE_BYTES:
+            self.send_json({"error": f"Maximum rule line length must be between 1 and {HASHCAT_MAX_RULE_LINE_BYTES} bytes."}, 400)
+            return
+        if not CONCENTRATOR_PREVIEW_LOCK.acquire(blocking=False):
+            self.send_json({"error": "A Concentrator rule-count preview is already running."}, 409)
+            return
+        try:
+            with LOCK:
+                if STATE.get("status") in ("running", "stopping"):
+                    self.send_json({"error": "A Concentrator preview is unavailable while a job is running."}, 409)
+                    return
+                if UPLOADS_ACTIVE:
+                    self.send_json({"error": "Wait for active uploads to finish before scanning the rule collection."}, 409)
+                    return
+                selected = [dict(item) for item in (UPLOADS_META.get("concentrator_files") or []) if isinstance(item, dict)]
+                paths = [str(item.get("path")) for item in selected if item.get("path")]
+            if not paths:
+                self.send_json({"error": "Upload or select at least one rule file before previewing the Extract count."}, 400)
+                return
+            from programs.concentrator import preview_unique_rule_count
+            result = preview_unique_rule_count(paths, max_length, temp_root=str(UPLOADS))
+            result["max_rule_length"] = max_length
+            result["total_input_bytes"] = sum(max(0, int(item.get("size") or 0)) for item in selected)
+            self.send_json({"ok": True, **result})
+        except (OSError, sqlite3.Error) as exc:
+            self.send_json({"error": f"Could not complete the disk-backed rule-count preview: {exc}"}, 507)
+        except Exception as exc:
+            self.send_json({"error": f"Could not count unique rules: {type(exc).__name__}: {exc}"}, 500)
+        finally:
+            CONCENTRATOR_PREVIEW_LOCK.release()
+
     def handle_concentrator_run(self):
         global RUN_THREAD
         data = self.read_json_body(1024 * 1024)
@@ -5948,6 +6001,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if UPLOADS_ACTIVE:
                 self.send_json({"error": "Wait for all active file uploads to finish before starting."}, 409)
+                return
+            if CONCENTRATOR_PREVIEW_LOCK.locked():
+                self.send_json({"error": "Wait for the Concentrator rule-count preview to finish before starting."}, 409)
                 return
             run_id = uuid.uuid4().hex[:10]
             run_dir = DATA / run_id

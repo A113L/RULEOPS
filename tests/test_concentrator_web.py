@@ -139,3 +139,109 @@ def test_ruleops_ranker_legacy_selector_is_prominent_and_persistent():
     assert "sessionStorage.setItem" in js and "ruleops-ranker-mode" in js
     assert "sessionStorage.getItem" in js and "ruleops-ranker-mode" in js
     assert '#ranker-engine-mode-card[hidden]{display:none!important}' in css
+
+
+def test_concentrator_extract_folder_picker_and_dedup_preview_are_exposed():
+    root = app.ROOT
+    html = (root / "web" / "index.html").read_text(encoding="utf-8")
+    js = (root / "web" / "app.js").read_text(encoding="utf-8")
+    source = (root / "programs" / "app.py").read_text(encoding="utf-8")
+    assert 'id="concentrator-folder-picker"' in html
+    assert 'id="concentrator-folder-upload"' in html
+    assert 'id="concentrator-folder-clear"' in html
+    assert 'id="concentrator-folder-queue"' in html
+    assert 'id="concentrator_files-folder"' in html
+    assert "webkitdirectory" in html and "directory multiple" in html
+    assert "$('concentrator-folder-picker')" in js
+    assert "window.showDirectoryPicker" in js
+    assert "pendingConcentratorFolders.push({" in js
+    assert "queueConcentratorFallbackFolder(event.target.files)" in js
+    assert "enumerateConcentratorFileObjects(files)" in js
+    assert "uploadConcentratorDirectorySources(sources, { clearQueueOnSuccess: true })" in js
+    assert "uploadConcentratorDroppedItems(event.dataTransfer)" in js
+    assert "enumerateConcentratorDroppedEntry" in js
+    assert "enumerateConcentratorDirectoryFiles" in js
+    assert "isSupportedConcentratorRuleFile(entry.name)" in js
+    assert "CONCENTRATOR_RULE_FILE_EXTENSIONS = new Set" in js
+    assert "The selected files and current collection exceed the 40 GiB combined upload limit." in js
+    assert "SecurityError" in js and "fallback.click()" in js
+    folder_row = html.index('id="concentrator-folder-picker"')
+    individual_file_picker = html.index('id="concentrator_files-file"')
+    assert folder_row < individual_file_picker
+    assert 'Choose individual rule files' in html
+    assert 'Add one or more folders' in html
+    assert 'Select multiple rule files · 40 GiB combined upload limit' not in html
+    assert 'id="conc-preview-unique-count"' in html
+    assert 'id="conc-preview-refresh"' in html
+    assert "supportedConcentratorFolderFiles" in js
+    assert "refreshConcentratorPreview" in js
+    assert "previewPanel.hidden = activeConcentratorMode !== 'extract'" in js
+    assert "'/api/concentrator/preview'" in js
+    assert 'parsed.path == "/api/concentrator/preview"' in source
+    assert "MAX_CONCENTRATOR_FILES = 512" in source
+
+
+def test_concentrator_preview_counts_exact_unique_normalized_rules_on_disk(tmp_path):
+    from programs.concentrator import preview_unique_rule_count, process_single_file
+
+    first = tmp_path / "first.rule"
+    second = tmp_path / "nested" / "second.rules"
+    second.parent.mkdir()
+    first.write_text(":\nl\n$1\nz\n# source comment\n\n", encoding="utf-8")
+    second.write_text("l\n$1\nu\n", encoding="utf-8")
+
+    result = preview_unique_rule_count([str(first), str(second)], max_rule_length=255, temp_root=str(tmp_path))
+
+    assert result["files_scanned"] == 2
+    assert result["candidate_lines"] == 7
+    assert result["valid_rule_lines"] == 6
+    assert result["unique_rules"] == 4
+    assert result["duplicates_removed"] == 2
+    assert result["invalid_or_skipped"] == 1
+    assert result["comment_lines"] == 1
+    assert result["blank_lines"] == 1
+    # The disposable SQLite index must be removed after the preview.
+    assert not list(tmp_path.glob(".concentrator-preview-*"))
+
+    _, first_counts, _ = process_single_file(str(first), 255)
+    assert first_counts[":"] == 1
+    assert first_counts["l"] == 1
+    assert first_counts["$1"] == 1
+    assert "z" not in first_counts
+
+
+def test_concentrator_preview_respects_max_source_line_length(tmp_path):
+    from programs.concentrator import preview_unique_rule_count
+
+    source = tmp_path / "long.rule"
+    source.write_text(":\n" + ("$1" * 130) + "\n", encoding="utf-8")
+    result = preview_unique_rule_count([str(source)], max_rule_length=8, temp_root=str(tmp_path))
+    assert result["valid_rule_lines"] == 1
+    assert result["unique_rules"] == 1
+    assert result["invalid_or_skipped"] == 1
+
+
+def test_concentrator_preview_uses_multiprocessing_without_rule_ipc_copies(tmp_path, monkeypatch):
+    from programs import concentrator
+
+    monkeypatch.setattr(concentrator, "_preview_available_cpu_count", lambda: 12)
+    source = tmp_path / "large.rule"
+    line = "$1$2$3$4$5$6$7$8$9$0\n"
+    line_count = 350_000
+    with source.open("w", encoding="utf-8", newline="") as handle:
+        for _ in range(line_count):
+            handle.write(line)
+
+    result = concentrator.preview_unique_rule_count(
+        [str(source)], max_rule_length=255, temp_root=str(tmp_path), batch_size=512
+    )
+
+    assert result["files_scanned"] == 1
+    assert result["candidate_lines"] == line_count
+    assert result["valid_rule_lines"] == line_count
+    assert result["unique_rules"] == 1
+    assert result["duplicates_removed"] == line_count - 1
+    # The preview must not retain the old fixed eight-worker cap.
+    assert result["workers_used"] == 12
+    assert result["chunks_scanned"] >= result["workers_used"]
+    assert not list(tmp_path.glob(".concentrator-preview-*"))

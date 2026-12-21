@@ -9,7 +9,7 @@
 <a href="https://a113l.github.io/RULEOPS/">
  <img src="docs/assets/ruleops-rulest-banner.svg" width="1000" alt="RuleOps GPU collection">
 
-**Rulest · Ranker · Aether · Minimizer · Concentrator**
+**Rulest · Ranker · Aether · Minimizer · Concentrator · Rulestripper**
 
 </div>
 

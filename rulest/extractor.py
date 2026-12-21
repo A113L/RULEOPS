@@ -337,7 +337,7 @@ class GPUExtractor:
                 max_seeds_label = "unlimited" if self.topn_max_seeds <= 0 else f"{self.topn_max_seeds:,}"
                 log_section(f"TOP-N — In-memory seed generation (deduped, {mode})")
                 log_info(
-                    f"[TOPN]   Analysing {len(sample):,} target passwords → up to {max_seeds_label} seeds ({budget_mode} budget)"
+                    f"[TOPN] Analysing {len(sample):,} target passwords → up to {max_seeds_label} seeds ({budget_mode} budget)"
                 )
                 from .topn_seedgen import resolve_affix_scan_workers
                 topn_workers = resolve_affix_scan_workers(len(sample), self.topn_workers)

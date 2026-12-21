@@ -4,7 +4,7 @@ This note documents the weighted Combinatorial generator and the optional Combo 
 
 ## Weighted Combinatorial generation
 
-The Combo dispatcher uses the weighted path when the normalized source contains at least 50 unique rules and `--combo-uniform` was not specified. Otherwise it reports the reason and uses the legacy uniform Cartesian-product path. The default operator pool size is 96, configurable from the UI between 16 and 160 with `CONCENTRATOR_POOL_SIZE` as the environment-level setting.
+The Combo dispatcher uses the weighted path when the normalized source contains at least 50 unique rules and `--combo-uniform` was not specified. Otherwise it reports the reason and uses the legacy uniform Cartesian-product path. The default operator pool size is 160, configurable from the UI between 16 and 160 with `CONCENTRATOR_POOL_SIZE` as the environment-level setting.
 
 The adaptive pool draws approximately two thirds of its slots from corpus-ranked operators and one sixth from the curated crack-focused token list. The remaining one sixth is reserved for tokens observed in positive CELF feedback. Quotas are limited by available unique tokens, duplicate slots are not wasted, and unused quota is deterministically returned to the other sources. Operators in `NEVER_PRODUCE_OPS` are excluded.
 

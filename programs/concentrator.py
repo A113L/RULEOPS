@@ -1882,7 +1882,7 @@ def build_operator_bigram_weights(
 
 def build_weighted_combo_pool(
     sorted_operators: List[Tuple[str, int]],
-    max_pool_size: int = 96,
+    max_pool_size: int = 160,
     full_rule_counts: Optional[Dict[str, int]] = None,
     presence_mix: Optional[float] = None,
     operator_presence_counts: Optional[Dict[str, int]] = None,
@@ -3994,7 +3994,7 @@ def concentrator_main_processing(args: Any) -> None:
         # enumeration, so fall back to the original cartesian-product path.
         MIN_CORPUS_FOR_WEIGHTING = 50
         if not getattr(args, 'combo_uniform', False) and len(full_rule_counts) >= MIN_CORPUS_FOR_WEIGHTING:
-            requested_pool_size = max(16, min(160, int(os.environ.get('CONCENTRATOR_POOL_SIZE', '96'))))
+            requested_pool_size = max(16, min(160, int(os.environ.get('CONCENTRATOR_POOL_SIZE', '160'))))
             auto_pool = os.environ.get("CONCENTRATOR_COMBO_AUTO_POOL", "0").strip().lower() not in {"0", "false", "no", "off"}
             try:
                 pool_headroom = float(os.environ.get("CONCENTRATOR_COMBO_POOL_HEADROOM", "1.35"))

@@ -12,7 +12,7 @@
 
 <img src="docs/assets/GPU RuleOps Sticker Collection.png" width="850" alt="RuleOps GPU collection">
 
-**Ranker · Aether · Minimizer · Concentrator**
+**Rulest · Ranker · Aether · Minimizer · Concentrator**
 
 </div>
 

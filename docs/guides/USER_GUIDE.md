@@ -525,7 +525,7 @@ Full option list: `python programs/cli/run_ranker.py handler --help`.
 
 ## 6. Concentrator — collecting and cleaning rules
 
-Concentrator works with one or more rule files or directories containing rule files. In the UI, select **Rule source files**, then choose one of four modes.
+Concentrator works with one or more Hashcat rule files. In the UI, select individual files with the file picker or drop a folder tree onto the upload area; dropped folders are scanned recursively. Then choose one of four modes. The current temporary input collection is cleared after the job ends, while files already saved in the reusable library remain available.
 
 ### 6.1 Extract
 
@@ -537,21 +537,36 @@ Aggregates input files, counts occurrences, and exports a specified number of un
 
 ### 6.2 Combinatorial
 
-Generates combinations of rule units/tokens from the input collection.
+Generates combinations of rule units/tokens from the input collection. With at least 50 unique source rules, the default path uses weighted, best-first generation; smaller corpora and the explicit `--combo-uniform` option use the original uniform Cartesian-product generator.
 
 - **Target rules** — target number of generated rules.
 - **Minimum / Maximum token length** — length range for combinations.
+- **Operator pool size** — adaptive vocabulary size (16–160; default 96).
 
-The target count is a generation goal; the actual output depends on validity, available combinations, and filters.
+The weighted path estimates the probability of a token starting a rule and the probability of a token following its immediate predecessor. These **bigrams** are counted only from adjacent tokens in the original source rules; tokens outside the selected pool are not removed first, so non-adjacent operators are never accidentally treated as neighbors. Counts use additive smoothing, leaving valid unseen transitions reachable. Contiguous three-token observations add a trigram context, interpolated back toward the last-token bigram when the trigram sample is sparse. The resulting probabilities guide an ordered best-first search rather than a uniform Cartesian walk. The requested target is a generation goal; the actual output can be lower when buckets run out of valid unique combinations or filters reject candidates.
 
-### 6.3 Markov
+The operator pool is balanced between corpus-observed operators and curated crack-focused tokens, with any unused CELF reserve returned to the other sources. Generation is split into token-length buckets; without CELF history, the budget is spread evenly across requested lengths.
+
+### 6.3 CELF-guided iterative Combinatorial generation
+
+This is an optional mode inside **Combinatorial**. Turn on **CELF-guided iterative generation**, then select both the **CELF BASE wordlist** and **Cracked targets** from the saved input library. The UI displays each selected filename and size below its selector. CELF requires GPU/OpenCL acceleration; turning on OpenCL for an ordinary Combo run does not by itself start CELF.
+
+- **Generation / CELF cycles** — 1–5 cycles (default 2).
+- **CELF selection budget** — maximum selected rules per CELF evaluation (default 5,000).
+- **CELF value weight** — 0–0.60 (default 0.25), controlling how strongly previous exact CELF gains blend with corpus-derived probabilities.
+
+Each cycle generates a candidate ruleset, evaluates it with exact GPU CELF against the selected BASE wordlist and cracked-target list, and writes selected-rule marginal-gain feedback. The next cycle feeds that feedback into the operator-pool selection, start-token and transition probabilities, and the length distribution. The first cycle uses corpus-only priors. The final output is named `*_celf_selected.rule`; intermediate generation, selected rules and feedback files are retained in the run outputs. With the toggle off, the standard Combinatorial path runs without CELF.
+
+The BASE and cracked-target inputs are temporary selections for this job. After the Concentrator task ends, the current input fields are cleared; their saved library assets are not deleted and can be selected again.
+
+### 6.4 Markov
 
 Generates statistically likely rule chains using a Markov/Kneser–Ney model and a synthetic corpus targeted at the input patterns.
 
 - **Target rules** — target number of rules.
 - **Minimum / Maximum token length** — rule-chain length range.
 
-### 6.4 Process & clean
+### 6.5 Process & clean
 
 Processes an existing ruleset. Filters are applied in a fixed order:
 
@@ -563,7 +578,7 @@ Processes an existing ruleset. Filters are applied in a fixed order:
 
 If no cleanup filter is selected in the CLI, `-p` opens the interactive processing menu. In the UI, select filters in the form.
 
-### 6.5 Global settings
+### 6.6 Global settings
 
 - **Output base name** — output filename prefix; the selected mode adds a suffix.
 - **Maximum input rule length** — longer input lines are skipped.
@@ -572,7 +587,7 @@ If no cleanup filter is selected in the CLI, `-p` opens the interactive processi
 - **In-memory processing** — keeps data in RAM. When disabled, the UI uses disk-based processing.
 - **Confirm high-memory operations** — explicitly allows selected high-memory operations when the system reports high memory pressure.
 
-### 6.6 CLI
+### 6.7 CLI
 
 The syntax requires paths to files/directories and one operating mode.
 

@@ -543,6 +543,20 @@ def test_clear_logs_http_endpoint_resets_other_browser_sessions(tmp_path, monkey
         thread.join(timeout=3)
 
 
+def test_add_log_preserves_full_celf_line_in_memory_and_engine_log(tmp_path, monkeypatch):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    monkeypatch.setitem(app.STATE, "run_dir", str(run_dir))
+    monkeypatch.setitem(app.STATE, "logs", [])
+    monkeypatch.setitem(app.STATE, "log_seq", 0)
+    long_line = "[CELF] exact GPU marginal-gain diagnostics " + ("x" * 12000)
+
+    app.add_log(long_line)
+
+    assert app.STATE["logs"][-1]["text"] == long_line
+    assert (run_dir / "engine.log").read_text(encoding="utf-8").rstrip("\n") == f"[{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(app.STATE['logs'][-1]['time']))}] {long_line}"
+
+
 def test_build_command_omits_optional_rng_seed_when_blank(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "UPLOADS_META", {
         "base": {"path": tmp_path / "base.txt", "name": "base.txt", "size": 1},

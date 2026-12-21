@@ -17,6 +17,7 @@ repository [README](../README.md).
 | Reduce behaviorally duplicate Hashcat rules with probe signatures | [Rule Minimizer guide](guides/MINIMIZER.md) |
 | Extract rule chains from BASE and TARGET wordlists | [Rulestripper quick decomposition](engineering/RULESTRIPPER_QUICK_DECOMPOSITION.md) |
 | Understand CELF exact scoring in Rule Ranker | [Rule Ranker CELF internals](engineering/CELF_RANKER.md) |
+| Understand Concentrator bigram-weighted Combo and iterative CELF feedback | [Concentrator bigrams + CELF](engineering/CONCENTRATOR_BIGRAM_CELF.md) |
 | Understand Concentrator's large-ruleset signature deduplication | [Concentrator deduplication](engineering/CONCENTRATOR_DEDUPLICATION.md) |
 | Profile RULEST pipeline stages and OpenCL events | [Performance diagnostics](engineering/PERFORMANCE_DIAGNOSTICS.md) |
 | Review a complete RULEST run on Ryzen 5 3600 and RTX 3060 Ti | [RULEST pipeline benchmark — 2026-12-07](engineering/RULEST_PIPELINE_BENCHMARK_2026-12-07.md) |
@@ -45,6 +46,7 @@ repository [README](../README.md).
 |---|---|
 | [RULEST CELF](engineering/RULEST_CELF.md) | Exact greedy selection, stale zero-gain batching, GPU winner snapshots, compaction and experimental bitmap initialization |
 | [Rule Ranker CELF](engineering/CELF_RANKER.md) | Exact scoring, GPU deduplication, winner caching, progress/ETA metrics, profiling fields and benchmark interpretation |
+| [Concentrator bigrams + CELF](engineering/CONCENTRATOR_BIGRAM_CELF.md) | Bigram/trigram weighting, best-first Combo and iterative exact GPU CELF feedback |
 | [Concentrator deduplication](engineering/CONCENTRATOR_DEDUPLICATION.md) | Concentrator's independent large-ruleset signature map, temporary storage and activity progress reporting |
 | [CELF profiling](engineering/CELF_PROFILING.md) | Profiling toggle, first-round candidate diagnostics and interpretation of upper bounds versus exact gains |
 | [Memory optimization](engineering/MEMORY_OPTIMIZATION.md) | Shared wordlists, Stage 0 membership, GPU host buffers, large-target processing behavior and measured loader reservations |

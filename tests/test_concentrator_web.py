@@ -141,53 +141,56 @@ def test_ruleops_ranker_legacy_selector_is_prominent_and_persistent():
     assert '#ranker-engine-mode-card[hidden]{display:none!important}' in css
 
 
-def test_concentrator_extract_folder_picker_and_dedup_preview_are_exposed():
+def test_concentrator_drop_folder_import_and_dedup_preview_are_exposed():
     root = app.ROOT
     html = (root / "web" / "index.html").read_text(encoding="utf-8")
     js = (root / "web" / "app.js").read_text(encoding="utf-8")
+    css = (root / "web" / "styles.css").read_text(encoding="utf-8")
     source = (root / "programs" / "app.py").read_text(encoding="utf-8")
-    assert 'id="concentrator-folder-picker"' in html
-    assert 'id="concentrator-folder-upload"' in html
-    assert 'id="concentrator-folder-clear"' in html
-    assert 'id="concentrator-folder-queue"' in html
-    assert 'id="concentrator_files-folder"' in html
-    assert "webkitdirectory" in html and "directory multiple" in html
-    assert "$('concentrator-folder-picker')" in js
-    assert "window.showDirectoryPicker" in js  # compatibility fallback for browsers without webkitdirectory
-    assert "'webkitdirectory' in fallback" in js
-    assert "selectConcentratorParentFolder(event.target.files)" in js
-    assert "const folderKey = parts.length >= 3 ? parts[1] : '__parent_files__'" in js
-    assert "concentratorFolderCandidates.forEach" in js
-    assert "concentrator-folder-select-all" in html
-    assert "concentrator-folder-select-none" in html
-    assert "enumerateConcentratorFileObjects(candidate.files)" in js
-    assert "const maxFiles = MULTI_FILE_FIELDS.concentrator_files.maxFiles" in js
-    assert "Select all" in html and "Deselect all" in html
-    assert "setAllConcentratorFolderCandidates" in js
-    assert "uploadConcentratorDirectorySources(sources, { clearQueueOnSuccess: true })" in js
-    assert "uploadConcentratorDroppedItems(event.dataTransfer)" in js
-    assert "enumerateConcentratorDroppedEntry" in js
-    assert "enumerateConcentratorDirectoryFiles" in js
-    assert "isSupportedConcentratorRuleFile(entry.name)" in js
-    assert "CONCENTRATOR_RULE_FILE_EXTENSIONS = new Set" in js
-    assert "The selected files and current collection exceed the 40 GiB combined upload limit." in js
-    assert "The selected folders and current collection exceed the 40 GiB combined upload limit." in js
-    folder_row = html.index('id="concentrator-folder-picker"')
-    individual_file_picker = html.index('id="concentrator_files-file"')
-    assert folder_row < individual_file_picker
-    assert 'Choose individual rule files' in html
-    assert 'Select multiple subfolders' in html
-    assert 'Choose a parent folder' in html
-    assert 'tick any combination' in html
-    assert 'Select multiple rule files · 40 GiB combined upload limit' not in html
+    for removed in (
+        'id="concentrator-folder-picker"', 'id="concentrator-folder-upload"',
+        'id="concentrator-folder-clear"', 'id="concentrator-folder-queue"',
+        'id="concentrator_files-folder"', 'id="concentrator-folder-select-all"',
+        'id="concentrator-folder-select-none"', 'Select multiple subfolders',
+        'Choose parent folder', 'tick any combination',
+    ):
+        assert removed not in html
+    for removed in (
+        'pendingConcentratorFolders', 'concentratorFolderCandidates',
+        'renderConcentratorFolderQueue', 'chooseConcentratorFolder',
+        'enumerateConcentratorDirectoryFiles', 'window.showDirectoryPicker',
+    ):
+        assert removed not in js
+    assert 'id="concentrator_files-file"' in html
+    assert 'drop files and folders here' in html
+    assert 'Folder trees are scanned recursively when dropped.' in html
+    assert 'uploadConcentratorDroppedItems(event.dataTransfer)' in js
+    assert 'enumerateConcentratorDroppedEntry' in js
+    assert 'uploadConcentratorDirectorySources(sources)' in js
+    assert 'isSupportedConcentratorRuleFile(entry.name)' in js
+    assert 'CONCENTRATOR_RULE_FILE_EXTENSIONS = new Set' in js
+    assert 'The selected files and current collection exceed the 40 GiB combined upload limit.' in js
     assert 'id="conc-preview-unique-count"' in html
     assert 'id="conc-preview-refresh"' in html
-    assert "supportedConcentratorFolderFiles" in js
-    assert "refreshConcentratorPreview" in js
+    assert 'supportedConcentratorFolderFiles' in js
+    assert 'refreshConcentratorPreview' in js
     assert "previewPanel.hidden = activeConcentratorMode !== 'extract'" in js
     assert "'/api/concentrator/preview'" in js
     assert 'parsed.path == "/api/concentrator/preview"' in source
-    assert "MAX_CONCENTRATOR_FILES = 512" in source
+    assert 'MAX_CONCENTRATOR_FILES = 512' in source
+    assert 'id="conc-celf-wordlist-state"' in html
+    assert 'id="conc-celf-cracked-state"' in html
+    assert 'function renderConcentratorCelfInputState()' in js
+    assert 'activeConcentratorJobInputRevision === uploadStateRevision.concentrator_files' in js
+    assert 'The previous Concentrator input set was cleared after the task finished.' in js
+    assert 'LOG_RENDER_INTERVAL_MS = 500' in js
+    assert 'LOG_LINES_PER_FLUSH = 20' in js
+    assert 'function flushLogQueue()' in js and 'document.createDocumentFragment()' in js
+    assert 'class="terminal-body no-wrap" id="log-output"' in html
+    assert 'aria-pressed="false">Wrap: OFF' in html
+    assert 'LOG_RENDER_INTERVAL_MS' in js
+    assert 'concentrator-folder' not in css
+    assert '.concentrator-preview{' in css
 
 
 def test_concentrator_preview_counts_exact_unique_normalized_rules_on_disk(tmp_path):

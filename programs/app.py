@@ -3202,8 +3202,8 @@ def add_log(line: str):
         STATE["log_seq"] += 1
         event_time = time.time()
         STATE["logs"].append({"id": STATE["log_seq"], "text": clean, "time": event_time})
-        if len(STATE["logs"]) > 5000:
-            STATE["logs"] = STATE["logs"][-4000:]
+        if len(STATE["logs"]) > 12000:
+            STATE["logs"] = STATE["logs"][-10000:]
         run_dir = STATE.get("run_dir")
         if run_dir:
             try:
@@ -3653,6 +3653,50 @@ def build_ranker_command(mode: str, options: dict, run_dir: Path):
     return cmd, output_name
 
 
+def _build_concentrator_celf_workflow_command(
+    concentrator_command: list[str],
+    output_name: str,
+    options: dict,
+    run_dir: Path,
+) -> tuple[list[str], str]:
+    """Wrap a Combo command in an opt-in iterative GPU CELF workflow."""
+    if options.get("no_gpu"):
+        raise ValueError("CELF-guided Combinatorial generation requires OpenCL; enable GPU acceleration.")
+    wordlist = _uploaded_path("ranker_wordlist", "CELF BASE wordlist")
+    cracked = _uploaded_path("ranker_cracked", "CELF cracked-target list")
+    iterations = _int_option(options, "combo_celf_iterations", 2, 1, 5)
+    budget = _int_option(options, "combo_celf_budget", 5000, 1, 100000)
+    pool_size = _int_option(options, "combo_pool_size", 96, 16, 160)
+    value_mix = _float_option(options, "combo_celf_value_mix", 0.25, 0.0, 0.60)
+    candidate_count = _int_option(options, "combo_target", 100000, 1, 2000000)
+
+    base_stem = Path(output_name).stem
+    if base_stem.endswith("_combo"):
+        base_stem = base_stem[:-6]
+    final_output_name = safe_name(f"{base_stem}_celf_selected.rule", "concentrator_celf_selected.rule")
+    spec_path = run_dir / ".concentrator-celf-workflow.json"
+    spec_tmp = run_dir / ".concentrator-celf-workflow.json.tmp"
+    payload = {
+        "project_root": str(ROOT),
+        "run_dir": str(run_dir),
+        "concentrator_command": [str(part) for part in concentrator_command],
+        "wordlist": str(wordlist),
+        "cracked": str(cracked),
+        "iterations": iterations,
+        "budget": budget,
+        "candidates": candidate_count,
+        "pool_size": pool_size,
+        "value_mix": value_mix,
+        "final_output_name": final_output_name,
+    }
+    spec_tmp.write_text(json.dumps(payload, ensure_ascii=True, indent=2) + "\n", encoding="utf-8")
+    os.replace(spec_tmp, spec_path)
+    orchestrator = ROOT / "programs" / "cli" / "concentrator_celf_workflow.py"
+    if not orchestrator.is_file():
+        raise RuntimeError("CELF workflow orchestrator is missing from this installation.")
+    command = [sys.executable, "-u", str(orchestrator), "--spec", str(spec_path)]
+    return command, final_output_name
+
 def build_concentrator_command(mode: str, options: dict, run_dir: Path):
     """Build a non-interactive command for the bundled Concentrator v3.5 tool."""
     if mode not in {"extract", "combo", "markov", "process"}:
@@ -3728,6 +3772,8 @@ def build_concentrator_command(mode: str, options: dict, run_dir: Path):
         if cleanup_mode in {"cpu", "gpu"}:
             cmd += ["--filter-hashcat-cleanup", cleanup_mode]
         output_name = f"{output_base_name}_processed.rule"
+    if mode == "combo" and options.get("combo_celf_enabled"):
+        cmd, output_name = _build_concentrator_celf_workflow_command(cmd, output_name, options, run_dir)
     return cmd, output_name
 
 
@@ -4693,7 +4739,7 @@ class Handler(BaseHTTPRequestHandler):
         # the browser can distinguish a dead/unrouted backend from an auth/session
         # endpoint problem.
         if path in ("/api/health", "/healthz"):
-            self.send_json({"ok": True, "service": "RULEOPS", "version": "2.9.1"})
+            self.send_json({"ok": True, "service": "RULEOPS", "version": "2.9.2"})
             return
 
         # Login/setup endpoints and the branded favicon are intentionally public.
@@ -6026,10 +6072,23 @@ class Handler(BaseHTTPRequestHandler):
                 "outputs": [], "error": None, "control_file": None, "run_dir": str(run_dir),
             })
             add_log(f"[WEB] Starting Concentrator workflow: {mode}.")
+            if mode == "combo" and options.get("combo_celf_enabled"):
+                add_log("[WEB] CELF-guided Combo enabled: iterative generation + exact GPU marginal-gain feedback.")
             add_log("[WEB] Rule inputs are retained in the reusable library after the job.")
             add_log("[WEB] Run input fingerprint recorded for repeated-dataset detection." if run_manifest else "[WEB] Run input fingerprint unavailable; this run may not appear in repeated-dataset scans.")
             add_log("[WEB] " + " ".join(cmd[3:]))
-        thread = threading.Thread(target=run_worker, args=(cmd, run_id, run_dir, None, "concentrator", storage_baseline_bytes), daemon=True)
+        concentrator_env = None
+        if mode == "combo":
+            concentrator_env = {
+                "CONCENTRATOR_POOL_SIZE": str(_int_option(options, "combo_pool_size", 96, 16, 160)),
+                "CONCENTRATOR_CELF_FEEDBACK": None,
+                "CONCENTRATOR_CELF_VALUE_MIX": None,
+            }
+        thread = threading.Thread(
+            target=run_worker,
+            args=(cmd, run_id, run_dir, None, "concentrator", storage_baseline_bytes, concentrator_env),
+            daemon=True,
+        )
         with LOCK:
             RUN_THREAD = thread
         thread.start()
@@ -6611,7 +6670,7 @@ def main():
     server = RulestHTTPServer((args.host, args.port), Handler)
     actual_port = server.server_address[1]
     print()
-    print("  RULEOPS v2.9.1  /  HASHCAT RULE TOOLCHAIN")
+    print("  RULEOPS v2.9.2  /  HASHCAT RULE TOOLCHAIN")
     print(f"  Listening on: {args.host}:{actual_port}")
     print(f"  Connection limit: {MAX_CONCURRENT_CONNECTIONS} concurrent clients")
     print(f"  Upload limits: {MAX_UPLOAD_BYTES / 1024**3:.1f} GiB/file, {MAX_TOTAL_UPLOAD_BYTES / 1024**3:.1f} GiB total")

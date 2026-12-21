@@ -27,19 +27,19 @@ let activeRankingMode = 'mab';
 let activeConcentratorMode = 'extract';
 let concentratorPreviewRequestId = 0;
 let lastConcentratorPreviewFingerprint = '';
-// A parent folder is expanded into immediate subfolder candidates. Users can
-// select any combination of those candidates before uploading them together.
-let pendingConcentratorFolders = [];
-let concentratorFolderCandidates = [];
-let concentratorFolderParentName = '';
-// Hard caps on how much log data the tab keeps, regardless of how long a run
-// lasts. Without these, a long CELF/ranker run used to append one DOM node
-// per log event forever, which slowed the page down more and more until the
-// tab became unresponsive -- even though the engine process itself kept
-// running and finished normally. The server log file and the downloadable
-// run outputs still contain the full, untruncated log.
-const MAX_RENDERED_LOG_LINES = 1500;
+let activeConcentratorJobId = null;
+let activeConcentratorJobInputRevision = null;
+let lastClearedConcentratorJobId = null;
+// The terminal stores complete event text, but renders it in small batches.
+// This keeps large Combo/CELF streams from creating thousands of DOM nodes in
+// one polling callback while preserving downloadable log history.
+const MAX_RENDERED_LOG_LINES = 800;
 const MAX_STORED_LOG_ENTRIES = 20000;
+const LOG_RENDER_INTERVAL_MS = 500;
+const LOG_LINES_PER_FLUSH = 20;
+let pendingLogEntries = [];
+let pendingLogDropped = 0;
+let logFlushTimer = null;
 let lastLogId = 0;
 let logGeneration = null;
 let totalLogEvents = 0;
@@ -340,6 +340,7 @@ async function selectLibraryAsset(field, assetId, select) {
       else if (field === 'celf_seed') setCelfSeedFileStatus(`✓ ${result.name} · ${humanSize(result.size)} · saved`);
       else setUploadCard(field, meta);
     }
+    renderConcentratorCelfInputState();
     if (field === 'base' || field === 'target' || field === 'seed' || field === 'celf_seed' || field === 'a_string_payloads') scheduleRulestVramEstimate();
     toast(`Loaded saved ${result.category === 'wordlists' ? 'wordlist' : result.category === 'a_string_payloads' ? 'A-string payload file' : 'rules'}: ${result.name}`);
     await pollStatus();
@@ -739,14 +740,30 @@ function setUploadError(field, message) {
   const el = $(`${field}-state`);
   el.classList.add('error'); el.textContent = message;
 }
+function renderConcentratorCelfInputState() {
+  const rows = [
+    { field: 'ranker_wordlist', id: 'conc-celf-wordlist-state', empty: 'No BASE wordlist selected' },
+    { field: 'ranker_cracked', id: 'conc-celf-cracked-state', empty: 'No cracked targets selected' },
+  ];
+  rows.forEach(({ field, id, empty }) => {
+    const node = $(id);
+    if (!node) return;
+    const meta = uploadState[field];
+    node.replaceChildren();
+    node.classList.toggle('uploaded', !!meta);
+    node.classList.remove('error');
+    const dot = document.createElement('span');
+    dot.className = 'file-state-dot';
+    const text = document.createElement('span');
+    text.textContent = meta
+      ? `✓ ${meta.name} · ${humanSize(Number(meta.size) || 0)}${meta.library ? ' · saved library' : ' · uploaded'}`
+      : empty;
+    node.append(dot, text);
+  });
+}
+
 function clearUploadField(field) {
   uploadState[field] = field in MULTI_FILE_FIELDS ? [] : null;
-  if (field === 'concentrator_files') {
-    pendingConcentratorFolders = [];
-    concentratorFolderCandidates = [];
-    concentratorFolderParentName = '';
-    renderConcentratorFolderQueue();
-  }
   const stateEl = field === 'seed' ? $('seed-state') : $(`${field}-state`);
   stateEl.classList.remove('uploaded', 'error');
   if (field === 'seed') {
@@ -765,6 +782,7 @@ function clearUploadField(field) {
     stateEl.append(dot, text);
   }
   if (field === 'aether_files') updateAetherRuleCountHint();
+  renderConcentratorCelfInputState();
   const progress = $(`${field}-progress`);
   if (progress) progress.style.width = '0%';
   const input = $(`${field}-file`);
@@ -808,6 +826,7 @@ function uploadFile(field, file) {
       } else if (field === 'celf_seed') {
         setCelfSeedFileStatus(`✓ ${result.name} · ${humanSize(result.size)}`);
       } else setUploadCard(field, file);
+      renderConcentratorCelfInputState();
       if (field === 'target') updateTopNFromTargetSize(result.size);
       if (field === 'base' || field === 'target' || field === 'seed' || field === 'celf_seed' || field === 'a_string_payloads') scheduleRulestVramEstimate();
       if (progress) progress.style.width = '100%';
@@ -913,181 +932,11 @@ function supportedConcentratorFolderFiles(files) {
   return files.filter((file) => isSupportedConcentratorRuleFile(file.name) && Number(file.size) >= 0);
 }
 
-// Iterate a selected folder lazily. Only a single File object is materialized
-// at a time; directory handles, not rule contents, are retained between passes.
-async function* enumerateConcentratorDirectoryFiles(directoryHandle, relativePath = '') {
-  for await (const [entryName, entryHandle] of directoryHandle.entries()) {
-    const nextPath = relativePath ? `${relativePath}/${entryName}` : entryName;
-    if (entryHandle.kind === 'directory') {
-      yield* enumerateConcentratorDirectoryFiles(entryHandle, nextPath);
-    } else if (entryHandle.kind === 'file') {
-      yield { name: entryName, relativePath: nextPath, getFile: () => entryHandle.getFile() };
-    }
-  }
-}
-
-function buildConcentratorFolderSources(candidates) {
-  return candidates.filter((candidate) => candidate.selected).map((candidate) => ({
-    name: candidate.name,
-    fileCount: candidate.fileCount,
-    byteSize: candidate.byteSize,
-    skippedCount: candidate.skippedCount,
-    enumerate: () => enumerateConcentratorFileObjects(candidate.files),
-  }));
-}
-
-function refreshConcentratorFolderSelection() {
-  const selected = concentratorFolderCandidates.filter((candidate) => candidate.selected);
-  const selectedFiles = selected.reduce((sum, candidate) => sum + candidate.fileCount, 0);
-  const selectedBytes = selected.reduce((sum, candidate) => sum + candidate.byteSize, 0);
-  const existing = uploadState.concentrator_files || [];
-  const existingBytes = existing.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
-  const maxFiles = MULTI_FILE_FIELDS.concentrator_files.maxFiles;
-
-  if (existing.length + selectedFiles > maxFiles) {
-    toast(`The selected folders exceed the ${maxFiles}-file limit, including files already added.`, true);
-    return false;
-  }
-  if (existingBytes + selectedBytes > CONCENTRATOR_MAX_TOTAL_BYTES) {
-    toast('The selected folders and current collection exceed the 40 GiB combined upload limit.', true);
-    return false;
-  }
-  pendingConcentratorFolders = buildConcentratorFolderSources(concentratorFolderCandidates);
-  return true;
-}
-
-function setConcentratorFolderCandidateSelection(candidate, checked) {
-  if (!candidate || uploadInProgress.concentrator_files) return;
-  candidate.selected = !!checked;
-  if (!refreshConcentratorFolderSelection()) candidate.selected = false;
-  // Rebuild after reverting an over-limit selection.
-  if (!candidate.selected) pendingConcentratorFolders = buildConcentratorFolderSources(concentratorFolderCandidates);
-  renderConcentratorFolderQueue();
-}
-
-function setAllConcentratorFolderCandidates(selected) {
-  if (uploadInProgress.concentrator_files || !concentratorFolderCandidates.length) return;
-  concentratorFolderCandidates.forEach((candidate) => { candidate.selected = !!selected; });
-  if (!refreshConcentratorFolderSelection()) {
-    concentratorFolderCandidates.forEach((candidate) => { candidate.selected = false; });
-    pendingConcentratorFolders = [];
-  }
-  renderConcentratorFolderQueue();
-}
-
-function renderConcentratorFolderQueue() {
-  const root = $('concentrator-folder-queue');
-  const uploadButton = $('concentrator-folder-upload');
-  const clearButton = $('concentrator-folder-clear');
-  const addButton = $('concentrator-folder-picker');
-  const selectAllButton = $('concentrator-folder-select-all');
-  const selectNoneButton = $('concentrator-folder-select-none');
-  if (!root || !uploadButton || !clearButton) return;
-  root.replaceChildren();
-  const busy = !!uploadInProgress.concentrator_files;
-
-  if (concentratorFolderCandidates.length) {
-    const selectedCount = concentratorFolderCandidates.filter((candidate) => candidate.selected).length;
-    const summary = document.createElement('div');
-    summary.className = 'concentrator-folder-selection-summary';
-    summary.textContent = `${selectedCount} of ${concentratorFolderCandidates.length} folders selected from “${concentratorFolderParentName}”.`;
-    root.append(summary);
-
-    concentratorFolderCandidates.forEach((candidate) => {
-      const row = document.createElement('label');
-      row.className = 'concentrator-folder-option';
-      const checkbox = document.createElement('input');
-      checkbox.type = 'checkbox';
-      checkbox.checked = !!candidate.selected;
-      checkbox.disabled = busy;
-      checkbox.addEventListener('change', () => setConcentratorFolderCandidateSelection(candidate, checkbox.checked));
-
-      const details = document.createElement('span');
-      details.className = 'concentrator-folder-option-details';
-      const name = document.createElement('b');
-      name.textContent = candidate.name;
-      const meta = document.createElement('small');
-      meta.textContent = `${candidate.fileCount.toLocaleString()} supported file(s) · ${humanSize(candidate.byteSize)}${candidate.skippedCount ? ` · ${candidate.skippedCount} unsupported skipped` : ''}`;
-      details.append(name, meta);
-      row.append(checkbox, details);
-      root.append(row);
-    });
-  } else {
-    pendingConcentratorFolders.forEach((folderSource, index) => {
-      const row = document.createElement('span');
-      row.className = 'concentrator-folder-chip';
-      const name = document.createElement('span');
-      name.textContent = folderSource.name || `Folder ${index + 1}`;
-      row.append(name);
-      root.append(row);
-    });
-    if (!pendingConcentratorFolders.length) {
-      const empty = document.createElement('small');
-      empty.textContent = 'No parent folder selected. Choose a parent folder to list its subfolders.';
-      root.append(empty);
-    }
-  }
-
-  uploadButton.disabled = busy || !pendingConcentratorFolders.length;
-  uploadButton.textContent = `Upload ${pendingConcentratorFolders.length} selected folder${pendingConcentratorFolders.length === 1 ? '' : 's'}`;
-  clearButton.disabled = busy || (!pendingConcentratorFolders.length && !concentratorFolderCandidates.length);
-  if (addButton) addButton.disabled = busy;
-  if (selectAllButton) selectAllButton.disabled = busy || !concentratorFolderCandidates.length;
-  if (selectNoneButton) selectNoneButton.disabled = busy || !concentratorFolderCandidates.some((candidate) => candidate.selected);
-}
-
-function selectConcentratorParentFolder(fileList) {
-  const files = Array.from(fileList || []);
-  if (!files.length) return;
-
-  const firstRelativePath = String(files[0].webkitRelativePath || files[0].name).replace(/\\/g, '/');
-  const parentName = firstRelativePath.split('/').filter(Boolean)[0] || 'Selected folder';
-  const groups = new Map();
-  let ignoredFiles = 0;
-
-  for (const file of files) {
-    const relativePath = String(file.webkitRelativePath || file.name).replace(/\\/g, '/');
-    const parts = relativePath.split('/').filter(Boolean);
-    const folderKey = parts.length >= 3 ? parts[1] : '__parent_files__';
-    const folderName = folderKey === '__parent_files__' ? `Files in ${parentName}` : folderKey;
-    if (!groups.has(folderKey)) {
-      groups.set(folderKey, { key: folderKey, name: folderName, files: [], fileCount: 0, byteSize: 0, skippedCount: 0, selected: false });
-    }
-    const group = groups.get(folderKey);
-    if (!isSupportedConcentratorRuleFile(file.name)) {
-      group.skippedCount += 1;
-      ignoredFiles += 1;
-      continue;
-    }
-    group.files.push(file);
-    group.fileCount += 1;
-    group.byteSize += Number(file.size) || 0;
-  }
-
-  const candidates = Array.from(groups.values()).filter((candidate) => candidate.fileCount > 0);
-  if (!candidates.length) {
-    concentratorFolderCandidates = [];
-    concentratorFolderParentName = '';
-    pendingConcentratorFolders = [];
-    renderConcentratorFolderQueue();
-    toast('The selected parent folder contains no supported rule files (.rule, .rules, .hr, .hashcat, .txt or .lst).', true);
-    return;
-  }
-
-  concentratorFolderParentName = parentName;
-  concentratorFolderCandidates = candidates;
-  pendingConcentratorFolders = [];
-  renderConcentratorFolderQueue();
-  const folderCount = candidates.length;
-  toast(`Found ${folderCount} selectable folder${folderCount === 1 ? '' : 's'} in “${parentName}”. Select one or more folders${ignoredFiles ? `; ${ignoredFiles} unsupported file(s) will be skipped` : ''}.`);
-}
-
-async function uploadConcentratorDirectorySources(sources, { clearQueueOnSuccess = false } = {}) {
+async function uploadConcentratorDirectorySources(sources) {
   if (uploadInProgress.concentrator_files || !sources.length) return;
   const { maxFiles, label } = MULTI_FILE_FIELDS.concentrator_files;
   const stateEl = $('concentrator_files-state');
   uploadInProgress.concentrator_files = true;
-  renderConcentratorFolderQueue();
   let uploadedCount = 0;
   try {
     // Metadata-only pass across every selected root. Unsupported extensions are
@@ -1128,18 +977,12 @@ async function uploadConcentratorDirectorySources(sources, { clearQueueOnSuccess
         uploadedCount += 1;
       }
     }
-    if (clearQueueOnSuccess) {
-      pendingConcentratorFolders = [];
-      concentratorFolderCandidates = [];
-      concentratorFolderParentName = '';
-    }
     toast(`${uploadedCount} ${label} input file(s) uploaded from ${sources.length} folder(s).${ignoredFiles ? ` Skipped ${ignoredFiles} file(s) with unsupported extensions.` : ''}`);
   } catch (error) {
     toast(`${error.message}${uploadedCount ? ` ${uploadedCount} file(s) were uploaded before the error.` : ''}`, true);
   } finally {
     uploadInProgress.concentrator_files = false;
     renderMultiFileState('concentrator_files');
-    renderConcentratorFolderQueue();
     if ((uploadState.concentrator_files || []).length) await refreshConcentratorPreview();
   }
 }
@@ -1177,49 +1020,6 @@ async function uploadConcentratorDroppedItems(dataTransfer) {
   const files = Array.from(dataTransfer.files || []);
   if (files.length) await uploadMultiFiles('concentrator_files', files);
   return files.length > 0;
-}
-
-async function* enumerateConcentratorFileObjects(files) {
-  // File objects are metadata handles supplied by the browser. The file bytes
-  // are not read here; each object is streamed only when its upload starts.
-  for (const file of files) {
-    yield {
-      name: file.webkitRelativePath || file.name,
-      relativePath: file.webkitRelativePath || file.name,
-      getFile: async () => file,
-    };
-  }
-}
-
-function chooseConcentratorFolder() {
-  const fallback = $('concentrator_files-folder');
-  // Prefer the directory-upload input: unlike showDirectoryPicker(), it gives
-  // us every relative path from one parent so its immediate subfolders can be
-  // presented together as a multi-select checklist.
-  if (fallback && 'webkitdirectory' in fallback) {
-    fallback.click();
-    return;
-  }
-  if (typeof window.showDirectoryPicker === 'function') {
-    (async () => {
-      try {
-        const directoryHandle = await window.showDirectoryPicker({ id: 'concentrator-rules', mode: 'read' });
-        pendingConcentratorFolders = [{
-          name: directoryHandle.name,
-          enumerate: () => enumerateConcentratorDirectoryFiles(directoryHandle),
-        }];
-        concentratorFolderCandidates = [];
-        concentratorFolderParentName = '';
-        renderConcentratorFolderQueue();
-        toast(`Added “${directoryHandle.name}”. This browser supports selecting one folder at a time; use a Chromium-based browser to multi-select its subfolders.`);
-      } catch (error) {
-        if (error && error.name === 'AbortError') return;
-        toast(error && error.message ? error.message : 'Unable to select the parent folder.', true);
-      }
-    })();
-    return;
-  }
-  toast('This browser does not support folder uploads. Use a current Chromium-based browser or drop folders into the upload area.', true);
 }
 
 async function uploadMultiFiles(field, files, sourceInput = null) {
@@ -1267,29 +1067,6 @@ function configureFileInputs() {
       } else if (input) {
         input.addEventListener('change', (event) => uploadMultiFiles(field, Array.from(event.target.files || [])));
       }
-      if (field === 'concentrator_files') {
-        const folderButton = $('concentrator-folder-picker');
-        if (folderButton) folderButton.addEventListener('click', () => { void chooseConcentratorFolder(); });
-        const folderInput = $('concentrator_files-folder');
-        if (folderInput) folderInput.addEventListener('change', (event) => { selectConcentratorParentFolder(event.target.files); folderInput.value = ''; });
-        const folderUpload = $('concentrator-folder-upload');
-        if (folderUpload) folderUpload.addEventListener('click', () => {
-          const sources = pendingConcentratorFolders.slice();
-          void uploadConcentratorDirectorySources(sources, { clearQueueOnSuccess: true });
-        });
-        const folderClear = $('concentrator-folder-clear');
-        if (folderClear) folderClear.addEventListener('click', () => {
-          pendingConcentratorFolders = [];
-          concentratorFolderCandidates = [];
-          concentratorFolderParentName = '';
-          renderConcentratorFolderQueue();
-        });
-        const selectAll = $('concentrator-folder-select-all');
-        if (selectAll) selectAll.addEventListener('click', () => setAllConcentratorFolderCandidates(true));
-        const selectNone = $('concentrator-folder-select-none');
-        if (selectNone) selectNone.addEventListener('click', () => setAllConcentratorFolderCandidates(false));
-        renderConcentratorFolderQueue();
-      }
       const drop = document.querySelector(`[data-upload="${field}"] .drop-zone`);
       if (drop) {
         ['dragenter','dragover'].forEach(type => drop.addEventListener(type, (event) => { event.preventDefault(); drop.classList.add('dragover'); }));
@@ -1317,15 +1094,25 @@ function configureFileInputs() {
   });
 }
 function addLog(entry) {
-  logEntries.push(entry.text);
+  const safeEntry = {
+    text: String(entry && entry.text != null ? entry.text : ''),
+    time: Number(entry && entry.time) || Date.now() / 1000,
+  };
+  if (!safeEntry.text) return;
+  logEntries.push(safeEntry.text);
   if (logEntries.length > MAX_STORED_LOG_ENTRIES) {
     logEntries.splice(0, logEntries.length - MAX_STORED_LOG_ENTRIES);
   }
+  pendingLogEntries.push(safeEntry);
+  if (pendingLogEntries.length > MAX_STORED_LOG_ENTRIES) {
+    const excess = pendingLogEntries.length - MAX_STORED_LOG_ENTRIES;
+    pendingLogEntries.splice(0, excess);
+    pendingLogDropped += excess;
+  }
   totalLogEvents++;
-  const body = $('log-output');
-  const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 70;
-  const placeholder = body.querySelector('.terminal-placeholder');
-  if (placeholder) placeholder.remove();
+}
+
+function createLogRow(entry) {
   const row = document.createElement('div');
   row.className = 'log-line';
   const lower = entry.text.toLowerCase();
@@ -1334,19 +1121,37 @@ function addLog(entry) {
   else if (lower.includes('done') || lower.includes('finished') || lower.includes('[out]')) row.classList.add('success');
   else if (/\[(?:s[0-3]|seed|celf)\]|stage [0-3s]/i.test(entry.text)) row.classList.add('info');
   const time = new Date(entry.time * 1000).toLocaleTimeString([], { hour12: false });
-  const stamp = document.createElement('span'); stamp.className = 'log-time'; stamp.textContent = time;
-  const text = document.createElement('span'); text.className = 'log-message'; text.textContent = entry.text;
-  row.append(stamp, text); body.append(row);
-  // Keep the live terminal's DOM size bounded. A run that emits tens of
-  // thousands of events (e.g. a multi-hour CELF selection) must not keep
-  // growing the number of rendered elements forever -- that growth is what
-  // eventually froze the tab. Trimming the oldest rows is cheap and keeps
-  // the visible scrollback generous.
-  while (body.children.length > MAX_RENDERED_LOG_LINES) {
-    body.removeChild(body.firstChild);
+  const stamp = document.createElement('span');
+  stamp.className = 'log-time';
+  stamp.textContent = time;
+  const text = document.createElement('span');
+  text.className = 'log-message';
+  text.textContent = entry.text;
+  row.append(stamp, text);
+  return row;
+}
+
+function flushLogQueue() {
+  const body = $('log-output');
+  if (!body) return;
+  if (!pendingLogEntries.length && !pendingLogDropped) return;
+  const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 70;
+  const placeholder = body.querySelector('.terminal-placeholder');
+  if (placeholder) placeholder.remove();
+  const fragment = document.createDocumentFragment();
+  if (pendingLogDropped) {
+    const dropped = pendingLogDropped;
+    pendingLogDropped = 0;
+    fragment.append(createLogRow({
+      text: `[UI] ${dropped.toLocaleString()} older pending log event(s) were skipped to protect browser responsiveness. The complete run log remains in engine.log.`,
+      time: Date.now() / 1000,
+    }));
   }
+  const batch = pendingLogEntries.splice(0, LOG_LINES_PER_FLUSH);
+  batch.forEach((entry) => fragment.append(createLogRow(entry)));
+  body.append(fragment);
+  while (body.children.length > MAX_RENDERED_LOG_LINES) body.removeChild(body.firstChild);
   if (nearBottom) body.scrollTop = body.scrollHeight;
-  $('log-line-count').textContent = `${totalLogEvents.toLocaleString()} EVENTS`;
 }
 
 function renderOutputs(outputs = [], outputTool = 'rulest') {
@@ -2739,6 +2544,8 @@ function renderStatus(data) {
 }
 function resetLogView(title = 'Log history cleared', subtitle = 'New engine events will appear here.') {
   logEntries = [];
+  pendingLogEntries = [];
+  pendingLogDropped = 0;
   totalLogEvents = 0;
   $('log-output').innerHTML = `<div class="terminal-placeholder"><span>⌁</span><b>${title}</b><small>${subtitle}</small></div>`;
   $('log-line-count').textContent = '0 EVENTS';
@@ -2765,6 +2572,7 @@ async function pollStatus() {
       }
     }
     (data.logs || []).forEach((entry) => { addLog(entry); lastLogId = Math.max(lastLogId, entry.id); });
+    if (data.logs && data.logs.length) $('log-line-count').textContent = `${totalLogEvents.toLocaleString()} EVENTS`;
     if (data.log_seq > lastLogId) lastLogId = data.log_seq;
     let estimatorInputsChanged = false;
     if (data.uploads) {
@@ -2808,6 +2616,22 @@ async function pollStatus() {
           }
         }
       });
+    }
+    renderConcentratorCelfInputState();
+    const terminalConcentratorStatus = ['completed', 'failed', 'stopped'].includes(data.status);
+    const terminalConcentratorJobId = data.job_id == null ? '' : String(data.job_id);
+    if (data.tool === 'concentrator' && terminalConcentratorStatus && terminalConcentratorJobId === activeConcentratorJobId) {
+      // Do not wipe a new collection the user selected after this job started.
+      if (activeConcentratorJobInputRevision === uploadStateRevision.concentrator_files && lastClearedConcentratorJobId !== terminalConcentratorJobId) {
+        lastClearedConcentratorJobId = terminalConcentratorJobId;
+        uploadStateRevision.concentrator_files += 1;
+        clearUploadField('concentrator_files');
+        concentratorPreviewRequestId += 1;
+        lastConcentratorPreviewFingerprint = '';
+        setConcentratorPreviewState('—', 'The previous Concentrator input set was cleared after the task finished. Saved library files remain available for the next run.');
+      }
+      activeConcentratorJobId = null;
+      activeConcentratorJobInputRevision = null;
     }
     if (estimatorInputsChanged) scheduleRulestVramEstimate(100);
     renderStatus(data);
@@ -3410,6 +3234,19 @@ function collectConcentratorOptions() {
     options.combo_min_len = integerOrBlank('conc_combo_min', 'Combinatorial minimum length', 1);
     options.combo_max_len = integerOrBlank('conc_combo_max', 'Combinatorial maximum length', 1);
     if (options.combo_max_len > 31 || options.combo_min_len > options.combo_max_len) throw new Error('Combinatorial length range must satisfy 1 ≤ minimum ≤ maximum ≤ 31.');
+    options.combo_pool_size = integerOrBlank('conc_combo_pool_size', 'Operator pool size', 16);
+    if (options.combo_pool_size > 160) throw new Error('Operator pool size cannot exceed 160.');
+    options.combo_celf_enabled = $('conc_combo_celf_enabled').checked;
+    if (options.combo_celf_enabled) {
+      if (!uploadState.ranker_wordlist || !uploadState.ranker_cracked) {
+        throw new Error('CELF-guided Combo requires saved Ranker BASE wordlist and cracked-target files. Select both in the CELF panel.');
+      }
+      options.combo_celf_iterations = integerOrBlank('conc_combo_celf_iterations', 'CELF cycles', 1);
+      options.combo_celf_budget = integerOrBlank('conc_combo_celf_budget', 'CELF selection budget', 1);
+      const valueMix = Number($('conc_combo_celf_value_mix').value);
+      if (!Number.isFinite(valueMix) || valueMix < 0 || valueMix > 0.6) throw new Error('CELF value weight must be between 0 and 0.60.');
+      options.combo_celf_value_mix = valueMix;
+    }
   } else if (activeConcentratorMode === 'markov') {
     options.generate_target = integerOrBlank('conc_markov_target', 'Markov target', 1);
     options.markov_min_len = integerOrBlank('conc_markov_min', 'Markov minimum length', 1);
@@ -3431,7 +3268,10 @@ async function startConcentratorRun() {
     setActiveTool('concentrator');
     resetLogView('Starting Concentrator', 'Original Concentrator processing output will appear here.');
     lastLogId = 0;
+    const inputRevisionAtLaunch = uploadStateRevision.concentrator_files;
     const started = await apiPost('/api/concentrator/run', { mode: activeConcentratorMode, options });
+    activeConcentratorJobId = started.job_id == null ? null : String(started.job_id);
+    activeConcentratorJobInputRevision = inputRevisionAtLaunch;
     trackStartedJob(started);
     toast(`Concentrator ${activeConcentratorMode} workflow launched.`);
     await pollStatus();
@@ -3577,6 +3417,8 @@ async function cancelUtilityRun(tool) {
 
 function initializeApp() {
   initDepthOverrides(); setDefaults(); configureFileInputs(); configureLibrarySelectors();
+  renderConcentratorCelfInputState();
+  if (!logFlushTimer) logFlushTimer = window.setInterval(flushLogQueue, LOG_RENDER_INTERVAL_MS);
   const soundToggle = $('completion-sound');
   if (soundToggle) {
     soundToggle.checked = completionSoundEnabled;

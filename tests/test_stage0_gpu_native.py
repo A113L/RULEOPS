@@ -205,9 +205,9 @@ def test_gpu_native_is_the_default_stage0_backend():
     assert inspect.signature(GPUExtractor.__init__).parameters["token_strip_backend"].default == "gpu"
     assert inspect.signature(extract_token_strip_rules).parameters["backend"].default == "gpu"
 
-    assert (root / "VERSION").read_text(encoding="utf-8").strip() == "2.9.1"
+    assert (root / "VERSION").read_text(encoding="utf-8").strip() == "2.9.2"
     docs_index = (root / "docs" / "index.html").read_text(encoding="utf-8")
-    assert "RULEOPS <small>2.9.1</small>" in docs_index
+    assert "RULEOPS <small>2.9.2</small>" in docs_index
 
     app_js = (root / "web" / "app.js").read_text(encoding="utf-8")
     assert "token_strip_backend: 'gpu'" in app_js

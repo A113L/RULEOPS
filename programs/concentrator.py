@@ -1611,142 +1611,475 @@ def generate_rules_parallel(
 # Laplace-smoothed floor probability rather than zero, so novel-but-valid
 # combinations are still reachable — this is enrichment, not restriction.
 
+def _combo_load_celf_feedback():
+    """Load optional CELF feedback as [(rule, gain, token_list), ...]."""
+    import csv
+    import json
+    import math
+    import os
+
+    feedback_path = os.environ.get("CONCENTRATOR_CELF_FEEDBACK", "").strip()
+    if not feedback_path:
+        return []
+    warn = globals().get("print_warning", print)
+    info = globals().get("print_info", print)
+    if not os.path.isfile(feedback_path):
+        warn(f"[combo-feedback] File not found: {feedback_path}; using corpus-only weights.")
+        return []
+
+    raw_records = []
+    try:
+        if feedback_path.lower().endswith(".csv"):
+            with open(feedback_path, "r", encoding="utf-8-sig", newline="") as fh:
+                raw_records = list(csv.DictReader(fh))
+        else:
+            with open(feedback_path, "r", encoding="utf-8") as fh:
+                payload = json.load(fh)
+            if isinstance(payload, dict):
+                raw_records = payload.get("rules", payload.get("selected", payload))
+            else:
+                raw_records = payload
+    except (OSError, ValueError, TypeError) as exc:
+        warn(f"[combo-feedback] Cannot read {feedback_path}: {exc}; ignoring feedback.")
+        return []
+
+    if isinstance(raw_records, dict):
+        iterable = raw_records.items()
+    elif isinstance(raw_records, list):
+        iterable = raw_records
+    else:
+        warn("[combo-feedback] Unsupported feedback schema; ignoring feedback.")
+        return []
+
+    parsed = []
+    for item in iterable:
+        if isinstance(item, dict):
+            rule = item.get("rule", item.get("rule_text", item.get("Rule_Data", "")))
+            gain = item.get("marginal_gain", item.get("gain", item.get("true_cleared", 0)))
+        elif isinstance(item, (tuple, list)) and len(item) >= 2:
+            rule, gain = item[0], item[1]
+        else:
+            # Mapping-style input: (rule, gain) from dict.items().
+            try:
+                rule, gain = item
+            except (TypeError, ValueError):
+                continue
+        if not isinstance(rule, str) or not rule:
+            continue
+        try:
+            gain = float(gain)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(gain) or gain <= 0:
+            continue
+        tokens = _rule_tokens(rule)
+        if not tokens or "".join(tokens) != rule:
+            continue
+        parsed.append((rule, gain, tokens))
+
+    if not parsed:
+        warn("[combo-feedback] No usable positive-gain rules found; using corpus-only weights.")
+    else:
+        info(f"[combo-feedback] Loaded {len(parsed):,} CELF rule/gain observations.")
+    return parsed
+
 def build_operator_bigram_weights(
     full_rule_counts: Dict[str, int],
     pool: List[str],
     smoothing: float = 0.5,
 ) -> Tuple[Dict[str, float], Dict[str, Dict[str, float]]]:
-    """Learn start-token and bigram transition weights over *pool* from the
-    corpus's already-deduplicated rule→count table.
+    """Build adjacency-correct bigram + backed-off trigram probabilities.
 
-    Only tokens that are literally members of *pool* contribute counts (an
-    unrelated token like 'T3' in the corpus does not bias transitions between
-    pool members 'l' and '$1'). Laplace (add-smoothing) keeps every pool
-    token reachable even when the corpus never observed it in that context.
+    Tokens outside *pool* are NOT deleted before transitions are counted.
+    Only adjacent original tokens contribute to bigrams; only contiguous
+    original triples whose three tokens belong to the pool contribute to
+    trigram contexts. Trigram estimates interpolate toward the last-token
+    bigram when their context is sparse.
     """
+    import math
+    import os
+    from collections import defaultdict
+
+    banned_ops = globals().get("NEVER_PRODUCE_OPS", set())
+    pool = list(dict.fromkeys(op for op in pool if op not in banned_ops))
+    if not pool:
+        return {}, {}
     pool_set = set(pool)
-    n        = max(1, len(pool))
-    start_counts: Dict[str, float] = defaultdict(float)
-    trans_counts: Dict[str, Dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    smoothing = max(float(smoothing), 1e-9)
 
-    for rule, cnt in full_rule_counts.items():
-        tokens = [t for t in _rule_tokens(rule) if t in pool_set]
-        if not tokens:
+    freq_start = defaultdict(float)
+    freq_trans = defaultdict(lambda: defaultdict(float))
+    freq_tri = defaultdict(lambda: defaultdict(float))
+    for rule, count in full_rule_counts.items():
+        tokens = _rule_tokens(rule)
+        if not tokens or "".join(tokens) != rule:
             continue
-        start_counts[tokens[0]] += cnt
-        for a, b in zip(tokens, tokens[1:]):
-            trans_counts[a][b] += cnt
+        weight = max(0.0, float(count))
+        if tokens[0] in pool_set:
+            freq_start[tokens[0]] += weight
+        for left, right in zip(tokens, tokens[1:]):
+            if left in pool_set and right in pool_set:
+                freq_trans[left][right] += weight
+        for first, second, third in zip(tokens, tokens[1:], tokens[2:]):
+            if first in pool_set and second in pool_set and third in pool_set:
+                freq_tri[(first, second)][third] += weight
 
-    start_total = sum(start_counts.values())
-    start_weights: Dict[str, float] = {
-        op: (start_counts.get(op, 0.0) + smoothing) / (start_total + smoothing * n)
+    value_start = defaultdict(float)
+    value_trans = defaultdict(lambda: defaultdict(float))
+    value_tri = defaultdict(lambda: defaultdict(float))
+    feedback = _combo_load_celf_feedback()
+    for _rule, gain, tokens in feedback:
+        # Log compression prevents one exceptionally large CELF gain from
+        # overwhelming all other observations.
+        weight = math.log1p(max(0.0, gain))
+        if tokens and tokens[0] in pool_set:
+            value_start[tokens[0]] += weight
+        for left, right in zip(tokens, tokens[1:]):
+            if left in pool_set and right in pool_set:
+                value_trans[left][right] += weight
+        for first, second, third in zip(tokens, tokens[1:], tokens[2:]):
+            if first in pool_set and second in pool_set and third in pool_set:
+                value_tri[(first, second)][third] += weight
+
+    def _distribution(counts):
+        total = sum(counts.get(op, 0.0) for op in pool)
+        denom = total + smoothing * len(pool)
+        return {op: (counts.get(op, 0.0) + smoothing) / denom for op in pool}
+
+    freq_start_p = _distribution(freq_start)
+    value_start_p = _distribution(value_start)
+    try:
+        value_mix = float(os.environ.get("CONCENTRATOR_CELF_VALUE_MIX", "0.25"))
+    except ValueError:
+        value_mix = 0.25
+    value_mix = min(0.60, max(0.0, value_mix)) if feedback else 0.0
+
+    start_weights = {
+        op: (1.0 - value_mix) * freq_start_p[op] + value_mix * value_start_p[op]
         for op in pool
     }
-    trans_weights: Dict[str, Dict[str, float]] = {}
-    for a in pool:
-        row_total = sum(trans_counts[a].values())
-        trans_weights[a] = {
-            b: (trans_counts[a].get(b, 0.0) + smoothing) / (row_total + smoothing * n)
-            for b in pool
+
+    freq_bigram_p = {left: _distribution(freq_trans[left]) for left in pool}
+    value_bigram_p = {left: _distribution(value_trans[left]) for left in pool}
+    trans_weights = {}
+    for left in pool:
+        if feedback and value_trans[left]:
+            trans_weights[left] = {
+                right: (1.0 - value_mix) * freq_bigram_p[left][right]
+                + value_mix * value_bigram_p[left][right]
+                for right in pool
+            }
+        else:
+            trans_weights[left] = freq_bigram_p[left]
+
+    try:
+        backoff_strength = max(
+            0.1, float(os.environ.get("CONCENTRATOR_TRIGRAM_BACKOFF", "8.0"))
+        )
+    except ValueError:
+        backoff_strength = 8.0
+    trigram_contexts = set(freq_tri) | set(value_tri)
+    for context in trigram_contexts:
+        first, second = context
+        freq_row = _distribution(freq_tri[context])
+        freq_count = sum(freq_tri[context].values())
+        freq_lambda = freq_count / (freq_count + backoff_strength)
+        freq_interpolated = {
+            nxt: (1.0 - freq_lambda) * freq_bigram_p[second][nxt]
+            + freq_lambda * freq_row[nxt]
+            for nxt in pool
         }
+
+        if feedback:
+            value_row = _distribution(value_tri[context])
+            value_count = sum(value_tri[context].values())
+            value_lambda = value_count / (value_count + backoff_strength)
+            value_interpolated = {
+                nxt: (1.0 - value_lambda) * value_bigram_p[second][nxt]
+                + value_lambda * value_row[nxt]
+                for nxt in pool
+            }
+            trans_weights[context] = {
+                nxt: (1.0 - value_mix) * freq_interpolated[nxt]
+                + value_mix * value_interpolated[nxt]
+                for nxt in pool
+            }
+        else:
+            trans_weights[context] = freq_interpolated
+
     return start_weights, trans_weights
+
 
 
 def build_weighted_combo_pool(
     sorted_operators: List[Tuple[str, int]],
-    max_pool_size: int = 60,
+    max_pool_size: int = 96,
 ) -> List[str]:
-    """Build a (deliberately larger-than-minimal) operator vocabulary for the
-    weighted generator. Because the PQ search below is guided by bigram
-    score rather than brute cartesian enumeration, it can safely draw from a
-    richer pool than find_min_operators_for_target() would pick for the
-    uniform generator — more vocabulary, same or less wasted search, because
-    low-value tokens simply sink to the back of the priority queue instead
-    of bloating a cartesian product.
+    """Build a balanced adaptive pool: ~2/3 corpus, ~1/6 curated, ~1/6 CELF.
+
+    Unused CELF slots are returned to corpus candidates, so the pool still
+    reaches its requested size when no feedback file is configured.
     """
-    corpus_ops = [op for op, _ in sorted_operators if op not in NEVER_PRODUCE_OPS]
-    pool = list(dict.fromkeys(corpus_ops[:max_pool_size] + CRACK_FOCUSED_TOKENS))
-    return pool[:max_pool_size] if len(pool) > max_pool_size else pool
+    import math
+    from collections import defaultdict
+
+    max_pool_size = max(1, int(max_pool_size))
+    banned_ops = globals().get("NEVER_PRODUCE_OPS", set())
+    corpus_ops = [
+        op for op, _count in sorted_operators
+        if op not in banned_ops
+    ]
+    corpus_ops = list(dict.fromkeys(corpus_ops))
+    curated_tokens = globals().get("CRACK_FOCUSED_TOKENS", [])
+    focused_ops = list(dict.fromkeys(
+        op for op in curated_tokens if op not in banned_ops
+    ))
+
+    token_value = defaultdict(float)
+    feedback = _combo_load_celf_feedback()
+    for _rule, gain, tokens in feedback:
+        weight = math.log1p(max(0.0, gain))
+        for token in set(tokens):
+            if token not in banned_ops:
+                token_value[token] += weight
+    value_ops = [op for op, _score in sorted(
+        token_value.items(), key=lambda item: (-item[1], item[0])
+    )]
+
+    corpus_quota = min(len(corpus_ops), (max_pool_size * 2) // 3)
+    focused_quota = min(len(focused_ops), max_pool_size // 6)
+    value_quota = min(len(value_ops), max_pool_size - corpus_quota - focused_quota)
+
+    pool = []
+    seen = set()
+
+    def _add_many(items, limit=None):
+        if limit is not None and limit <= 0:
+            return 0
+        added = 0
+        for op in items:
+            if op in seen or op in banned_ops:
+                continue
+            seen.add(op)
+            pool.append(op)
+            added += 1
+            if len(pool) >= max_pool_size or (limit is not None and added >= limit):
+                break
+
+    _add_many(corpus_ops, corpus_quota)
+    _add_many(focused_ops, focused_quota)
+    _add_many(value_ops, value_quota)
+
+    # Fill duplicate/empty quota slots deterministically. Without CELF data,
+    # the nominal value reserve naturally falls back to corpus diversity.
+    _add_many(corpus_ops)
+    _add_many(focused_ops)
+    _add_many(value_ops)
+    return pool[:max_pool_size]
+
 
 
 def generate_rules_weighted(
-    top_operators:  List[str],
-    min_len:        int,
-    max_len:        int,
-    start_weights:  Dict[str, float],
-    trans_weights:  Dict[str, Dict[str, float]],
-    target:         int,
-    gpu_mode:       bool = False,
-) -> Set[str]:
-    """Best-first (priority-queue) combinatorial generation guided by corpus
-    bigram weights, capped at exactly `target` valid, non-wasteful rules.
+    top_operators: List[str],
+    min_len: int,
+    max_len: int,
+    start_weights: Dict[str, float],
+    trans_weights: Dict[str, Dict[str, float]],
+    target: int,
+    gpu_mode: bool = False,
+) -> List[str]:
+    """Length-stratified, ordered best-first combinatorial generation.
 
-    This directly replaces 'enumerate everything, then filter/truncate' with
-    'explore highest-scoring chains first, stop once we have enough' — for a
-    fixed target this visits far fewer dead-end combinations than a full
-    cartesian product over the same (or a smaller) pool, while preferring
-    operator sequences the corpus shows are actually representative.
+    The output is an ordered list (the historical function returned a set,
+    which discarded the PQ ranking). Length budgets are 65% uniform and, when
+    available, 35% proportional to historical CELF gain by rule length.
     """
-    if not memory_intensive_operation_warning("bigram-weighted combinatorial generation"):
-        return set()
+    import heapq
+    import math
+    import os
+    from collections import defaultdict
 
-    safe_ops = [op for op in top_operators if op not in NEVER_PRODUCE_OPS]
+    memory_guard = globals().get("memory_intensive_operation_warning")
+    if callable(memory_guard) and not memory_guard("balanced bigram-weighted combinatorial generation"):
+        return []
+    if int(target) <= 0 or int(max_len) < int(min_len):
+        return []
+
+    banned_ops = globals().get("NEVER_PRODUCE_OPS", set())
+    safe_ops = list(dict.fromkeys(
+        op for op in top_operators if op not in banned_ops
+    ))
+    banned_check = globals().get("_has_banned_op")
+    def _is_banned(rule):
+        if callable(banned_check):
+            return banned_check(rule)
+        return any(token in banned_ops for token in _rule_tokens(rule))
+    wasteful_check = globals().get("_is_wasteful_adjacent_token_pair")
     if not safe_ops:
-        return set()
+        return []
     uniform_floor = 1.0 / len(safe_ops)
+    lengths = list(range(int(min_len), int(max_len) + 1))
+    target = int(target)
 
-    print_info(
-        f"Generating rules of length {min_len}–{max_len} "
-        f"using {len(safe_ops)} operators via bigram-weighted best-first search "
-        f"(target: {target:,})..."
+    feedback = _combo_load_celf_feedback()
+    length_gain = defaultdict(float)
+    for _rule, gain, tokens in feedback:
+        if len(tokens) in lengths:
+            length_gain[len(tokens)] += math.log1p(max(0.0, gain))
+
+    uniform_share = 1.0 / len(lengths)
+    hist_total = sum(length_gain.get(length, 0.0) for length in lengths)
+    try:
+        length_mix = float(os.environ.get("CONCENTRATOR_CELF_LENGTH_MIX", "0.35"))
+    except ValueError:
+        length_mix = 0.35
+    length_mix = min(0.65, max(0.0, length_mix)) if hist_total > 0 else 0.0
+    shares = {}
+    for length in lengths:
+        hist_share = (length_gain.get(length, 0.0) / hist_total) if hist_total > 0 else uniform_share
+        shares[length] = (1.0 - length_mix) * uniform_share + length_mix * hist_share
+
+    raw_budgets = {length: target * shares[length] for length in lengths}
+    budgets = {length: int(math.floor(raw_budgets[length])) for length in lengths}
+    remainder = target - sum(budgets.values())
+    ranked_remainders = sorted(
+        lengths,
+        key=lambda length: (-(raw_budgets[length] - budgets[length]), length),
     )
+    for length in ranked_remainders[:remainder]:
+        budgets[length] += 1
 
-    pq: List = []
-    counter = 0
-    for op in safe_ops:
-        w = start_weights.get(op, uniform_floor)
-        heapq.heappush(pq, (-w, counter, [op], w))
-        counter += 1
+    # When possible, guarantee every requested length at least one slot.
+    if target >= len(lengths):
+        for length in lengths:
+            if budgets[length] == 0:
+                donor = max(lengths, key=lambda item: (budgets[item], shares[item], -item))
+                if budgets[donor] > 1:
+                    budgets[donor] -= 1
+                    budgets[length] += 1
 
-    generated: Set[str] = set()
-    PQ_CAP = max(target * 20, 20_000)
+    synthetic_by_length = defaultdict(list)
+    try:
+        synthetic_builder = globals().get("build_crack_synthetic_corpus")
+        synthetic = synthetic_builder() if callable(synthetic_builder) else {}
+    except Exception:
+        synthetic = {}
+    for rule, weight in synthetic.items():
+        tokens = _rule_tokens(rule)
+        if (
+            tokens and "".join(tokens) == rule and len(tokens) in lengths
+            and not _is_banned(rule) and is_valid_hashcat_rule(rule)
+        ):
+            synthetic_by_length[len(tokens)].append((float(weight), rule, tokens))
+    for length in lengths:
+        synthetic_by_length[length].sort(key=lambda row: (-row[0], row[1]))
+
+    generated = []
+    generated_set = set()
     candidates_processed = 0
+    carry_over = 0
+    for length_index, length in enumerate(lengths):
+        base_bucket_target = budgets[length]
+        bucket_target = base_bucket_target + carry_over
+        carry_over = 0
+        if bucket_target <= 0:
+            continue
+        bucket = []
+        # Reserve at most 5% of a bucket for the curated synthetic corpus.
+        # This prevents synthetic injection from silently exceeding target.
+        reserve = min(
+            len(synthetic_by_length[length]), bucket_target // 20
+        )
+        for _weight, rule, _tokens in synthetic_by_length[length][:reserve]:
+            if rule not in generated_set:
+                generated_set.add(rule)
+                bucket.append(rule)
 
-    while pq and len(generated) < target:
-        _, _, seq, w = heapq.heappop(pq)
-        candidates_processed += 1
-        n_tok = len(seq)
+        pq = []
+        counter = 0
+        for op in safe_ops:
+            probability = max(float(start_weights.get(op, uniform_floor)), 1e-300)
+            heapq.heappush(pq, (-math.log(probability), counter, [op]))
+            counter += 1
 
-        if min_len <= n_tok <= max_len:
-            rule = ''.join(seq)
-            if (rule not in generated
-                    and not _has_banned_op(rule)
-                    and is_valid_hashcat_rule(rule)):
-                reparsed = _rule_tokens(rule)
-                if reparsed == seq:
-                    generated.add(rule)
-                    if len(generated) % 5000 == 0:
-                        print_info(f"  {len(generated):,}/{target:,} rules  (queue={len(pq):,})")
+        # Bound resident queue size. Search is performed one length at a time,
+        # so memory does not multiply by the number of length buckets.
+        remaining = max(0, bucket_target - len(bucket))
+        pq_cap = max(20_000, min(500_000, remaining * 20 if remaining else 20_000))
+        while pq and len(bucket) < bucket_target:
+            neg_log_score, _seq_id, seq = heapq.heappop(pq)
+            candidates_processed += 1
+            n_tokens = len(seq)
 
-        if n_tok < max_len and len(pq) < PQ_CAP:
+            if n_tokens == length:
+                rule = "".join(seq)
+                if rule not in generated_set and not _is_banned(rule) and is_valid_hashcat_rule(rule):
+                    reparsed = _rule_tokens(rule)
+                    if reparsed == seq:
+                        generated_set.add(rule)
+                        bucket.append(rule)
+                        if len(generated) + len(bucket) >= 5_000 and len(bucket) % 5_000 == 0:
+                            globals().get("print_info", print)(
+                                f"  {len(generated) + len(bucket):,}/{target:,} rules "
+                                f"(length={length}, queue={len(pq):,})"
+                            )
+                continue
+
+            if n_tokens >= length or len(pq) >= pq_cap:
+                continue
             last = seq[-1]
-            row  = trans_weights.get(last, {})
+            context = tuple(seq[-2:]) if len(seq) >= 2 else last
+            row = trans_weights.get(context)
+            if row is None:
+                row = trans_weights.get(last, {})
             for nxt in safe_ops:
-                if _is_wasteful_adjacent_token_pair(last, nxt):
+                if callable(wasteful_check) and wasteful_check(last, nxt):
                     continue
-                nw = w * row.get(nxt, uniform_floor)
-                heapq.heappush(pq, (-nw, counter, seq + [nxt], nw))
+                probability = max(float(row.get(nxt, uniform_floor)), 1e-300)
+                next_score = -neg_log_score + math.log(probability)
+                heapq.heappush(pq, (-next_score, counter, seq + [nxt]))
                 counter += 1
 
-    n_before = len(generated)
-    generated = _inject_synthetic_corpus(generated, min_len, max_len)
-    n_injected = len(generated) - n_before
+        # If this length's model space is exhausted, use remaining eligible
+        # synthetic rules to fill only this bucket's unused allocation.
+        if len(bucket) < bucket_target:
+            for _weight, rule, _tokens in synthetic_by_length[length][reserve:]:
+                if len(bucket) >= bucket_target:
+                    break
+                if rule not in generated_set:
+                    generated_set.add(rule)
+                    bucket.append(rule)
 
-    print_success(
-        f"Generated {len(generated):,} valid rules via bigram-weighted search "
-        f"({candidates_processed:,} candidates explored, {n_injected:,} from crack corpus)."
+        emitted = min(len(bucket), bucket_target)
+        generated.extend(bucket[:emitted])
+        globals().get("print_info", print)(
+            f"[combo] length={length}: base_quota={base_bucket_target:,}, "
+            f"reallocated_in={bucket_target - base_bucket_target:,}, emitted={emitted:,}."
+        )
+        # Shorter lengths can have a much smaller valid state space than their
+        # nominal equal share (single-op rules and pairs are often sparse).
+        # Transfer unused slots forward so later, larger spaces can still meet
+        # the user's total target instead of stopping at a low partial count.
+        if emitted < bucket_target and length_index + 1 < len(lengths):
+            carry_over = bucket_target - emitted
+            globals().get("print_info", print)(
+                f"[combo] length={length} left {carry_over:,} slots; "
+                f"reallocating them to longer chains."
+            )
+
+    if len(generated) > target:
+        generated = generated[:target]
+    globals().get("print_success", print)(
+        f"Generated {len(generated):,}/{target:,} ordered combinatorial rules "
+        f"across {len(lengths)} length buckets ({candidates_processed:,} PQ candidates)."
     )
+    if len(generated) < target:
+        globals().get("print_warning", print)(
+            f"Only {len(generated):,} of {target:,} requested rules were found; "
+            "one or more length buckets exhausted their valid search space."
+        )
     return generated
+
 
 
 # ==============================================================================
@@ -3427,7 +3760,7 @@ def concentrator_main_processing(args: Any) -> None:
         # enumeration, so fall back to the original cartesian-product path.
         MIN_CORPUS_FOR_WEIGHTING = 50
         if not getattr(args, 'combo_uniform', False) and len(full_rule_counts) >= MIN_CORPUS_FOR_WEIGHTING:
-            weighted_pool = build_weighted_combo_pool(sorted_ops)
+            weighted_pool = build_weighted_combo_pool(sorted_ops, max_pool_size=max(16, min(160, int(os.environ.get('CONCENTRATOR_POOL_SIZE', '96')))))
             print_info(
                 f"Corpus has {len(full_rule_counts):,} unique rules — "
                 f"using bigram-weighted generation over {len(weighted_pool)} operators."

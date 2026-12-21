@@ -2052,8 +2052,13 @@ def celf_select_recompute_gpu(rules, wordlist_path, cracked_hashes_sorted,
     # upper bounds for every later round because coverage is monotone.
     upper_bound = np.zeros(n_rules, dtype=np.int64)
     total_batches = math.ceil(n_rules / rule_batch_size)
+    # min_interval matches the web UI's own PROGRESS_LOG_MIN_INTERVAL (app.py)
+    # so this stage never redraws faster than the browser will ever display:
+    # redrawing at the default 0.5s cadence just produces frames the UI
+    # throttle immediately discards, for no benefit, over a stage that can
+    # run for a long time on a large rule pool.
     pbar = ProgressBar(total=total_batches, desc=cyan("Upper-bound pass (rule batches)"),
-                unit="batch")
+                unit="batch", min_interval=2.0)
     for start in range(0, n_rules, rule_batch_size):
         end = min(start + rule_batch_size, n_rules)
         idx_chunk = np.arange(start, end)
@@ -2165,11 +2170,15 @@ def celf_select_recompute_gpu(rules, wordlist_path, cracked_hashes_sorted,
         window_seconds=30.0, min_elapsed_seconds=10.0
     )
 
+    # Same reasoning as the upper-bound pass above: this is the long-running
+    # greedy-selection stage (minutes to hours for a large budget), so keep
+    # its redraw cadence no faster than the web UI's own log throttle.
     pbar = ProgressBar(
         total=limit,
         desc=cyan("CELF (to saturation)" if unlimited_selection else "CELF"),
         unit="rule", bar_width=14,
         rate_window_seconds=30.0, rate_min_elapsed_seconds=10.0,
+        min_interval=2.0,
     )
 
     def _can_beat(bound, idx, cur_priority, cur_idx):
@@ -2655,6 +2664,34 @@ def celf_select_recompute_gpu(rules, wordlist_path, cracked_hashes_sorted,
     log(f"{green('Done.')} {bold('Selected')} {cyan(f'{len(selected):,}')} {bold('rules,')} "
         f"{bold('covering')} {cyan(f'{total_covered:,}')}/{cyan(f'{len(cracked_hashes_sorted):,}')} "
         f"{bold('cracked entries')} -- {dim('selection state: O(n_rules) + O(universe bits)')}")
+    # RULEOPS_CONCENTRATOR_FEEDBACK_EXPORT_V1: optional exact-gain export.
+    import os as _feedback_os
+    _feedback_out = _feedback_os.environ.get("RULEOPS_CELF_FEEDBACK_OUT", "").strip()
+    if _feedback_out:
+        import json as _feedback_json
+        _feedback_dir = _feedback_os.path.dirname(_feedback_os.path.abspath(_feedback_out))
+        _feedback_os.makedirs(_feedback_dir, exist_ok=True)
+        _feedback_tmp = _feedback_out + f".tmp-{_feedback_os.getpid()}"
+        _feedback_payload = {
+            "schema": "ruleops.celf-feedback.v1",
+            "rules": [
+                {"rule": str(_rule), "marginal_gain": int(_gain)}
+                for _rule, _gain in selected
+            ],
+        }
+        try:
+            with open(_feedback_tmp, "w", encoding="utf-8") as _feedback_fh:
+                _feedback_json.dump(_feedback_payload, _feedback_fh, ensure_ascii=False)
+                _feedback_fh.write("\n")
+            _feedback_os.replace(_feedback_tmp, _feedback_out)
+            log(f"[CELF feedback] Exported {len(selected):,} rule/gain rows to {_feedback_out}")
+        except OSError as _feedback_exc:
+            try:
+                if _feedback_os.path.exists(_feedback_tmp):
+                    _feedback_os.unlink(_feedback_tmp)
+            except OSError:
+                pass
+            log(f"[CELF feedback] Export failed: {_feedback_exc}")
     return selected
 
 def main(argv=None):

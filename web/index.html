@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0c0e13">
   <title>RULEOPS — Hashcat Rule Toolchain</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=ruleops-brand-1">
-  <link rel="stylesheet" href="/styles.css?v=2.9.1-stage0-throughput-profile-topn-mp-20261220&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a">
+  <link rel="stylesheet" href="/styles.css?v=2.9.2-concentrator-celf-log-20261221&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a">
 </head>
 <body>
   <div class="app-shell">
@@ -61,7 +61,7 @@
           <p>Runs on your machine</p>
           <small>OpenCL · GPU accelerated</small>
         </div>
-        <div class="side-foot"><span class="version-dot"></span> RULEOPS <b>v2.9.1</b><br><span>Password protected · LAN access</span></div>
+        <div class="side-foot"><span class="version-dot"></span> RULEOPS <b>v2.9.2</b><br><span>Password protected · LAN access</span></div>
       </div>
     </aside>
 
@@ -553,33 +553,19 @@
 
 
         <section class="panel concentrator-input-panel">
-          <div class="panel-heading"><div><span class="section-index">01</span><h2>Rule sources</h2><p>Add individual Hashcat rule files or select multiple subfolders from one parent directory. Nested folders are included; unsupported extensions are skipped.</p></div><span class="required-pill">1–512 FILES</span></div>
+          <div class="panel-heading"><div><span class="section-index">01</span><h2>Rule sources</h2><p>Add individual Hashcat rule files or drop a folder tree. Nested folders are scanned recursively; unsupported extensions are skipped.</p></div><span class="required-pill">1–512 FILES</span></div>
           <div class="upload-card" data-upload="concentrator_files">
             <div class="upload-head"><div class="file-icon rules-icon">R</div><div><h3>Ruleset collection</h3><small>.rule, .rules, .txt, .lst, .hr, .hashcat</small></div><span class="required-star">*</span></div>
-            <div class="concentrator-folder-row">
-              <div><b>Select multiple subfolders</b><small>Your browser can only open ONE folder in its own picker window — that is a browser limitation, not a bug, so every other folder will appear greyed out there. Pick the single PARENT folder that contains all the folders you need; RULEOPS will then list its immediate subfolders below as checkboxes, where you can tick any combination and upload them together. Nested files and rule files stored directly in the parent folder are supported.</small></div>
-              <div class="concentrator-folder-controls">
-                <button class="secondary-upload folder-add-primary" id="concentrator-folder-picker" type="button">＋ Choose parent folder</button>
-                <button class="secondary-upload" id="concentrator-folder-upload" type="button" disabled>Upload 0 selected folders</button>
-                <button class="secondary-upload" id="concentrator-folder-clear" type="button" disabled>Clear</button>
-              </div>
-              <input id="concentrator_files-folder" class="concentrator-folder-input" type="file" webkitdirectory directory multiple accept=".rule,.rules,.hr,.hashcat,.txt,.lst,text/plain" aria-label="Choose a parent folder containing rule folders">
-            </div>
-            <div class="concentrator-folder-selection-toolbar">
-              <small>Choose which subfolders to include</small>
-              <div><button class="small-ghost" id="concentrator-folder-select-all" type="button" disabled>Select all</button><button class="small-ghost" id="concentrator-folder-select-none" type="button" disabled>Deselect all</button></div>
-            </div>
-            <div id="concentrator-folder-queue" class="concentrator-folder-queue" aria-live="polite"><small>No parent folder selected. Choose a parent folder to list its subfolders.</small></div>
-            <label class="drop-zone" for="concentrator_files-file"><span class="upload-cloud">↑</span><strong>Choose individual rule files <em>or drop rule files and folders here</em></strong><small>Individual files · 40 GiB combined limit. To upload several folders, choose a parent folder above and select its subfolders.</small><input id="concentrator_files-file" type="file" multiple accept=".rule,.rules,.hr,.hashcat,.txt,.lst,text/plain"></label>
+            <label class="drop-zone" for="concentrator_files-file"><span class="upload-cloud">↑</span><strong>Choose rule files <em>or drop files and folders here</em></strong><small>Multi-select files · 40 GiB combined limit. Folder trees are scanned recursively when dropped.</small><input id="concentrator_files-file" type="file" multiple accept=".rule,.rules,.hr,.hashcat,.txt,.lst,text/plain"></label>
             <div class="file-state" id="concentrator_files-state"><span class="file-state-dot"></span><span>No rules files selected</span></div>
             <div class="upload-progress"><span id="concentrator_files-progress"></span></div>
             <div class="library-pick"><label for="library-concentrator_files">Reuse saved rules</label><select id="library-concentrator_files" data-library-field="concentrator_files"><option value="">Add saved rule file…</option></select></div>
           </div>
           <div class="concentrator-preview" id="conc-preview-summary" aria-live="polite">
-            <div class="concentrator-preview-copy"><span class="preview-kicker">EXTRACT PREVIEW</span><strong id="conc-preview-unique-count">—</strong><small id="conc-preview-detail">Add rule files or one or more folders to count unique valid rules after deduplication.</small></div>
+            <div class="concentrator-preview-copy"><span class="preview-kicker">EXTRACT PREVIEW</span><strong id="conc-preview-unique-count">—</strong><small id="conc-preview-detail">Add rule files or drop a folder tree to count unique valid rules after deduplication.</small></div>
             <button class="small-ghost" id="conc-preview-refresh" type="button">↻ Count rules</button>
           </div>
-          <div class="ranker-input-note">Uploaded rule files are saved in the reusable rules library. Select several subfolders from one parent directory and upload them together. Nested folders are scanned; unsupported extensions are ignored. Original local files are never modified.</div>
+          <div class="ranker-input-note">Uploaded rule files are saved in the reusable rules library. Select individual files or drop a folder tree; nested folders are scanned recursively and unsupported extensions are ignored. Original local files are never modified.</div>
         </section>
 
         <div class="concentrator-layout">
@@ -606,6 +592,22 @@
                   <label class="field"><span>Target rules</span><input id="conc_combo_target" type="number" min="1" value="100000"><small>Approximate number of rules to generate.</small></label>
                   <label class="field"><span>Minimum token length</span><input id="conc_combo_min" type="number" min="1" max="31" value="1"></label>
                   <label class="field"><span>Maximum token length</span><input id="conc_combo_max" type="number" min="1" max="31" value="3"></label>
+                </div>
+                <div class="form-grid three-col concentrator-fields">
+                  <label class="field"><span>Operator pool size</span><input id="conc_combo_pool_size" type="number" min="16" max="160" value="96"><small>Adaptive operator vocabulary (16–160 tokens).</small></label>
+                </div>
+                <div class="toggle-row compact-toggle"><div><b>CELF-guided iterative generation</b><small>Evaluate each generated set using exact GPU marginal gain and feed the results into the next generation. Uses the existing Ranker BASE wordlist and cracked-target library assets.</small></div><label class="switch"><input type="checkbox" id="conc_combo_celf_enabled"><span></span></label></div>
+                <div id="conc-combo-celf-settings">
+                  <div class="form-grid three-col concentrator-fields">
+                    <label class="field"><span>Generation / CELF cycles</span><input id="conc_combo_celf_iterations" type="number" min="1" max="5" value="2"><small>At least 2 cycles use CELF feedback within the same job.</small></label>
+                    <label class="field"><span>CELF selection budget</span><input id="conc_combo_celf_budget" type="number" min="1" max="100000" value="5000"><small>Maximum rules selected during each CELF evaluation.</small></label>
+                    <label class="field"><span>CELF value weight</span><input id="conc_combo_celf_value_mix" type="number" min="0" max="0.6" step="0.05" value="0.25"><small>Maximum 60%; the remainder comes from corpus frequency.</small></label>
+                  </div>
+                  <div class="form-grid three-col concentrator-fields">
+                    <div class="library-pick"><label for="conc_celf_wordlist">CELF BASE wordlist</label><select id="conc_celf_wordlist" data-library-field="ranker_wordlist"><option value="">Choose saved wordlist…</option></select><div class="file-state concentrator-celf-input-state" id="conc-celf-wordlist-state" aria-live="polite"><span class="file-state-dot"></span><span>No BASE wordlist selected</span></div></div>
+                    <div class="library-pick"><label for="conc_celf_cracked">Cracked targets</label><select id="conc_celf_cracked" data-library-field="ranker_cracked"><option value="">Choose saved cracked list…</option></select><div class="file-state concentrator-celf-input-state" id="conc-celf-cracked-state" aria-live="polite"><span class="file-state-dot"></span><span>No cracked targets selected</span></div></div>
+                  </div>
+                  <div class="concentrator-info-note"><b>How feedback works</b><span>Each cycle runs Combinatorial generation, exact GPU CELF selection, then exports rule → marginal gain. The next cycle trains its value model from that feedback. With CELF disabled, the normal Combo path is unchanged.</span></div>
                 </div>
               </div>
 
@@ -1297,7 +1299,7 @@
       </div><!-- /system-view -->
 
       <section class="panel log-panel" id="live-log" tabindex="-1" aria-label="Live tool log">
-        <div class="panel-heading log-heading"><div class="panel-heading-copy"><span class="side-panel-kicker">ENGINE OUTPUT</span><h2>Live log</h2><p>Live output from the active RULEST, Ranker, Concentrator, Rulestripper, Rule Minimizer or Aether job.</p></div><div class="log-actions"><span class="log-live"><i></i> LIVE STREAM</span><button id="wrap-log" class="small-ghost" type="button" aria-pressed="true">Wrap: ON</button><button id="expand-log" class="small-ghost" type="button" aria-expanded="false">Expand</button><button id="download-log" class="small-ghost" type="button">↓ Export log</button></div></div>
+        <div class="panel-heading log-heading"><div class="panel-heading-copy"><span class="side-panel-kicker">ENGINE OUTPUT</span><h2>Live log</h2><p>Live output from the active RULEST, Ranker, Concentrator, Rulestripper, Rule Minimizer or Aether job.</p></div><div class="log-actions"><span class="log-live"><i></i> LIVE STREAM</span><button id="wrap-log" class="small-ghost" type="button" aria-pressed="false">Wrap: OFF</button><button id="expand-log" class="small-ghost" type="button" aria-expanded="false">Expand</button><button id="download-log" class="small-ghost" type="button">↓ Export log</button></div></div>
         <div class="log-clear-row">
           <div class="log-clear-copy"><b>Log history</b><small>Clear the visible stream and truncate the server-side <code>engine.log</code> file. New events will continue to appear.</small></div>
           <button id="clear-log" class="clear-logs-action" type="button" title="Clear visible logs and truncate the saved engine.log" aria-label="Clear log history">
@@ -1305,7 +1307,7 @@
             <span>Clear log history</span>
           </button>
         </div>
-        <div class="terminal-window" id="terminal-window"><div class="terminal-top"><div class="terminal-dots"><i></i><i></i><i></i></div><span id="terminal-tool-label">rulest-engine / stdout</span><span class="terminal-right">UTF-8 <b>·</b> REAL TIME</span></div><div class="terminal-body" id="log-output"><div class="terminal-placeholder"><span>⌁</span><b>Waiting for engine output</b><small>Start a run to stream live progress and diagnostics.</small></div></div><div class="terminal-foot"><span class="terminal-opencl-indicator" id="terminal-opencl-indicator" data-opencl-state="checking" role="status" aria-label="Connected to local engine. Checking OpenCL availability." title="Checking OpenCL availability..."><i aria-hidden="true"></i><span id="terminal-opencl-label">CONNECTED TO LOCAL ENGINE</span></span><span id="log-line-count">0 EVENTS</span></div></div>
+        <div class="terminal-window" id="terminal-window"><div class="terminal-top"><div class="terminal-dots"><i></i><i></i><i></i></div><span id="terminal-tool-label">rulest-engine / stdout</span><span class="terminal-right">UTF-8 <b>·</b> REAL TIME</span></div><div class="terminal-body no-wrap" id="log-output"><div class="terminal-placeholder"><span>⌁</span><b>Waiting for engine output</b><small>Start a run to stream live progress and diagnostics.</small></div></div><div class="terminal-foot"><span class="terminal-opencl-indicator" id="terminal-opencl-indicator" data-opencl-state="checking" role="status" aria-label="Connected to local engine. Checking OpenCL availability." title="Checking OpenCL availability..."><i aria-hidden="true"></i><span id="terminal-opencl-label">CONNECTED TO LOCAL ENGINE</span></span><span id="log-line-count">0 EVENTS</span></div></div>
       </section>
       <footer class="page-footer"><span>RULEOPS <b>·</b> HASHCAT RULE TOOLCHAIN</span><span>BUILT FOR FOCUS <i>✳</i></span></footer>
     </main>
@@ -1325,7 +1327,7 @@
   </dialog>
   <div class="toast" id="toast" role="status"></div>
 
-      <script src="/app.js?v=2.9.1-stage0-throughput-profile-topn-mp-20261220&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a&rulest-v286=20261206a&a-chain-pipeline=20261206b&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a"></script>
+      <script src="/app.js?v=2.9.2-concentrator-celf-log-20261221&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a&rulest-v286=20261206a&a-chain-pipeline=20261206b&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a"></script>
   <script src="/rule-helper.js?v=20261202a&auth-diagnostics=20261206c" defer></script>
 </body>
 </html>

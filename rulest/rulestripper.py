@@ -20,9 +20,10 @@ NEW IN v1.1:
   • Multi-duplicate mode (pN) — word repetition
   • Separator Title-Case mode (eX) — custom separator title-casing
 
-Extracted from rulest_v2 (GPU-Compatible Hashcat Rules Engine).
-This standalone version adds multiprocessing (--workers) so all CPU cores
-can be used without a GPU.
+Extracted from RULEOPS. The standalone implementation uses the same OpenCL
+GPU-native execution model as Rulest: candidate generation, exact byte-level
+verification and global rule-chain deduplication execute on the device.
+The host retains packed input arenas and serializes compact GPU result records.
 
 Five extraction modes (original)
 ────────────────────────────────
@@ -39,7 +40,6 @@ NEW extraction modes (v1.1)
   RANGE MODE     chain 'xNM', 'ONM' — contiguous extract/omit
   CHAR-DUP MODE  chain 'zN', 'ZN', 'q' — character-level duplication
   ASCII MODE     chain '+N', '-N', 'LN', 'RN', '.N', ',N' — byte transforms
-  STRING MODE    chain AN<delimiter>STR<delimiter> — insert a byte string
   TRUNCATE MODE  chain "'N" — truncate at position N
   PURGE MODE     chain '@X' — remove all instances of char X
   REPEAT MODE    chain 'pN' — repeat word N times
@@ -67,9 +67,8 @@ Usage
     --no-new-modes        Skip all extended extraction modes
     --ascii-range N       Max ASCII offset for transform mode (default: 3)
 
-  parallelism:
-    --workers N           Worker processes (default: CPU count)
-    --chunk-size N        Words per worker chunk (default: auto)
+  GPU execution:
+    --gpu-batch N         TARGET words per GPU batch (default: 1024)
 
   misc:
     --debug               Verbose debug output
@@ -1777,11 +1776,13 @@ def build_parser() -> argparse.ArgumentParser:
     tun.add_argument('--ascii-range',  type=int, default=3,
                      metavar='N', help='Max ASCII offset for transform mode (default: 3)')
 
-    par = p.add_argument_group('parallelism')
-    par.add_argument('--workers',    type=int, default=0,
-                     metavar='N', help='Worker processes (default: CPU count)')
-    par.add_argument('--chunk-size', type=int, default=0,
-                     metavar='N', help='Words per worker chunk (default: auto)')
+    gpu = p.add_argument_group('GPU execution')
+    gpu.add_argument('--gpu-batch', type=int, default=1024, metavar='N',
+                     help='TARGET words per GPU batch (default: 1024)')
+    # Retain old flags for scripts that still pass them; they are ignored by
+    # the GPU-native backend and never create CPU extraction workers.
+    p.add_argument('--workers', type=int, default=0, help=argparse.SUPPRESS)
+    p.add_argument('--chunk-size', type=int, default=0, help=argparse.SUPPRESS)
 
     misc = p.add_argument_group('misc')
     misc.add_argument('--debug', action='store_true',
@@ -1815,11 +1816,11 @@ def main() -> None:
     )
     print(cyan(BANNER))
     print("  " + bold("Hashcat Rule Extractor") + "  " + green("v1.2") +
-          "  —  " + cyan("15 extraction modes") + "  |  multiprocessing")
+          "  —  " + cyan("15 extraction modes") + "  |  GPU-native OpenCL")
     print()
 
-    # Stream both lists directly into shared UTF-8 buffers.  No million-item
-    # Python list/set is materialized, and the Pool receives only range tasks.
+    # Pack both wordlists once in shared memory. Candidate generation, exact
+    # target membership, replay verification and global chain dedup run on GPU.
     log_info("[LOAD]  BASE " + args.base_wordlist + " …")
     base_buffer = PackedWordBuffer.from_file(args.base_wordlist, lowercase=True)
     log_info("        " + bold(f"{len(base_buffer):,}") + " words packed in shared RAM")
@@ -1832,21 +1833,28 @@ def main() -> None:
     t_start = time.time()
 
     try:
-        rules = extract_stripper_rules_mp(
+        from .rulestripper_gpu import extract_stripper_rules_gpu
+        rules = extract_stripper_rules_gpu(
             target_buffer,
             base_buffer,
             max_depth=args.max_depth,
             min_stem_len=args.min_stem,
             max_leet_ambiguity=args.leet_amb,
-            workers=args.workers,
-            chunk_size=args.chunk_size,
             enable_new_modes=ENABLE_NEW_MODES,
-            ascii_range=args.ascii_range,
             exclude_aggressive_truncation=args.exclude_aggressive_truncation,
+            batch_size=args.gpu_batch,
         )
+    except Exception as exc:
+        log_error("GPU-native Rulestripper failed: " + str(exc))
+        raise
     finally:
-        target_buffer.close()
-        base_buffer.close()
+        # Always attempt to release both packed corpora.  If closing one
+        # SharedMemory segment encounters an outstanding exported view, it
+        # must not prevent cleanup of the other segment pair.
+        try:
+            target_buffer.close()
+        finally:
+            base_buffer.close()
 
     # Toggle-chain seeds
     toggle_seeds: List[str] = []
@@ -1854,22 +1862,30 @@ def main() -> None:
         max_d = args.max_depth if args.max_depth > 0 else MAX_HASHCAT_CHAIN
         toggle_seeds = generate_toggle_chain_seeds(max_d)
         log_info("[P0]  Toggle seeds: " + bold(green(str(len(toggle_seeds)))))
-        all_rules = sorted(set(rules) | set(toggle_seeds))
+        # GPU results and the small deterministic toggle-seed list are already
+        # sorted. Merge them linearly rather than materializing a second large set.
+        def _merge_unique(left, right):
+            i = j = 0
+            previous = None
+            while i < len(left) or j < len(right):
+                if j >= len(right) or (i < len(left) and left[i] <= right[j]):
+                    value = left[i]
+                    i += 1
+                    if j < len(right) and value == right[j]:
+                        j += 1
+                else:
+                    value = right[j]
+                    j += 1
+                if value != previous:
+                    yield value
+                    previous = value
+        all_rules = list(_merge_unique(rules, toggle_seeds))
     else:
         all_rules = rules
 
-    # Final export safety net: all ordinary -r rules must satisfy the same
-    # shared 31-operation / 255-UTF-8-byte contract as every other RULEOPS tool.
-    before_export = len(all_rules)
-    # Keep the extractor's deterministic ordering (it returns sorted lists).
-    # Do not turn the export collection into a set at this final validation step.
-    all_rules = [
-        rule for rule in all_rules
-        if HashcatRuleValidator.validate_rule_for_gpu(rule)
-    ]
-    dropped_export_rules = before_export - len(all_rules)
-    if dropped_export_rules:
-        log_warn(f"Skipped {dropped_export_rules:,} rule(s) that failed the shared Hashcat -r export contract")
+    # Extracted chains were validated by the GPU Hashcat-compatible interpreter
+    # before being emitted; toggle seeds are syntax-validated by their builder.
+    # Do not reparse millions of exported rule strings on the CPU.
 
     # Stats
     print("")
@@ -1882,13 +1898,14 @@ def main() -> None:
             depth_dist[len(_rule_atoms(r))] += 1
     depth_summary = '  '.join(f"d{d}:{depth_dist[d]:,}" for d in sorted(depth_dist))
 
-    with open(args.output, 'w', encoding='utf-8') as fh:
+    with open(args.output, 'w', encoding='utf-8', errors='surrogateescape') as fh:
         fh.write("# stripper — Hashcat Rule Extractor (Enhanced v1.2)\n")
         fh.write("# Generated      : " + datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S') + "\n")
         fh.write("# Base           : " + os.path.basename(args.base_wordlist) + "\n")
         fh.write("# Target         : " + os.path.basename(args.target_wordlist) + "\n")
         fh.write("# Depth          : 1–" + str(args.max_depth or MAX_HASHCAT_CHAIN) + "\n")
-        fh.write("# Workers        : " + str(args.workers or mp.cpu_count()) + "\n")
+        fh.write("# Backend        : GPU-native OpenCL\n")
+        fh.write("# GPU batch size : " + str(args.gpu_batch) + "\n")
         fh.write("# New modes      : " + ('enabled' if ENABLE_NEW_MODES else 'disabled') + "\n")
         fh.write("# Aggressive truncation: " + ('excluded' if state.EXCLUDE_AGGRESSIVE_TRUNCATION else 'allowed') + "\n")
         fh.write("# Toggle seeds   : " + ('included' if not args.no_toggle_seeds else 'skipped') + "\n")

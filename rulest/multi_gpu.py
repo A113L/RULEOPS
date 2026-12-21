@@ -523,7 +523,8 @@ class MultiGPUEngine:
                 int(progress_manifest['cartesian_count'])
                 + int(progress_dates['candidate_count'])
                 + count_stage_s_fixed_sequences(
-                    effective_depth, progress_manifest['atom_index'], extra_seed_chains
+                    effective_depth, progress_manifest['atom_index'],
+                    progress_manifest['fixed_sequence_plan'],
                 )
             )
 

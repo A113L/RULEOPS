@@ -172,6 +172,12 @@ def test_gpu_native_build_suppresses_only_pyopencl_compiler_warning():
     )
     source = source_path.read_text(encoding="utf-8")
     assert 'getattr(cl, "CompilerWarning", UserWarning)' in source
+    # The driver may print its own compiler banner (e.g. "1 warning generated.")
+    # outside Python's warnings module. -w suppresses compiler warnings while
+    # genuine OpenCL build failures continue to raise from Program.build().
+    options_start = source.index('options = [', source.index('class Stage0GPUNative'))
+    options_end = source.index(']', options_start)
+    assert '"-w"' in source[options_start:options_end]
 
 
 def test_gpu_native_is_the_default_stage0_backend():

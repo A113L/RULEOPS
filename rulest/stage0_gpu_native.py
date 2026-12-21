@@ -22,7 +22,15 @@ from .tokenstrip_hashset import FlatHashSet64
 
 _STAGE0_NATIVE_KERNEL = r"""
 #pragma OPENCL EXTENSION cl_khr_global_int32_base_atomics : enable
-#define MAX_WORD_LEN 64  /* Longer words take the exact CPU fallback path. */
+#ifndef MAX_WORD_LEN
+#define MAX_WORD_LEN 64  /* Stage-0 default; standalone Rulestripper compiles with 256. */
+#endif
+#ifndef STAGE0_ALLOW_NON_ASCII
+#define STAGE0_ALLOW_NON_ASCII 0
+#endif
+#ifndef STAGE0_EXTENDED_RULESTRIPPER
+#define STAGE0_EXTENDED_RULESTRIPPER 0
+#endif
 #define MAX_TOKENS 32
 #define MAX_CASE_TOKENS 10
 #define MAX_LEET_TOKENS 10
@@ -94,6 +102,27 @@ inline uchar toggle_ascii(uchar c) {
     if (c >= 'a' && c <= 'z') return (uchar)(c - 32);
     if (c >= 'A' && c <= 'Z') return (uchar)(c + 32);
     return c;
+}
+inline uchar hashcat_shift_case_byte(uchar c) {
+    uint mask = 0U;
+    switch ((uint)c) {
+        case 33: mask=16; break; case 34: mask=5; break; case 35: mask=16; break;
+        case 36: mask=16; break; case 37: mask=16; break; case 38: mask=17; break;
+        case 39: mask=5; break; case 40: mask=17; break; case 41: mask=25; break;
+        case 42: mask=18; break; case 43: mask=22; break; case 44: mask=16; break;
+        case 45: mask=114; break; case 46: mask=16; break; case 47: mask=16; break;
+        case 48: mask=25; break; case 49: mask=16; break; case 50: mask=114; break;
+        case 51: mask=16; break; case 52: mask=16; break; case 53: mask=16; break;
+        case 54: mask=104; break; case 55: mask=17; break; case 56: mask=18; break;
+        case 57: mask=17; break; case 58: mask=1; break; case 59: mask=1; break;
+        case 60: mask=16; break; case 61: mask=22; break; case 62: mask=16; break;
+        case 63: mask=16; break; case 64: mask=114; break; case 94: mask=104; break;
+        case 95: mask=114; break; case 96: mask=30; break; case 126: mask=30; break;
+        default:
+            if ((c >= 65 && c <= 93) || (c >= 97 && c <= 125)) mask=32;
+            break;
+    }
+    return (uchar)(c ^ (uchar)mask);
 }
 
 /* Exact byte interpreter for the restricted operator vocabulary emitted by
@@ -173,6 +202,113 @@ inline int stage0_chain_matches(__private const uchar *stem, uint stem_len,
             if (index <= length && length < STAGE0_APPLY_MAX) {
                 for (uint i = length; i > index; --i) word[i] = word[i - 1U];
                 word[index] = c; ++length;
+            }
+        } else if (op == 'h' || op == 'H') {
+            if (length * 2U > STAGE0_APPLY_MAX) return 0;
+            const uchar lower_hex[16] = {'0','1','2','3','4','5','6','7','8','9','a','b','c','d','e','f'};
+            const uchar upper_hex[16] = {'0','1','2','3','4','5','6','7','8','9','A','B','C','D','E','F'};
+            for (int i=(int)length-1; i>=0; --i) {
+                uchar value = word[i];
+                word[(uint)i*2U] = (op == 'h') ? lower_hex[value >> 4] : upper_hex[value >> 4];
+                word[(uint)i*2U+1U] = (op == 'h') ? lower_hex[value & 15U] : upper_hex[value & 15U];
+            }
+            length *= 2U;
+        } else if (op == 'S') {
+            for (uint i=0; i<length; ++i) word[i] = hashcat_shift_case_byte(word[i]);
+        } else if (op == 'v') {
+            if (pos + 1U >= chain_len) return 0;
+            uint interval = digit36_ascii(chain[pos++]);
+            uchar marker = chain[pos++];
+            if (interval > 0U) {
+                uint insertions = length / interval;
+                uint new_length = length + insertions;
+                if (new_length > STAGE0_APPLY_MAX) return 0;
+                uint write = new_length;
+                for (int i=(int)length-1; i>=0; --i) {
+                    if ((((uint)i + 1U) % interval) == 0U) word[--write] = marker;
+                    word[--write] = word[i];
+                }
+                length = new_length;
+            }
+        } else if (op == 'k') {
+            if (length >= 2U) { uchar c=word[0]; word[0]=word[1]; word[1]=c; }
+        } else if (op == 'K') {
+            if (length >= 2U) { uchar c=word[length-1U]; word[length-1U]=word[length-2U]; word[length-2U]=c; }
+        } else if (op == '*') {
+            if (pos + 1U >= chain_len) return 0;
+            uint a=digit36_ascii(chain[pos++]), b=digit36_ascii(chain[pos++]);
+            if (a<length && b<length && a!=b) { uchar c=word[a]; word[a]=word[b]; word[b]=c; }
+        } else if (op == 'x') {
+            if (pos + 1U >= chain_len) return 0;
+            uint start=digit36_ascii(chain[pos++]), count=digit36_ascii(chain[pos++]);
+            if (start<=length && count<=length-start) {
+                for (uint i=0; i<count; ++i) word[i]=word[start+i];
+                length=count;
+            }
+        } else if (op == 'O') {
+            if (pos + 1U >= chain_len) return 0;
+            uint start=digit36_ascii(chain[pos++]), count=digit36_ascii(chain[pos++]);
+            if (count>0U && start<length && count<=length-start) {
+                for (uint i=start; i+count<length; ++i) word[i]=word[i+count];
+                length-=count;
+            }
+        } else if (op == 'q') {
+            if (length * 2U > STAGE0_APPLY_MAX) return 0;
+            for (int i=(int)length-1; i>=0; --i) { uchar c=word[i]; word[(uint)i*2U]=c; word[(uint)i*2U+1U]=c; }
+            length*=2U;
+        } else if (op == 'z') {
+            if (pos >= chain_len) return 0;
+            uint count=digit36_ascii(chain[pos++]);
+            if (length && count>0U) {
+                if (length+count > STAGE0_APPLY_MAX) return 0;
+                uchar c=word[0];
+                for (int i=(int)length-1; i>=0; --i) word[(uint)i+count]=word[i];
+                for (uint i=0; i<count; ++i) word[i]=c;
+                length+=count;
+            }
+        } else if (op == 'Z') {
+            if (pos >= chain_len) return 0;
+            uint count=digit36_ascii(chain[pos++]);
+            if (length && count>0U) {
+                if (length+count > STAGE0_APPLY_MAX) return 0;
+                uchar c=word[length-1U];
+                for (uint i=0; i<count; ++i) word[length+i]=c;
+                length+=count;
+            }
+        } else if (op == '+' || op == '-' || op == '.' || op == ',' || op == 'L' || op == 'R') {
+            if (pos >= chain_len) return 0;
+            uint index=digit36_ascii(chain[pos++]);
+            if (index<length) {
+                if (op=='+' || op=='.') word[index]=(uchar)(word[index]+1U);
+                else if (op=='-' || op==',') word[index]=(uchar)(word[index]-1U);
+                else if (op=='L') word[index]=(uchar)(word[index]<<1U);
+                else word[index]=(uchar)(word[index]>>1U);
+            }
+        } else if (op == '\'') {
+            if (pos >= chain_len) return 0;
+            uint count=digit36_ascii(chain[pos++]);
+            if (count<length) length=count;
+        } else if (op == '@') {
+            if (pos >= chain_len) return 0;
+            uchar remove=chain[pos++]; uint write=0;
+            for (uint i=0; i<length; ++i) if (word[i]!=remove) word[write++]=word[i];
+            length=write;
+        } else if (op == 'p') {
+            if (pos >= chain_len) return 0;
+            uint repeats=digit36_ascii(chain[pos++]);
+            uint original=length, new_length=length*(repeats+1U);
+            if (new_length>STAGE0_APPLY_MAX) return 0;
+            for (uint repeat=1U; repeat<=repeats; ++repeat)
+                for (uint i=0; i<original; ++i) word[repeat*original+i]=word[i];
+            length=new_length;
+        } else if (op == 'e') {
+            if (pos >= chain_len) return 0;
+            uchar separator=chain[pos++]; int upper_next=1;
+            for (uint i=0; i<length; ++i) {
+                uchar c=word[i];
+                if (c==separator) { upper_next=1; continue; }
+                word[i]=upper_next ? upper_ascii(c) : lower_ascii(c);
+                upper_next=0;
             }
         } else {
             return 0;
@@ -724,6 +860,7 @@ __kernel void stage0_native_generate(
     __global const uchar *word_bytes, __global const uint *word_offsets,
     uint batch_count, uint global_start, uint min_stem_len,
     uint max_prefix, uint max_suffix, uint max_ambiguous, uint max_depth,
+    uint enable_insert, uint enable_extended,
     __global const ulong *base_table, uint base_mask,
     volatile __global uint *output_cursor, volatile __global uint *overflow,
     __global uchar *output, uint output_capacity,
@@ -755,7 +892,7 @@ __kernel void stage0_native_generate(
         } else {
             for (int p = shared_start; p < shared_end; ++p) {
                 uchar c = word_bytes[p];
-                if (c >= 0x80) { shared_skip = 1U; shared_fallback = 1U; break; }
+                if (c >= 0x80 && !STAGE0_ALLOW_NON_ASCII) { shared_skip = 1U; shared_fallback = 1U; break; }
                 if (digit_ascii(c)) ++shared_digits;
                 else if (alpha_ascii(c)) ++shared_alpha;
             }
@@ -816,13 +953,15 @@ __kernel void stage0_native_generate(
     }
 
     /* One- and two-character insertions. */
-    if (max_depth>=2U && length-1 >= (int)min_stem_len) {
+    if (enable_insert && max_depth>=2U && length-1 >= (int)min_stem_len) {
         int limit=min(length,10);
         for(int a=(int)lane;a<limit;a+=(int)lanes){
             uchar stem[MAX_WORD_LEN]; uint n=0;
             for(int p=start;p<end;++p)if(p!=start+a)stem[n++]=word_bytes[p];
-            if(base_contains(stem,n,base_table,base_mask)){
-                uchar chain[4]={'i',(uchar)('0'+a),word_bytes[start+a]};
+            uchar inserted = word_bytes[start+a];
+            if(inserted >= 33U && inserted != 127U && inserted != (uchar)'\\' &&
+               base_contains(stem,n,base_table,base_mask)){
+                uchar chain[4]={'i',(uchar)('0'+a),inserted};
                 emit_simple(stem,n,chain,3,target_index,0,word_bytes+start,(uint)length,
                     output_cursor,overflow,output,output_capacity,dedup_tags,dedup_arena,dedup_arena_capacity,dedup_arena_cursor,dedup_mask,dedup_disabled,stats);
             }
@@ -839,18 +978,473 @@ __kernel void stage0_native_generate(
                 uint b=a+1U+remainder;
                 uchar stem[MAX_WORD_LEN];uint n=0;
                 for(int p=start;p<end;++p)if(p!=start+(int)a && p!=start+(int)b)stem[n++]=word_bytes[p];
-                if(base_contains(stem,n,base_table,base_mask)){
+                uchar first_insert = word_bytes[start+(int)a];
+                uchar second_insert = word_bytes[start+(int)b];
+                if(first_insert >= 33U && first_insert != 127U && first_insert != (uchar)'\\' &&
+                   second_insert >= 33U && second_insert != 127U && second_insert != (uchar)'\\' &&
+                   base_contains(stem,n,base_table,base_mask)){
                     uchar chain[8];uint clen=0;
-                    append_token(chain,&clen,'i',(uchar)('0'+a),word_bytes[start+(int)a],3);
-                    append_token(chain,&clen,'i',(uchar)('0'+(b+1U)),word_bytes[start+(int)b],3);
+                    append_token(chain,&clen,'i',(uchar)('0'+a),first_insert,3);
+                    append_token(chain,&clen,'i',(uchar)('0'+b),second_insert,3);
                     emit_simple(stem,n,chain,clen,target_index,0,word_bytes+start,(uint)length,
                         output_cursor,overflow,output,output_capacity,dedup_tags,dedup_arena,dedup_arena_capacity,dedup_arena_cursor,dedup_mask,dedup_disabled,stats);
                 }
             }
         }
     }
+
+    /* Hashcat 8 byte-level inverse modes: h, H, S and vNX. */
+    if (enable_extended && max_depth >= 1U && length > 0) {
+        if ((length & 1) == 0) {
+            uint half_len = (uint)length / 2U;
+            if (half_len >= min_stem_len && half_len <= MAX_WORD_LEN) {
+                for (uint variant = lane; variant < 2U; variant += lanes) {
+                    int valid = 1;
+                    uchar decoded[MAX_WORD_LEN];
+                    for (uint i = 0; i < half_len; ++i) {
+                        uchar a = word_bytes[start + i*2U];
+                        uchar b = word_bytes[start + i*2U + 1U];
+                        int va = (a >= '0' && a <= '9') ? (int)(a-'0') :
+                                 (variant == 0U && a >= 'a' && a <= 'f') ? (int)(a-'a'+10) :
+                                 (variant == 1U && a >= 'A' && a <= 'F') ? (int)(a-'A'+10) : -1;
+                        int vb = (b >= '0' && b <= '9') ? (int)(b-'0') :
+                                 (variant == 0U && b >= 'a' && b <= 'f') ? (int)(b-'a'+10) :
+                                 (variant == 1U && b >= 'A' && b <= 'F') ? (int)(b-'A'+10) : -1;
+                        if (va < 0 || vb < 0) { valid = 0; break; }
+                        decoded[i] = (uchar)((va << 4) | vb);
+                    }
+                    if (valid && base_contains(decoded, half_len, base_table, base_mask)) {
+                        uchar op = variant == 0U ? (uchar)'h' : (uchar)'H';
+                        emit_simple(decoded, half_len, &op, 1U, target_index, 0,
+                            word_bytes + start, (uint)length, output_cursor, overflow,
+                            output, output_capacity, dedup_tags, dedup_arena,
+                            dedup_arena_capacity, dedup_arena_cursor, dedup_mask,
+                            dedup_disabled, stats);
+                    }
+                }
+            }
+        }
+
+        if (lane == 0U) {
+            uchar shifted[MAX_WORD_LEN];
+            int shifted_changed = 0;
+            for (int i = 0; i < length; ++i) {
+                shifted[i] = hashcat_shift_case_byte(word_bytes[start + i]);
+                if (shifted[i] != word_bytes[start + i]) shifted_changed = 1;
+            }
+            if (shifted_changed && base_contains(shifted, (uint)length, base_table, base_mask)) {
+                uchar op = (uchar)'S';
+                emit_simple(shifted, (uint)length, &op, 1U, target_index, 0,
+                    word_bytes + start, (uint)length, output_cursor, overflow, output,
+                    output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                    dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+            }
+        }
+
+        uint max_interval = min(35U, (uint)length - 1U);
+        for (uint interval = 1U + lane; interval <= max_interval; interval += lanes) {
+            uchar stem[MAX_WORD_LEN];
+            uint write = 0U;
+            uchar marker = 0U;
+            uint marker_count = 0U;
+            int valid = 1;
+            for (uint i = 0; i < (uint)length; ++i) {
+                if (((i + 1U) % (interval + 1U)) == 0U) {
+                    uchar value = word_bytes[start + (int)i];
+                    if (!marker_count) marker = value;
+                    else if (value != marker) { valid = 0; break; }
+                    ++marker_count;
+                } else {
+                    stem[write++] = word_bytes[start + (int)i];
+                }
+            }
+            if (valid && marker_count && write >= min_stem_len &&
+                marker >= 33U && marker <= 126U && marker != (uchar)'\\' &&
+                base_contains(stem, write, base_table, base_mask)) {
+                uchar chain[3]; uint chain_len = 0U;
+                append_token(chain, &chain_len, 'v',
+                    interval < 10U ? (uchar)('0' + interval) : (uchar)('A' + interval - 10U),
+                    marker, 3U);
+                emit_simple(stem, write, chain, chain_len, target_index, 0,
+                    word_bytes + start, (uint)length, output_cursor, overflow, output,
+                    output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                    dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+            }
+        }
+    }
+
 }
 """
+
+_RULESTRIPPER_NATIVE_KERNEL = r"""
+#pragma OPENCL EXTENSION cl_khr_int64_base_atomics : enable
+#define RULESTRIP_TARGET_LOCK 0xFFFFFFFFFFFFFFFFUL
+
+inline int rulestripper_target_equal(
+    __private const uchar *candidate, uint candidate_len, uint target_index,
+    __global const uchar *target_bytes, __global const ulong *target_offsets) {
+    ulong start = target_offsets[target_index];
+    ulong stop = target_offsets[target_index + 1U];
+    if ((uint)(stop - start) != candidate_len) return 0;
+    for (uint i = 0; i < candidate_len; ++i)
+        if (target_bytes[start + i] != candidate[i]) return 0;
+    return 1;
+}
+
+inline int rulestripper_target_find(
+    __private const uchar *candidate, uint candidate_len,
+    __global const ulong *target_hashes, __global const uint *target_ids,
+    uint target_mask, __global const uchar *target_bytes,
+    __global const ulong *target_offsets) {
+    if (!candidate_len) return -1;
+    ulong hash = fnv63_word(candidate, candidate_len);
+    ulong wanted = hash + 1UL;
+    uint slot = (uint)(hash & (ulong)target_mask);
+    for (uint probe = 0; probe <= target_mask; ++probe) {
+        ulong value = target_hashes[slot];
+        if (value == 0UL) return -1;
+        /* A lock is a transient occupied slot. The build pass has completed
+           before lookups begin, but treating it as occupied also keeps this
+           helper safe if the launch order is changed later. */
+        if (value == RULESTRIP_TARGET_LOCK) {
+            slot = (slot + 1U) & target_mask;
+            continue;
+        }
+        if (value == wanted) {
+            uint target_index = target_ids[slot];
+            if (rulestripper_target_equal(candidate, candidate_len, target_index,
+                                           target_bytes, target_offsets))
+                return (int)target_index;
+        }
+        slot = (slot + 1U) & target_mask;
+    }
+    return -1;
+}
+
+__kernel void rulestripper_target_build(
+    __global const uchar *target_bytes, __global const ulong *target_offsets,
+    uint target_count, volatile __global ulong *target_hashes,
+    volatile __global uint *target_ids, uint target_mask) {
+    uint index = get_global_id(0);
+    if (index >= target_count) return;
+    ulong start = target_offsets[index];
+    ulong stop = target_offsets[index + 1U];
+    ulong length64 = stop - start;
+    if (!length64 || length64 > MAX_WORD_LEN) return;
+    uint length = (uint)length64;
+    uchar word[MAX_WORD_LEN];
+    for (uint i = 0; i < length; ++i) word[i] = target_bytes[start + i];
+    ulong hash = fnv63_word(word, length);
+    ulong wanted = hash + 1UL;
+    uint slot = (uint)(hash & (ulong)target_mask);
+    for (uint probe = 0; probe <= target_mask; ++probe) {
+        ulong old = atom_cmpxchg(&target_hashes[slot], 0UL, RULESTRIP_TARGET_LOCK);
+        if (old == 0UL) {
+            target_ids[slot] = index;
+            mem_fence(CLK_GLOBAL_MEM_FENCE);
+            atom_xchg(&target_hashes[slot], wanted);
+            return;
+        }
+        if (old == RULESTRIP_TARGET_LOCK) {
+            /* Do not spin on another work-item: advance the probe sequence.
+               Concurrent duplicates may occupy a second slot, which is safe
+               because lookup resolves hash collisions with full byte equality. */
+            slot = (slot + 1U) & target_mask;
+            continue;
+        }
+        if (old == wanted) {
+            uint existing = target_ids[slot];
+            ulong existing_start = target_offsets[existing];
+            ulong existing_stop = target_offsets[existing + 1U];
+            if ((uint)(existing_stop - existing_start) == length) {
+                uint equal = 1U;
+                for (uint i = 0; i < length; ++i) {
+                    if (target_bytes[existing_start + i] != word[i]) { equal = 0U; break; }
+                }
+                if (equal) return;
+            }
+        }
+        slot = (slot + 1U) & target_mask;
+    }
+}
+
+inline void rulestripper_try_emit(
+    __private const uchar *stem, uint stem_len,
+    __private const uchar *candidate, uint candidate_len,
+    __private const uchar *chain, uint chain_len, uchar mode,
+    uint base_index, uint min_stem_len, uint scratch_slot,
+    __global const ulong *target_hashes, __global const uint *target_ids,
+    uint target_mask, __global const uchar *target_bytes,
+    __global const ulong *target_offsets, __global uchar *scratch,
+    volatile __global uint *output_cursor, volatile __global uint *overflow,
+    __global uchar *output, uint output_capacity,
+    volatile __global uint *dedup_tags, __global uchar *dedup_arena,
+    uint dedup_arena_capacity, volatile __global uint *dedup_arena_cursor,
+    uint dedup_mask, volatile __global uint *dedup_disabled,
+    volatile __global uint *stats) {
+    if (candidate_len < min_stem_len || candidate_len > MAX_WORD_LEN ||
+        !chain_len || chain_len > MAX_RULE_BYTES) return;
+    int target_index = rulestripper_target_find(
+        candidate, candidate_len, target_hashes, target_ids, target_mask,
+        target_bytes, target_offsets
+    );
+    if (target_index < 0) return;
+    __global uchar *expected = scratch + ((ulong)scratch_slot * (ulong)MAX_WORD_LEN);
+    for (uint i = 0; i < candidate_len; ++i) expected[i] = candidate[i];
+    emit_record(output_cursor, overflow, output, output_capacity,
+                (uint)target_index, mode, stem, stem_len, chain, chain_len,
+                expected, candidate_len, dedup_tags, dedup_arena,
+                dedup_arena_capacity, dedup_arena_cursor, dedup_mask,
+                dedup_disabled, stats);
+}
+
+inline uchar rulestripper_digit36(uint value) {
+    return value < 10U ? (uchar)('0' + value) : (uchar)('A' + value - 10U);
+}
+
+inline int rulestripper_safe_argument(uchar value) {
+    return value >= 33U && value <= 126U && value != (uchar)'\\';
+}
+
+__kernel void rulestripper_forward_generate(
+    __global const uchar *base_bytes, __global const uint *base_offsets,
+    uint batch_count, uint global_start, uint min_stem_len,
+    uint max_depth, uint exclude_aggressive_truncation,
+    __global const ulong *target_hashes, __global const uint *target_ids,
+    uint target_mask, __global const uchar *target_bytes,
+    __global const ulong *target_offsets, __global uchar *scratch,
+    volatile __global uint *output_cursor, volatile __global uint *overflow,
+    __global uchar *output, uint output_capacity,
+    volatile __global uint *dedup_tags, __global uchar *dedup_arena,
+    uint dedup_arena_capacity, volatile __global uint *dedup_arena_cursor,
+    uint dedup_mask, volatile __global uint *dedup_disabled,
+    volatile __global uint *stats) {
+    uint tid = get_global_id(0);
+    if (tid >= batch_count) return;
+    uint start = base_offsets[tid];
+    uint stop = base_offsets[tid + 1U];
+    uint length = stop - start;
+    if (length < min_stem_len || length > MAX_WORD_LEN) return;
+
+    uchar stem[MAX_WORD_LEN];
+    uchar candidate[MAX_WORD_LEN];
+    uchar chain[MAX_RULE_BYTES];
+    for (uint i = 0; i < length; ++i) stem[i] = base_bytes[start + i];
+    uint base_index = global_start + tid;
+    uint chain_len = 0U;
+    uint candidate_len = 0U;
+
+    if (max_depth >= 1U) {
+        /* Swap: first pair, final pair and every indexed transposition in 0..9. */
+        if (length >= 2U) {
+            for (uint i = 0; i < length; ++i) candidate[i] = stem[i];
+            uchar c = candidate[0]; candidate[0] = candidate[1]; candidate[1] = c;
+            chain_len = 0U; append_token(chain, &chain_len, 'k', 0, 0, 1);
+            rulestripper_try_emit(stem, length, candidate, length, chain, chain_len, 3,
+                base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+
+            for (uint i = 0; i < length; ++i) candidate[i] = stem[i];
+            c = candidate[length-1U]; candidate[length-1U] = candidate[length-2U]; candidate[length-2U] = c;
+            chain_len = 0U; append_token(chain, &chain_len, 'K', 0, 0, 1);
+            rulestripper_try_emit(stem, length, candidate, length, chain, chain_len, 4,
+                base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+        }
+        uint pos_limit = min(length, 10U);
+        for (uint a = 0; a < pos_limit; ++a) {
+            for (uint b = a + 1U; b < pos_limit; ++b) {
+                for (uint i = 0; i < length; ++i) candidate[i] = stem[i];
+                uchar c = candidate[a]; candidate[a] = candidate[b]; candidate[b] = c;
+                chain_len = 0U;
+                append_token(chain, &chain_len, '*', rulestripper_digit36(a), rulestripper_digit36(b), 3);
+                rulestripper_try_emit(stem, length, candidate, length, chain, chain_len, 5,
+                    base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                    target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                    output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                    dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+            }
+        }
+
+        /* Character duplication: q, zN and ZN. */
+        if (length * 2U <= MAX_WORD_LEN) {
+            candidate_len = length * 2U;
+            for (uint i = 0; i < length; ++i) {
+                candidate[i*2U] = stem[i]; candidate[i*2U+1U] = stem[i];
+            }
+            chain_len = 0U; append_token(chain, &chain_len, 'q', 0, 0, 1);
+            rulestripper_try_emit(stem, length, candidate, candidate_len, chain, chain_len, 6,
+                base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+        }
+        for (uint n = 1U; n <= 9U && length + n <= MAX_WORD_LEN; ++n) {
+            candidate_len = length + n;
+            for (uint i = 0; i < n; ++i) candidate[i] = stem[0];
+            for (uint i = 0; i < length; ++i) candidate[n+i] = stem[i];
+            chain_len = 0U; append_token(chain, &chain_len, 'z', rulestripper_digit36(n), 0, 2);
+            rulestripper_try_emit(stem, length, candidate, candidate_len, chain, chain_len, 7,
+                base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+
+            for (uint i = 0; i < length; ++i) candidate[i] = stem[i];
+            for (uint i = 0; i < n; ++i) candidate[length+i] = stem[length-1U];
+            chain_len = 0U; append_token(chain, &chain_len, 'Z', rulestripper_digit36(n), 0, 2);
+            rulestripper_try_emit(stem, length, candidate, candidate_len, chain, chain_len, 8,
+                base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+        }
+
+        /* Per-position byte arithmetic and bit shifts. */
+        for (uint pos = 0; pos < pos_limit; ++pos) {
+            for (uint kind = 0; kind < 4U; ++kind) {
+                for (uint i = 0; i < length; ++i) candidate[i] = stem[i];
+                uchar op = kind == 0U ? (uchar)'+' : kind == 1U ? (uchar)'-' : kind == 2U ? (uchar)'L' : (uchar)'R';
+                if (kind == 0U) candidate[pos] = (uchar)(candidate[pos] + 1U);
+                else if (kind == 1U) candidate[pos] = (uchar)(candidate[pos] - 1U);
+                else if (kind == 2U) candidate[pos] = (uchar)(candidate[pos] << 1U);
+                else candidate[pos] = (uchar)(candidate[pos] >> 1U);
+                chain_len = 0U; append_token(chain, &chain_len, op, rulestripper_digit36(pos), 0, 2);
+                rulestripper_try_emit(stem, length, candidate, length, chain, chain_len, 9,
+                    base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                    target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                    output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                    dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+            }
+        }
+
+        /* Uniform multi-position +N / -N chains. */
+        for (uint count = 1U; count <= pos_limit && count <= max_depth; ++count) {
+            for (uint sign = 0; sign < 2U; ++sign) {
+                for (uint i = 0; i < length; ++i) candidate[i] = stem[i];
+                chain_len = 0U;
+                for (uint pos = 0; pos < count; ++pos) {
+                    candidate[pos] = sign == 0U ? (uchar)(candidate[pos] + 1U) : (uchar)(candidate[pos] - 1U);
+                    append_token(chain, &chain_len, sign == 0U ? (uchar)'+' : (uchar)'-',
+                                 rulestripper_digit36(pos), 0, 2);
+                }
+                rulestripper_try_emit(stem, length, candidate, length, chain, chain_len, 10,
+                    base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                    target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                    output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                    dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+            }
+        }
+
+        /* Repeat the complete BASE word pN times (N additional copies). */
+        for (uint n = 1U; n <= 8U && length * (n + 1U) <= MAX_WORD_LEN; ++n) {
+            candidate_len = length * (n + 1U);
+            for (uint i = 0; i < candidate_len; ++i) candidate[i] = stem[i % length];
+            chain_len = 0U; append_token(chain, &chain_len, 'p', rulestripper_digit36(n), 0, 2);
+            rulestripper_try_emit(stem, length, candidate, candidate_len, chain, chain_len, 11,
+                base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+        }
+
+        /* Separator title case. */
+        const uchar separators[4] = {'-', '_', ' ', '.'};
+        for (uint sep_index = 0; sep_index < 4U; ++sep_index) {
+            uchar separator = separators[sep_index];
+            int upper_next = 1;
+            for (uint i = 0; i < length; ++i) {
+                uchar c = stem[i];
+                if (c == separator) { candidate[i] = c; upper_next = 1; }
+                else { candidate[i] = upper_next ? upper_ascii(c) : lower_ascii(c); upper_next = 0; }
+            }
+            chain_len = 0U; append_token(chain, &chain_len, 'e', separator, 0, 2);
+            rulestripper_try_emit(stem, length, candidate, length, chain, chain_len, 12,
+                base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+        }
+
+        /* Purge every occurrence of each distinct printable BASE byte. */
+        for (uint pos = 0; pos < length; ++pos) {
+            uchar remove = stem[pos];
+            if (!rulestripper_safe_argument(remove)) continue;
+            uint seen_before = 0U;
+            for (uint prior = 0; prior < pos; ++prior) if (stem[prior] == remove) { seen_before = 1U; break; }
+            if (seen_before) continue;
+            candidate_len = 0U;
+            for (uint i = 0; i < length; ++i) if (stem[i] != remove) candidate[candidate_len++] = stem[i];
+            chain_len = 0U; append_token(chain, &chain_len, '@', remove, 0, 2);
+            rulestripper_try_emit(stem, length, candidate, candidate_len, chain, chain_len, 13,
+                base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+        }
+    }
+
+    /* Range extract/omit and position truncation can be filtered by the same policy. */
+    if (max_depth >= 1U) {
+        if (!exclude_aggressive_truncation) {
+            for (uint count = 1U; count <= 9U && count <= length; ++count) {
+                if (count >= min_stem_len && count < length) {
+                    candidate_len = count;
+                    for (uint i = 0; i < candidate_len; ++i) candidate[i] = stem[i];
+                    chain_len = 0U; append_token(chain, &chain_len, '\'', rulestripper_digit36(count), 0, 2);
+                    rulestripper_try_emit(stem, length, candidate, candidate_len, chain, chain_len, 14,
+                        base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                        target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                        output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                        dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+                }
+            }
+        }
+
+        if (!exclude_aggressive_truncation) {
+            uint starts = min(length, 10U);
+            for (uint start_pos = 0; start_pos < starts; ++start_pos) {
+                uint max_count = min(9U, length - start_pos);
+                for (uint count = min_stem_len; count <= max_count; ++count) {
+                    candidate_len = count;
+                    for (uint i = 0; i < count; ++i) candidate[i] = stem[start_pos+i];
+                    chain_len = 0U; append_token(chain, &chain_len, 'x',
+                        rulestripper_digit36(start_pos), rulestripper_digit36(count), 3);
+                    rulestripper_try_emit(stem, length, candidate, candidate_len, chain, chain_len, 15,
+                        base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                        target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                        output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                        dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+                }
+            }
+
+            uint starts_omit = min(length, 10U);
+            for (uint start_pos = 0; start_pos < starts_omit; ++start_pos) {
+                uint max_omit = min(9U, length - start_pos);
+                for (uint omit_count = 1U; omit_count <= max_omit; ++omit_count) {
+                    candidate_len = length - omit_count;
+                    if (candidate_len < min_stem_len || start_pos + omit_count > 10U) continue;
+                    uint write = 0U;
+                    for (uint i = 0; i < length; ++i)
+                        if (i < start_pos || i >= start_pos + omit_count) candidate[write++] = stem[i];
+                    chain_len = 0U; append_token(chain, &chain_len, 'O',
+                        rulestripper_digit36(start_pos), rulestripper_digit36(omit_count), 3);
+                    rulestripper_try_emit(stem, length, candidate, candidate_len, chain, chain_len, 16,
+                        base_index, min_stem_len, tid, target_hashes, target_ids, target_mask,
+                        target_bytes, target_offsets, scratch, output_cursor, overflow, output,
+                        output_capacity, dedup_tags, dedup_arena, dedup_arena_capacity,
+                        dedup_arena_cursor, dedup_mask, dedup_disabled, stats);
+                }
+            }
+        }
+    }
+}
+"""
+
 
 
 class Stage0GPUNative:
@@ -865,11 +1459,20 @@ class Stage0GPUNative:
     MAX_DEDUP_VRAM_BYTES = 144 * 1024 * 1024
     DEDUP_STATS_COUNT = 9
 
-    def __init__(self, device_spec=None, *, profiling=False, local_size=32):
+    def __init__(self, device_spec=None, *, profiling=False, local_size=32,
+                 max_word_len=64, allow_non_ascii=False, extended_rulestripper=False):
         import pyopencl as cl
         from .devices import get_device_by_spec
         self.cl = cl
         self.profiling = bool(profiling)
+        self.max_word_len = int(max_word_len)
+        if self.max_word_len < 64 or self.max_word_len > 256:
+            raise ValueError("GPU-native max_word_len must be between 64 and 256 bytes")
+        self.allow_non_ascii = bool(allow_non_ascii)
+        self.extended_rulestripper = bool(extended_rulestripper)
+        self.forward_kernel = None
+        self.target_build_kernel = None
+        self._target_buffers = {}
         self.context_create_ms = 0.0
         self.queue_create_ms = 0.0
         self.program_build_ms = 0.0
@@ -911,11 +1514,25 @@ class Stage0GPUNative:
                 warnings.simplefilter(
                     "ignore", category=getattr(cl, "CompilerWarning", UserWarning)
                 )
-                self.program = cl.Program(
-                    self.context, _STAGE0_NATIVE_KERNEL
-                ).build(options=["-cl-std=CL1.2"])
+                source = _STAGE0_NATIVE_KERNEL
+                if self.extended_rulestripper:
+                    source += "\n" + _RULESTRIPPER_NATIVE_KERNEL
+                options = [
+                    "-cl-std=CL1.2",
+                    # Suppress the driver's benign compiler-warning banner
+                    # (for example, "1 warning generated.") for this kernel
+                    # build. OpenCL build failures still raise normally.
+                    "-w",
+                    f"-DMAX_WORD_LEN={self.max_word_len}",
+                    f"-DSTAGE0_ALLOW_NON_ASCII={1 if self.allow_non_ascii else 0}",
+                    f"-DSTAGE0_EXTENDED_RULESTRIPPER={1 if self.extended_rulestripper else 0}",
+                ]
+                self.program = cl.Program(self.context, source).build(options=options)
             self.program_build_ms = (time.perf_counter() - _phase_started) * 1000.0
             self.kernel = self.program.stage0_native_generate
+            if self.extended_rulestripper:
+                self.forward_kernel = self.program.rulestripper_forward_generate
+                self.target_build_kernel = self.program.rulestripper_target_build
             self.max_alloc = int(self.device.get_info(cl.device_info.MAX_MEM_ALLOC_SIZE))
             self.global_mem = int(self.device.get_info(cl.device_info.GLOBAL_MEM_SIZE))
             try:
@@ -960,6 +1577,10 @@ class Stage0GPUNative:
                 except Exception: pass
                 setattr(self, name, None)
         self._dedup_initialized = False
+        for obj in self._target_buffers.values():
+            try: obj.release()
+            except Exception: pass
+        self._target_buffers.clear()
         for obj in self._batch_buffers.values():
             try: obj.release()
             except Exception: pass
@@ -973,9 +1594,10 @@ class Stage0GPUNative:
                 setattr(self, name, None)
 
     def _ensure_base(self, membership):
-        if not isinstance(membership, FlatHashSet64):
-            raise TypeError("GPU-native Stage 0 requires the exact FlatHashSet64 BASE index")
-        key = (membership.shared_name, membership.capacity, membership.size)
+        if not all(hasattr(membership, field) for field in ("table", "capacity", "size", "mask")):
+            raise TypeError("GPU-native Stage 0 requires a compact uint64 BASE membership table")
+        key = (getattr(membership, "shared_name", None), id(membership.table),
+               int(membership.capacity), int(membership.size))
         if key == self._base_key and self._base_buf is not None:
             return int(membership.mask)
         if self._base_buf is not None:
@@ -1079,10 +1701,15 @@ class Stage0GPUNative:
 
     @staticmethod
     def _wordlist_parts(words):
-        if not (hasattr(words, "_data_shm") and hasattr(words, "_offsets") and
+        # SharedWordList is the legacy Latin-1 carrier used by Rulest;
+        # PackedWordBuffer is the UTF-8 byte arena used by standalone tools.
+        if (hasattr(words, "_data_shm") and hasattr(words, "_offsets") and
                 getattr(words, "word_encoding", None) == "latin-1"):
-            raise TypeError("GPU-native Stage 0 requires a Latin-1 SharedWordList")
-        return words._data_shm.buf, words._offsets
+            return words._data_shm.buf, words._offsets
+        if (hasattr(words, "data_shm") and hasattr(words, "_offsets") and
+                hasattr(words, "word_count")):
+            return words.data_shm.buf, words._offsets
+        raise TypeError("GPU-native Stage 0 requires a packed shared-memory wordlist")
 
     def _ensure_batch_buffer(self, name, flags, required_size, *, round_allocation=True):
         """Reuse a device batch buffer until the requested capacity grows.
@@ -1131,7 +1758,7 @@ class Stage0GPUNative:
 
     def submit_batch(self, target_words, membership, start, stop, *, min_stem_len=4,
                      max_prefix=8, max_suffix=8, max_ambiguous=3, max_depth=8,
-                     output_capacity=None):
+                     enable_insert=False, enable_extended=False, output_capacity=None):
         """Enqueue H2D transfers, the native kernel, and small control readbacks.
 
         The returned pending object owns every host/device buffer until
@@ -1244,8 +1871,9 @@ class Stage0GPUNative:
             self.kernel.set_args(
                 word_buf, offsets_buf, np.uint32(batch_count), np.uint32(start),
                 np.uint32(min_stem_len), np.uint32(max_prefix), np.uint32(max_suffix),
-                np.uint32(max_ambiguous), np.uint32(max_depth), self._base_buf,
-                np.uint32(base_mask), cursor_buf, overflow_buf, output_buf,
+                np.uint32(max_ambiguous), np.uint32(max_depth),
+                np.uint32(1 if enable_insert else 0), np.uint32(1 if enable_extended else 0),
+                self._base_buf, np.uint32(base_mask), cursor_buf, overflow_buf, output_buf,
                 np.uint32(capacity), self._dedup_tags_buf, self._dedup_arena_buf,
                 np.uint32(self._dedup_arena_capacity), self._dedup_arena_cursor_buf,
                 np.uint32(self._dedup_slots - 1), self._dedup_disabled_buf, stats_buf, fallback_buf,
@@ -1402,13 +2030,15 @@ class Stage0GPUNative:
 
     def generate_batch(self, target_words, membership, start, stop, *, min_stem_len=4,
                        max_prefix=8, max_suffix=8, max_ambiguous=3, max_depth=8,
+                       enable_insert=False, enable_extended=False,
                        output_capacity=None, profile=None):
         """Synchronous compatibility wrapper around submit/collect."""
         pending = self.submit_batch(
             target_words, membership, start, stop,
             min_stem_len=min_stem_len, max_prefix=max_prefix,
             max_suffix=max_suffix, max_ambiguous=max_ambiguous,
-            max_depth=max_depth, output_capacity=output_capacity,
+            max_depth=max_depth, enable_insert=enable_insert,
+            enable_extended=enable_extended, output_capacity=output_capacity,
         )
         try:
             payload, fallback, used, timings = self.collect_batch(pending)

@@ -644,17 +644,33 @@ class PackedWordBuffer:
         return PackedWordRange(self, range(start, stop))
 
     def close(self):
-        """Release local handles and unlink segments when called by the owner."""
+        """Release local handles and unlink every owned segment.
+
+        A failed GPU batch may leave a temporary exported NumPy/memoryview
+        alive until its exception frame is unwound.  Do not let one
+        BufferError prevent cleanup of the other segment or leave shared
+        memory registered with resource_tracker.
+        """
         if self._closed:
             return
         self._closed = True
         offsets = self._offsets
         self._offsets = None
         if offsets is not None:
-            offsets.release()
+            try:
+                offsets.release()
+            except Exception:
+                pass
         for shared in (self.offsets_shm, self.data_shm):
+            if shared is None:
+                continue
             try:
                 shared.close()
+            except BufferError:
+                # The segment may still have an external exported view.  Its
+                # name is nevertheless unlinked below; the mapping is released
+                # when the outstanding view drops its final reference.
+                pass
             finally:
                 if self._owner:
                     try:
@@ -793,6 +809,17 @@ class _OffsetRuleBuffer:
         self._mask = capacity - 1
         self._arena = bytearray()
         self._count = 0
+
+    @classmethod
+    def for_expected_count(cls, expected_items, max_load=0.70):
+        """Allocate the final hash-index capacity up front when cardinality is known.
+
+        ``initial_capacity`` remains a slot-count API for compatibility; this
+        factory accepts an item estimate and converts it to the required slots.
+        """
+        expected_items = max(0, int(expected_items))
+        load = min(0.85, max(0.50, float(max_load)))
+        return cls(max(16, int(math.ceil(expected_items / load))))
 
     def __len__(self):
         return self._count

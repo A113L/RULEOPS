@@ -2,6 +2,16 @@
 
 ## 2.9.1 — 2026-12-20
 
+### Performance and Rulestripper follow-up — 2026-12-21
+
+- Reduce CPU-side Stage S preparation by validating and tokenizing external fixed chains once into compact token-id/offset plans; counting and bounded GPU streaming reuse the same plan instead of reparsing the source chains or materializing list-of-lists batches.
+- Consolidate Stage-2 source validation into a single spawn-safe shared-memory range pass for atomic rules and imported seed chains. Workers attach to one packed UTF-8 arena and exchange integer ranges plus compact accepted-index/cost/A-string metadata rather than pickled rule strings; retain a serial path for small pools.
+- Reuse Stage-2 validation metadata for A-string classification and atom-cost preparation, avoiding repeated seed-chain scans and parser calls. Preallocate known-size compact offset/hash buffers before inserting large Stage-S and Stage-2 pools.
+- Bound Stage-S NumPy streaming batches and fill a reusable int32 token buffer directly, avoiding temporary Python list-of-lists and a second conversion copy.
+- Rebuild standalone Rulestripper's empirical extraction on OpenCL: inverse TARGET and forward BASE passes, GPU-resident TARGET indexing with full-byte collision checks, exact GPU rule replay and persistent cross-batch chain deduplication. Support all 15 advertised extraction families without CPU extraction fallback; keep packed UTF-8 inputs, compact BASE membership and bounded GPU batches.
+- Replace standalone Rulestripper's Python word-length preflight loop with bounded NumPy offset-difference slices. Update its CLI and Control Center to expose GPU batch size instead of CPU worker/chunk controls, and update the About note and decomposition guide to describe the GPU backend and its limits. Optional static toggle/leet seed scaffolding remains host-generated and is separate from empirical BASE/TARGET extraction.
+- Add focused regression coverage for shared-memory Stage-2 validation, Stage-S compact plans, Rulestripper GPU dispatch, GPU kernel family wiring and byte-preserving rule output.
+
 - Move Stage-0 candidate replay verification onto the GPU: generated rule chains are applied to their BASE stems and compared byte-for-byte with the same full/trimmed TARGET variant used by the CPU reference path; only verified records reach the host.
 - Add exact cross-batch GPU rule deduplication using a 4-byte open-addressed slot table and a bounded byte arena (no probabilistic fingerprint-only equality). Keep a lossless CPU-set fallback if the VRAM arena/table is exhausted or an output batch must be retried.
 - Bound Stage-0 dedup VRAM to 144 MiB; on an RTX 3060 Ti the full resident working set is expected to remain below ~200 MiB including BASE and batch buffers. Report arena capacity/usage, table state and device buffer totals in the profiler.

@@ -125,6 +125,7 @@ def test_email_extractor_uses_the_shared_ruleops_sidebar():
         ("Concentrator", "/#concentrator"),
         ("Rulestripper", "/#rulestripper"),
         ("Rule Minimizer", "/#minimizer"),
+        ("Aether", "/#aether"),
         ("Live activity", "/#live-log"),
         ("Run storage", "/#run-storage"),
         ("About", "/#about"),

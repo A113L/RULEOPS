@@ -96,9 +96,7 @@ def merge_bloom_positive_a_string_hits(
     # we do not keep a second concatenated list and a temporary dict solely
     # to deduplicate a comparatively small A-string hit subset.
     result = rule_pool if isinstance(rule_pool, list) else list(rule_pool)
-    seen = _OffsetRuleBuffer(
-        initial_capacity=max(256, int((len(result) + len(a_string_hits or {})) / 0.65))
-    )
+    seen = _OffsetRuleBuffer.for_expected_count(len(result) + len(a_string_hits or {}))
     for rule in result:
         seen.add(rule)
     for rule, count in (a_string_hits or {}).items():

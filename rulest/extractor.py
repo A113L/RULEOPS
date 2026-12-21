@@ -176,13 +176,11 @@ class GPUExtractor:
         # seed pools. The source lists remain the canonical ordered collections;
         # compact offset indexes provide membership without a second hash table
         # of Python object pointers.
-        builtin_set = _OffsetRuleBuffer(initial_capacity=max(256, int(len(rules) / 0.65)))
+        builtin_set = _OffsetRuleBuffer.for_expected_count(len(rules))
         for _rule in rules:
             builtin_set.add(_rule)
         all_seeds = self.load_seed_rules()
-        self._custom_seeds_snapshot = _OffsetRuleBuffer(
-            initial_capacity=max(256, int(len(all_seeds) / 0.65))
-        )
+        self._custom_seeds_snapshot = _OffsetRuleBuffer.for_expected_count(len(all_seeds))
         for _seed in all_seeds:
             self._custom_seeds_snapshot.add(_seed)
         if _kb.poll():
@@ -362,11 +360,8 @@ class GPUExtractor:
                 # Compact membership index avoids copying all source strings
                 # into another Python set. Filter topn_raw in place so the old
                 # and new Top-N lists are never resident simultaneously.
-                known = _OffsetRuleBuffer(
-                    initial_capacity=max(
-                        256,
-                        int((len(all_seeds) + len(rules) + len(ts_extra_singles)) / 0.65),
-                    )
+                known = _OffsetRuleBuffer.for_expected_count(
+                    len(all_seeds) + len(rules) + len(ts_extra_singles)
                 )
                 for _source in (all_seeds, rules, ts_extra_singles):
                     for _rule in _source:
@@ -493,11 +488,8 @@ class GPUExtractor:
         # Avoid rules + singles + extra_valid concatenation and the temporary
         # dict.fromkeys table, which coexisted with the final rules_phase1 list.
         rules_phase1 = []
-        phase1_seen = _OffsetRuleBuffer(
-            initial_capacity=max(
-                256,
-                int((len(rules) + len(ts_extra_singles) + len(all_seeds)) / 0.65),
-            )
+        phase1_seen = _OffsetRuleBuffer.for_expected_count(
+            len(rules) + len(ts_extra_singles) + len(all_seeds)
         )
         for _source in (rules, ts_extra_singles):
             for _rule in _source:
@@ -519,7 +511,9 @@ class GPUExtractor:
         # index avoids constructing another full Python set[str] alongside the
         # retained list that the GPU engine actually needs.
         seed_chains = []
-        seed_chain_seen = _OffsetRuleBuffer()
+        seed_chain_seen = _OffsetRuleBuffer.for_expected_count(
+            len(all_seeds) + len(s0_chain_set) + len(topn_seed_chains)
+        )
         for candidate in itertools.chain(all_seeds, s0_chain_set, topn_seed_chains):
             depth = len(split_rule_chain(candidate))
             if 1 < depth <= self.user_max_depth and seed_chain_seen.add(candidate):
@@ -706,7 +700,11 @@ class GPUExtractor:
                         "[STAGE S] Preparing external seed stream (Stage 0 / Top-N / seed files)",
                         interval=1.0, line_mode=line_mode,
                     ) as activity:
-                        external_seen = _OffsetRuleBuffer()
+                        external_expected = (
+                            len(s0_chain_set) + len(topn_seed_chains)
+                            + len(self._custom_seeds_snapshot)
+                        )
+                        external_seen = _OffsetRuleBuffer.for_expected_count(external_expected)
                         custom_source = self._custom_seeds_snapshot
                         n_file_total = 0
 
@@ -852,9 +850,7 @@ class GPUExtractor:
                 rules_phase2, single, a_string_hits,
             )
         if a_chain_atoms:
-            a_seen = _OffsetRuleBuffer(
-                initial_capacity=max(256, int((len(rules_phase2) + len(a_chain_atoms)) / 0.65))
-            )
+            a_seen = _OffsetRuleBuffer.for_expected_count(len(rules_phase2) + len(a_chain_atoms))
             for _rule in rules_phase2:
                 a_seen.add(_rule)
             for _atom in a_chain_atoms:

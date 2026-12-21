@@ -43,6 +43,8 @@ from .stage_s_gpu import (
     build_stage_s_gpu_manifest, build_stage_s_date_manifest,
     count_stage_s_fixed_sequences, iter_stage_s_fixed_sequences,
 )
+from .validation_workers import validate_stage2_candidates
+from . import state
 from .progress import ActivityHeartbeat  # CELF_PROGRESS_DIAGNOSTICS_PATCH_V2
 from .celf_utils import target_ids_from_seen_words
 from .profiling import GpuPhaseProfile
@@ -1530,32 +1532,42 @@ class GPUEngine:
 
     @staticmethod
     def _select_stage2_a_chain_atoms(valid, single_found, seed_chains, max_atoms=8192,
-                                     valid_membership=None):
-        """Select A atoms without cloning the complete validated atom pool."""
+                                     valid_membership=None, *, a_string_flags=None,
+                                     seeded_a_atoms=None):
+        """Select A atoms from prevalidated metadata when available.
+
+        The primary Stage-2 path supplies the A flags collected by the one-pass
+        source validator and the A atoms already found while importing seed
+        chains. The compatibility path remains for direct callers/tests.
+        """
         if valid is None:
             valid = ()
         if valid_membership is None:
             # Compatibility for direct callers; the main Stage-2 path supplies
             # its already-built compact membership index.
-            valid_membership = _OffsetRuleBuffer(
-                initial_capacity=max(256, int(len(valid) / 0.65))
-            )
+            valid_membership = _OffsetRuleBuffer.for_expected_count(len(valid))
             for _rule in valid:
                 valid_membership.add(_rule)
             owns_membership = True
         else:
             owns_membership = False
 
-        a_atoms = [rule for rule in valid if contains_a_string_operator(rule)]
-        seeded_a_atoms = set()
-        for chain in seed_chains or ():
-            try:
-                parts = split_rule_chain(chain)
-            except Exception:
-                continue
-            for part in parts:
-                if part in valid_membership and contains_a_string_operator(part):
-                    seeded_a_atoms.add(part)
+        if a_string_flags is None:
+            a_atoms = [rule for rule in valid if contains_a_string_operator(rule)]
+        else:
+            a_atoms = [rule for rule, is_a in zip(valid, a_string_flags) if is_a]
+        if seeded_a_atoms is None:
+            seeded_a_atoms = set()
+            for chain in seed_chains or ():
+                try:
+                    parts = split_rule_chain(chain)
+                except Exception:
+                    continue
+                for part in parts:
+                    if part in valid_membership and contains_a_string_operator(part):
+                        seeded_a_atoms.add(part)
+        else:
+            seeded_a_atoms = set(seeded_a_atoms)
 
         # Remove seeded members in-place; the final selection is disjoint and
         # can therefore be assembled as one list without set unions/copies.
@@ -1601,7 +1613,8 @@ class GPUEngine:
         return selected
 
     @staticmethod
-    def _build_chain_generation_data(valid, hot, activity=None, a_chain_atoms=None):
+    def _build_chain_generation_data(valid, hot, activity=None, a_chain_atoms=None,
+                                     atom_costs=None, a_string_flags=None):
         """Precompute cost buckets without a per-atom Python cost dictionary.
 
         Cost is already encoded by the bucket a rule is sampled from, so a
@@ -1609,9 +1622,7 @@ class GPUEngine:
         compact membership index marks hot atoms while the main pass fills
         the required ordinary/A/all sampling buckets.
         """
-        hot_membership = _OffsetRuleBuffer(
-            initial_capacity=max(256, int(len(hot or ()) / 0.65))
-        )
+        hot_membership = _OffsetRuleBuffer.for_expected_count(len(hot or ()))
         for _rule in hot or ():
             hot_membership.add(_rule)
 
@@ -1619,9 +1630,7 @@ class GPUEngine:
         a_string_buckets = defaultdict(list)
         a_chain_atom_set = None
         if a_chain_atoms is not None:
-            a_chain_atom_set = _OffsetRuleBuffer(
-                initial_capacity=max(256, int(len(a_chain_atoms) / 0.65))
-            )
+            a_chain_atom_set = _OffsetRuleBuffer.for_expected_count(len(a_chain_atoms))
             for _atom in a_chain_atoms:
                 a_chain_atom_set.add(_atom)
 
@@ -1641,14 +1650,18 @@ class GPUEngine:
                     activity.set_desc(
                         f"[S2] Preparing atom-cost buckets | scanned={position:,}/{len(valid):,}"
                     )
-            parsed = parse_hashcat_rule(rule)
-            if not parsed.valid or parsed.cli_only:
-                continue
-            cost = int(parsed.operation_count)
+            if atom_costs is None:
+                parsed = parse_hashcat_rule(rule)
+                if not parsed.valid or parsed.cli_only:
+                    continue
+                cost = int(parsed.operation_count)
+                is_a_string = any(operator == "A" for operator, _args in parsed.signatures)
+            else:
+                cost = int(atom_costs[position])
+                is_a_string = bool(a_string_flags[position])
             if cost < 1 or cost > 31:
                 continue
             valid_count += 1
-            is_a_string = any(operator == "A" for operator, _args in parsed.signatures)
             is_hot = rule in hot_membership
 
             if is_a_string:
@@ -2708,6 +2721,7 @@ class GPUEngine:
         ) as activity:
             activity.set_desc("[STAGE S] Enumerating Cartesian family descriptors")
             manifest = build_stage_s_gpu_manifest(max_depth, extra_seed_chains)
+            fixed_plan = manifest["fixed_sequence_plan"]
             activity.set_desc("[STAGE S] Preparing compact date-family descriptors", force=True)
             date_manifest = build_stage_s_date_manifest(max_depth, manifest['atom_index'])
             atoms = manifest['atoms']
@@ -2717,7 +2731,7 @@ class GPUEngine:
                 force=True,
             )
             fixed_total = count_stage_s_fixed_sequences(
-                max_depth, manifest['atom_index'], extra_seed_chains
+                max_depth, manifest['atom_index'], fixed_plan
             )
             activity.set_desc(
                 f"[STAGE S] Workload counted | external={fixed_total:,} chains",
@@ -2987,7 +3001,7 @@ class GPUEngine:
                 if not _kb.poll():
                     pbar.set_description(green(f"  STAGE S [EXTERNAL] [{_label}] " if _label else "  STAGE S [EXTERNAL] "))
                     for fixed_batch in iter_stage_s_fixed_sequences(
-                        max_depth, manifest['atom_index'], extra_seed_chains or (),
+                        max_depth, manifest['atom_index'], fixed_plan,
                         batch_size=chain_batch_size,
                         shard_index=shard_index, shard_count=shard_count,
                     ):
@@ -3278,69 +3292,102 @@ class GPUEngine:
             return None
 
         phase_started = time.perf_counter()
-        # The caller supplies a replayable list. Keep that list rather than
-        # copying all references into a tuple.
+        # The caller supplies replayable source sequences. Validate atomic
+        # rules and imported chains in one bounded pass; workers receive only
+        # source-index ranges and return compact indices/cost/A metadata.
         seed_chains = seed_chains if seed_chains is not None else ()
         single_counter = single_counter if single_counter is not None else Counter()
         line_mode = not getattr(sys.stdout, "isatty", lambda: False)()
+        exclude_truncation = bool(state.EXCLUDE_AGGRESSIVE_TRUNCATION)
         with ActivityHeartbeat("[STAGE 2] Preparing GPU-native chain pipeline", interval=1.0,
                                line_mode=line_mode) as activity:
-            valid = []
-            # This compact index serves both token validation and explicit-chain
-            # exclusion. It replaces valid_set + explicit_chains Python sets.
-            explicit_index = _OffsetRuleBuffer(
-                initial_capacity=max(256, int(len(rules or ()) / 0.65))
+            validation_started = time.perf_counter()
+            accepted_indices, accepted_costs, accepted_a_flags = validate_stage2_candidates(
+                rules or (), seed_chains,
+                exclude_aggressive_truncation=exclude_truncation,
             )
-            for position, rule in enumerate(rules or ()):
-                if position % 4096 == 0:
-                    if _kb.poll():
-                        explicit_index.clear()
-                        return Counter()
-                    activity.set_desc(
-                        f"[STAGE 2] Validating source atoms | checked={position:,}/{len(rules):,}"
-                    )
-                if HashcatRuleValidator.validate_rule_for_gpu(rule) and explicit_index.add(rule):
-                    valid.append(rule)
+            atom_source_count = len(rules or ())
+            valid = []
+            valid_costs = bytearray()
+            valid_a_flags = bytearray()
+            explicit_index = _OffsetRuleBuffer.for_expected_count(
+                atom_source_count + len(seed_chains)
+            )
+            # The worker result is ordered by source index. Compact duplicate
+            # atom rules here, retaining their precomputed metadata alongside
+            # the first source occurrence.
+            seed_valid = bytearray(len(seed_chains))
+            seed_a_flags = bytearray(len(seed_chains))
+            for accepted_pos, source_index in enumerate(accepted_indices):
+                source_index = int(source_index)
+                if source_index < atom_source_count:
+                    rule = rules[source_index]
+                    if explicit_index.add(rule):
+                        valid.append(rule)
+                        valid_costs.append(accepted_costs[accepted_pos])
+                        valid_a_flags.append(accepted_a_flags[accepted_pos])
+                else:
+                    seed_pos = source_index - atom_source_count
+                    if 0 <= seed_pos < len(seed_chains):
+                        seed_valid[seed_pos] = 1
+                        seed_a_flags[seed_pos] = accepted_a_flags[accepted_pos]
+            log_info(
+                f"[STAGE 2] Source validation: {atom_source_count + len(seed_chains):,} entries, "
+                f"{len(valid):,} unique atoms, "
+                f"{sum(seed_valid):,} syntactically valid seed chains, "
+                f"workers={'parallel' if atom_source_count + len(seed_chains) >= 24000 else 'serial'}, "
+                f"elapsed={time.perf_counter() - validation_started:.2f}s"
+            )
             if not valid:
                 explicit_index.clear()
                 return Counter()
 
             valid_atom_count = len(valid)
-            # Counter membership is already O(1); set(single_counter.keys()) was
-            # a redundant full copy of every Bloom-positive rule key.
+            # A compact membership index identifies which validated atoms are
+            # A-string operations without reparsing the source strings.
+            a_atom_membership = _OffsetRuleBuffer.for_expected_count(sum(valid_a_flags))
+            for rule, is_a in zip(valid, valid_a_flags):
+                if is_a:
+                    a_atom_membership.add(rule)
+
             hot = [rule for rule in valid if rule in single_counter]
             self._last_generated_atomic_rules = collect_atomic_rule_tokens(valid)
 
-            # Imported explicit seed chains stay compatible with the validated
-            # atom universe. Append accepted chains to `valid` only after the
-            # atom-cost model has been prepared, so one final list can be sorted
-            # and evaluated without creating a second decoded string list.
+            # Import only candidates already accepted by the parallel syntax
+            # validator. Chain atoms are tokenized once for membership, hot
+            # atom extraction and seeded-A discovery.
             seed_atoms_added = 0
+            seed_added = 0
+            a_seed_count = 0
             explicit_seed_chains = []
+            seeded_a_atoms = set()
             for position, chain in enumerate(seed_chains):
-                if position % 4096 == 0 and _kb.poll():
-                    explicit_index.clear()
-                    return Counter()
+                if not seed_valid[position]:
+                    continue
                 parts = split_rule_chain(chain)
-                if (len(parts) >= 2 and all(part in explicit_index for part in parts)
-                        and HashcatRuleValidator.validate_rule_for_gpu(chain)
-                        and explicit_index.add(chain)):
-                    if include_explicit:
-                        # Keep only references to accepted source chains; the
-                        # input strings themselves are not copied. Add them to
-                        # the atomic list only after atom-only sampling/prep.
-                        explicit_seed_chains.append(chain)
+                if len(parts) < 2 or not all(part in explicit_index for part in parts):
+                    continue
+                if not explicit_index.add(chain):
+                    continue
+                seed_added += 1
+                if seed_a_flags[position]:
+                    a_seed_count += 1
                     for part in parts:
-                        if part not in single_counter and part not in hot and seed_atoms_added < 4096:
-                            hot.append(part)
-                            seed_atoms_added += 1
+                        if part in a_atom_membership:
+                            seeded_a_atoms.add(part)
+                if include_explicit:
+                    explicit_seed_chains.append(chain)
+                for part in parts:
+                    if part not in single_counter and part not in hot and seed_atoms_added < 4096:
+                        hot.append(part)
+                        seed_atoms_added += 1
+            a_atom_membership.clear()
 
-            a_atoms = sum(1 for rule in valid if contains_a_string_operator(rule))
-            a_seed_chains = sum(1 for chain in seed_chains if contains_a_string_operator(chain))
+            a_atoms_count = sum(valid_a_flags)
             log_info(
                 f"[S2]    Atomic pool: {len(valid):,} valid atoms "
-                f"({len(valid) - a_atoms:,} ordinary, {a_atoms:,} Bloom-positive A-string); "
-                f"explicit chain seeds={len(seed_chains):,} (A-containing={a_seed_chains:,})"
+                f"({len(valid) - a_atoms_count:,} ordinary, {a_atoms_count:,} A-string); "
+                f"explicit chain seeds={seed_added:,} (A-containing={a_seed_count:,})"
             )
             log_info(
                 f"[S2]    GPU-native pipeline: hot atoms={len(hot):,}, "
@@ -3352,11 +3399,14 @@ class GPUEngine:
             except (TypeError, ValueError):
                 a_chain_limit = 8192
             a_chain_atoms = self._select_stage2_a_chain_atoms(
-                valid, single_counter, seed_chains, max_atoms=a_chain_limit,
+                valid, single_counter, (), max_atoms=a_chain_limit,
                 valid_membership=explicit_index,
+                a_string_flags=valid_a_flags,
+                seeded_a_atoms=seeded_a_atoms,
             )
             prepared = self._build_chain_generation_data(
                 valid, hot, activity=activity, a_chain_atoms=a_chain_atoms,
+                atom_costs=valid_costs, a_string_flags=valid_a_flags,
             )
             if not prepared or _kb.poll():
                 explicit_index.clear()

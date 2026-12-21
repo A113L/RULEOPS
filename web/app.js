@@ -982,20 +982,20 @@ function renderOutputs(outputs = [], outputTool = 'rulest') {
       empty.innerHTML = '<span>▤</span><b>No outputs yet</b><small>Generated files for this tool will appear here.</small>';
       root.append(empty); return;
     }
-    // 2+ files is already worth one zip click instead of several individual
-    // downloads. The old threshold (>3) hid the bundle for exactly the kind
-    // of small-but-multi-file result set Aether commonly produces for a
-    // single rule file without --optimize (sorted rules + JSON report, or
-    // just a couple of charts if one chart type was skipped for that rule's
-    // data) -- this keeps the backend gate (download-outputs.zip) and this
-    // check in sync.
-    if (ownedOutputs.length > 1) {
+    // Multi-file runs can be bundled for every tool. RULEST also exposes a ZIP
+    // for a single generated ruleset so users can keep the result in an archive.
+    const canDownloadZip = ownedOutputs.length > 1 || (tool === 'rulest' && ownedOutputs.length === 1);
+    if (canDownloadZip) {
       const bundle = document.createElement('a');
       bundle.className = 'download-output-bundle';
       bundle.href = '/api/run-storage/download-outputs.zip';
-      bundle.title = `Download all ${ownedOutputs.length} output files as a ZIP archive`;
-      bundle.setAttribute('aria-label', `Download all ${ownedOutputs.length} output files as a ZIP archive`);
-      bundle.innerHTML = '<span aria-hidden="true">↓</span><span>Download all files <small>ZIP · ' + ownedOutputs.length + '</small></span>';
+      const archiveLabel = ownedOutputs.length === 1 ? 'Download ZIP' : 'Download all files';
+      const archiveTitle = ownedOutputs.length === 1
+        ? 'Download the RULEST output as a ZIP archive'
+        : `Download all ${ownedOutputs.length} output files as a ZIP archive`;
+      bundle.title = archiveTitle;
+      bundle.setAttribute('aria-label', archiveTitle);
+      bundle.innerHTML = '<span aria-hidden="true">↓</span><span>' + archiveLabel + ' <small>ZIP · ' + ownedOutputs.length + '</small></span>';
       root.append(bundle);
     }
     ownedOutputs.forEach((file) => {
@@ -3073,9 +3073,7 @@ function utilityOptions(tool) {
       max_depth: readUtilityNumber('rulestripper-max-depth', 'Maximum depth'),
       min_stem: readUtilityNumber('rulestripper-min-stem', 'Minimum stem length'),
       leet_amb: readUtilityNumber('rulestripper-leet-amb', 'Leet ambiguity'),
-      workers: readUtilityNumber('rulestripper-workers', 'Worker count'),
-      chunk_size: readUtilityNumber('rulestripper-chunk-size', 'Chunk size'),
-      ascii_range: readUtilityNumber('rulestripper-ascii-range', 'ASCII range'),
+      gpu_batch: readUtilityNumber('rulestripper-gpu-batch', 'GPU batch size'),
       no_toggle_seeds: !$('rulestripper-toggle-seeds').checked,
       no_new_modes: !$('rulestripper-new-modes').checked,
       exclude_aggressive_truncation: $('rulestripper-exclude-aggressive-truncation').checked,

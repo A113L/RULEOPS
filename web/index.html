@@ -677,18 +677,16 @@
               </div>
             </section>
             <section class="panel">
-              <div class="panel-heading"><div class="utility-heading-copy"><div class="utility-heading-title"><span class="section-index">02</span><h2>Extraction settings</h2></div><p>Configure chain depth, stem requirements and worker ranges.</p></div></div>
+              <div class="panel-heading"><div class="utility-heading-copy"><div class="utility-heading-title"><span class="section-index">02</span><h2>Extraction settings</h2></div><p>Configure chain depth, stem requirements and bounded GPU batches.</p></div></div>
               <div class="form-grid three-col">
                 <label class="field"><span>Maximum chain depth</span><input id="rulestripper-max-depth" type="number" min="0" max="31" value="0"><small>0 = max atom depth (31); complete rules still obey 31 operations and 255 UTF-8 bytes.</small></label>
                 <label class="field"><span>Minimum stem length</span><input id="rulestripper-min-stem" type="number" min="1" max="256" value="4"></label>
                 <label class="field"><span>Leet ambiguity</span><input id="rulestripper-leet-amb" type="number" min="0" max="12" value="3"></label>
-                <label class="field"><span>Worker processes</span><input id="rulestripper-workers" type="number" min="0" max="256" value="0"><small>0 = CPU count; Windows uses spawn.</small></label>
-                <label class="field"><span>Words per task</span><input id="rulestripper-chunk-size" type="number" min="0" value="0"><small>0 = automatic lazy range sizing.</small></label>
-                <label class="field"><span>ASCII offset range</span><input id="rulestripper-ascii-range" type="number" min="0" max="9" value="3"></label>
+                <label class="field"><span>GPU batch size</span><input id="rulestripper-gpu-batch" type="number" min="32" max="16384" step="32" value="1024"><small>TARGET rows per bounded OpenCL batch; extended BASE scans use smaller batches automatically.</small></label>
               </div>
               <div class="toggle-row"><div><b>Toggle-chain seed rules</b><small>Append common T-position and leet combinations.</small></div><label class="switch"><input id="rulestripper-toggle-seeds" type="checkbox" checked><span></span></label></div>
-              <div class="toggle-row"><div><b>Enhanced extraction modes</b><small>Insert, swap, range, character duplicate, ASCII, truncate and purge.</small></div><label class="switch"><input id="rulestripper-new-modes" type="checkbox" checked><span></span></label></div>
-              <div class="toggle-row"><div><b>Exclude aggressive truncation rules</b><small>Do not generate or export any chain containing <code>x</code> (extract), <code>O</code> (omit) or <code>'</code> (truncate-at-position). Applies inside every worker and to final output. On by default; disable to allow these operators.</small></div><label class="switch"><input id="rulestripper-exclude-aggressive-truncation" type="checkbox" checked><span></span></label></div>
+              <div class="toggle-row"><div><b>Enhanced extraction modes</b><small>All 15 extraction families, including Hashcat 8 byte transforms, execute through GPU-native OpenCL.</small></div><label class="switch"><input id="rulestripper-new-modes" type="checkbox" checked><span></span></label></div>
+              <div class="toggle-row"><div><b>Exclude aggressive truncation rules</b><small>Do not generate or export chains containing <code>x</code> (extract), <code>O</code> (omit) or <code>'</code> (truncate-at-position). Enabled by default; disable to allow these operators.</small></div><label class="switch"><input id="rulestripper-exclude-aggressive-truncation" type="checkbox" checked><span></span></label></div>
               <div class="toggle-row"><div><b>Debug output</b><small>Print additional extraction diagnostics.</small></div><label class="switch"><input id="rulestripper-debug" type="checkbox"><span></span></label></div>
               <label class="field" style="margin-top:14px"><span>Output filename</span><input id="rulestripper-output-name" type="text" value="rulestripper_rules.rule"></label>
             </section>
@@ -700,7 +698,7 @@
           <aside class="secondary-column">
             <section class="panel stage-monitor-panel"><div class="panel-heading"><div class="utility-monitor-heading"><span class="side-panel-kicker">LIVE MONITOR</span><h2>Rulestripper status</h2></div><span class="live-pill" id="rulestripper-live-pill"><i></i> STANDBY</span></div><div class="stage-monitor-copy"><b id="rulestripper-current-stage">Waiting for Rulestripper</b><p id="rulestripper-stage-detail">Upload the two wordlists to begin.</p></div><div class="monitor-meta"><span class="monitor-meta-item"><small>RUNTIME</small><b id="rulestripper-runtime">00:00</b></span><span class="monitor-meta-item"><small>PID</small><b id="rulestripper-pid">—</b></span></div></section>
             <section class="panel"><div class="panel-heading"><div class="panel-heading-copy"><span class="side-panel-kicker">ARTIFACTS</span><h2>Rulestripper output</h2></div><span class="output-count" id="rulestripper-output-count">0</span></div><div id="rulestripper-output-list" class="output-list"><div class="empty-output"><span>▤</span><b>No outputs yet</b><small>Extracted Hashcat rules will appear here.</small></div></div></section>
-            <section class="panel notes-panel"><div class="notes-icon">⛓</div><h3>Shared-memory execution</h3><div class="note-row"><span>01</span><p>BASE and TARGET are packed directly from disk into shared UTF-8 buffers with uint64 offsets.</p></div><div class="note-row"><span>02</span><p>Workers attach by shared-memory descriptor; Pool tasks carry only start/stop indexes.</p></div><div class="note-row"><span>03</span><p>The same worker initializer is compatible with Windows spawn and POSIX fork.</p></div></section>
+            <section class="panel notes-panel"><div class="notes-icon">⛓</div><h3>GPU-resident execution</h3><div class="note-row"><span>01</span><p>BASE and TARGET are packed directly from disk into shared UTF-8 buffers with uint64 offsets.</p></div><div class="note-row"><span>02</span><p>Compact BASE membership and the exact-byte TARGET index stay resident on the OpenCL device.</p></div><div class="note-row"><span>03</span><p>Bounded GPU batches perform candidate generation, byte-level verification and global chain deduplication; no CPU extraction workers or fallback are used.</p></div></section>
           </aside>
         </div>
       </div><!-- /rulestripper-view -->
@@ -1063,10 +1061,11 @@
               <article class="usecase-card" data-tool="rulestripper">
                 <div class="usecase-head"><span class="usecase-icon" aria-hidden="true">⛓</span><div><b>Rulestripper</b><small>Extract rule chains from BASE/TARGET</small></div></div>
                 <ul class="usecase-list">
-                  <li>Empirically decompose target words into Hashcat rule chains</li>
-                  <li>Fourteen extraction modes including insert, swap, range and purge</li>
-                  <li>Shared UTF-8 buffers, uint64 offsets and compact BASE membership</li>
-                  <li>Spawn-safe multiprocessing for Windows and POSIX systems</li>
+                  <li>Find Hashcat chains that map BASE words to TARGET words</li>
+                  <li>Run all 15 extraction families on the GPU</li>
+                  <li>Match candidates against an exact GPU TARGET index</li>
+                  <li>Use packed inputs and compact BASE membership</li>
+                  <li>Optional toggle/leet seeds are generated separately</li>
                 </ul>
                 <a class="about-tool-link" href="#rulestripper" data-nav-tool="rulestripper">Open Rulestripper →</a>
               </article>

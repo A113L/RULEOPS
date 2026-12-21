@@ -3732,7 +3732,7 @@ def build_concentrator_command(mode: str, options: dict, run_dir: Path):
 
 
 def build_rulestripper_command(options: dict, run_dir: Path):
-    """Build the spawn-safe shared-memory Rulestripper CLI command."""
+    """Build the GPU-native, packed-memory Rulestripper CLI command."""
     base = _uploaded_path("rulestripper_base", "Rulestripper BASE wordlist")
     target = _uploaded_path("rulestripper_target", "Rulestripper TARGET wordlist")
     output_name = safe_name(options.get("output_name", "rulestripper_rules.rule"), "rulestripper_rules.rule")
@@ -3744,9 +3744,7 @@ def build_rulestripper_command(options: dict, run_dir: Path):
         ("max_depth", "--max-depth", 0, 0, 31),
         ("min_stem", "--min-stem", 4, 1, 256),
         ("leet_amb", "--leet-amb", 3, 0, 12),
-        ("workers", "--workers", 0, 0, 256),
-        ("chunk_size", "--chunk-size", 0, 0, 10_000_000),
-        ("ascii_range", "--ascii-range", 3, 0, 9),
+        ("gpu_batch", "--gpu-batch", 1024, 32, 16384),
     ):
         value = _int_option(options, key, default, minimum, maximum)
         cmd += [flag, str(value)]
@@ -4836,8 +4834,11 @@ class Handler(BaseHTTPRequestHandler):
             if output_status in ("running", "stopping"):
                 self.send_json({"error": "Output files are available as a ZIP after the tool has finished."}, 409)
                 return
-            if len(outputs) <= 1 or not run_directory_value:
-                self.send_json({"error": "A ZIP download is available only when the completed run has more than one output file."}, 409)
+            # RULEST commonly produces exactly one primary .rule artifact.
+            # Keep its ZIP action available even for that single-file result;
+            # other tools retain the multi-file threshold to avoid redundant ZIPs.
+            if not outputs or not run_directory_value or (len(outputs) == 1 and output_tool != "rulest"):
+                self.send_json({"error": "A ZIP download requires output files; single-file ZIPs are enabled for RULEST."}, 409)
                 return
 
             run_directory = Path(run_directory_value)

@@ -460,6 +460,22 @@ def should_exclude_rule(
     return any(op not in supported_operators for op, _args in parsed.signatures)
 
 
+def validate_parsed_rule_for_gpu(
+    parsed: RuleParse,
+    *,
+    supported_operators: FrozenSet[str] = RULEST_GPU_OPERATORS,
+    exclude_aggressive_truncation: bool = False,
+) -> bool:
+    """Validate an already-parsed rule without parsing it a second time."""
+    if not parsed.valid or parsed.cli_only or parsed.has_unsupported_non_ascii_or_escape:
+        return False
+    if exclude_aggressive_truncation and any(
+        operator in ("x", "O", "'") for operator, _args in parsed.signatures
+    ):
+        return False
+    return all(operator in supported_operators for operator, _args in parsed.signatures)
+
+
 def validate_rule_for_gpu(
     rule: str,
     *,
@@ -470,9 +486,7 @@ def validate_rule_for_gpu(
     if rule == "":
         return allow_empty
     parsed = parse_hashcat_rule(rule)
-    if not parsed.valid or parsed.cli_only or parsed.has_unsupported_non_ascii_or_escape:
-        return False
-    return all(op in supported_operators for op, _args in parsed.signatures)
+    return validate_parsed_rule_for_gpu(parsed, supported_operators=supported_operators)
 
 
 

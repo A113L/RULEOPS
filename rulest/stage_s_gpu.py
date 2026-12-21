@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import math
+from array import array
 from typing import Iterable, Iterator, Sequence
 
 import numpy as np
@@ -20,6 +21,8 @@ from .common import (
     SPECIAL_CHARS_TOP,
     split_rule_chain,
 )
+from . import state
+from utilities.hashcat_rule_validation import parse_hashcat_rule, validate_parsed_rule_for_gpu
 
 
 def _valid_tokens(tokens: Iterable[str]) -> tuple[str, ...]:
@@ -29,6 +32,80 @@ def _valid_tokens(tokens: Iterable[str]) -> tuple[str, ...]:
     ))
 
 
+
+class StageSFixedSequencePlan:
+    """Compact, prevalidated external-seed stream for Stage S.
+
+    The plan stores only int32 atom IDs and uint32 row offsets.  It avoids
+    re-splitting, re-validating and re-counting hundreds of thousands of seed
+    strings in the manifest, progress-count and GPU-stream phases.
+    """
+
+    __slots__ = ("values", "offsets", "max_depth")
+
+    def __init__(self, values: array, offsets: array, max_depth: int):
+        if values.typecode != "i" or offsets.typecode != "I":
+            raise TypeError("Stage-S sequence plan requires int32 values and uint32 offsets")
+        self.values = values
+        self.offsets = offsets
+        self.max_depth = max(1, int(max_depth))
+
+    @property
+    def count(self) -> int:
+        return max(0, len(self.offsets) - 1)
+
+    def iter_batches(
+        self, *, batch_size: int = 2_000, shard_index: int = 0, shard_count: int = 1,
+    ) -> Iterator[np.ndarray]:
+        """Yield bounded int32 matrices without intermediate Python row lists."""
+        batch_size = max(1, int(batch_size))
+        shard_count = max(1, int(shard_count))
+        shard_index = int(shard_index) % shard_count
+        out = np.full((batch_size, self.max_depth), -1, dtype=np.int32)
+        rows = 0
+        for ordinal in range(self.count):
+            start = int(self.offsets[ordinal])
+            stop = int(self.offsets[ordinal + 1])
+            if ordinal % shard_count != shard_index:
+                continue
+            width = stop - start
+            if width <= 0 or width > self.max_depth:
+                continue
+            out[rows, :width] = np.frombuffer(
+                self.values, dtype=np.int32, count=width, offset=start * 4,
+            )
+            rows += 1
+            if rows >= batch_size:
+                yield out
+                out = np.full((batch_size, self.max_depth), -1, dtype=np.int32)
+                rows = 0
+        if rows:
+            yield out[:rows]
+
+
+def _build_fixed_sequence_plan_from_indices(
+    max_depth: int, atom_index: dict[str, int], chains: Sequence[str], valid_indices: Sequence[int],
+) -> StageSFixedSequencePlan:
+    values = array("i")
+    offsets = array("I", [0])
+    for index in valid_indices:
+        tokens = split_rule_chain(chains[int(index)])
+        # The source chain was validated during manifest construction. This
+        # second lightweight split only translates the already accepted row
+        # into its stable compact atom-ID representation.
+        if len(tokens) < 2 or len(tokens) > max_depth:
+            continue
+        try:
+            values.extend(int(atom_index[token]) for token in tokens)
+        except KeyError:
+            # Defensive guard: manifest atom inventory must cover every token.
+            del values[offsets[-1]:]
+            continue
+        if len(values) > 0xFFFFFFFF:
+            raise OverflowError("Stage-S external sequence plan exceeds uint32 offset capacity")
+        offsets.append(len(values))
+    return StageSFixedSequencePlan(values, offsets, max_depth)
+
 def build_stage_s_gpu_manifest(max_depth: int, extra_seed_chains: Iterable[str] = ()) -> dict:
     """Build small Cartesian descriptors for the combinatorial Stage-S families.
 
@@ -36,6 +113,10 @@ def build_stage_s_gpu_manifest(max_depth: int, extra_seed_chains: Iterable[str] 
     products are enumerated by the OpenCL kernel, not by Python.
     """
     max_depth = max(1, int(max_depth))
+    if extra_seed_chains is None:
+        extra_seed_chains = ()
+    elif iter(extra_seed_chains) is extra_seed_chains:
+        extra_seed_chains = tuple(extra_seed_chains)
     digits = tuple("0123456789")
     prefix_digits = _valid_tokens(f"^{d}" for d in digits)
     suffix_digits = _valid_tokens(f"${d}" for d in digits)
@@ -209,13 +290,55 @@ def build_stage_s_gpu_manifest(max_depth: int, extra_seed_chains: Iterable[str] 
     fixed_atoms.update(_valid_tokens(LEET_OPS))
     for special in special_core:
         fixed_atoms.update(_valid_tokens((f"${special}", f"^{special}")))
+    atom_set.update(fixed_atoms)
+
+    # Parse external chains once. Store only compact provisional atom IDs and
+    # row offsets; after the stable sorted atom map is complete, remap those IDs
+    # in place. This avoids a second parse pass and never materializes a list
+    # of Python token lists for hundreds of thousands of source chains.
+    provisional_atoms: list[str] = []
+    provisional_atom_index: dict[str, int] = {}
+    fixed_sequence_values = array("i")
+    fixed_sequence_offsets = array("I", [0])
     for chain in extra_seed_chains or ():
-        parts = split_rule_chain(chain)
-        if 2 <= len(parts) <= max_depth and HashcatRuleValidator.validate_rule_for_gpu(chain):
-            fixed_atoms.update(parts)
+        if not isinstance(chain, str):
+            continue
+        parsed = parse_hashcat_rule(chain)
+        if not validate_parsed_rule_for_gpu(
+            parsed, exclude_aggressive_truncation=bool(state.EXCLUDE_AGGRESSIVE_TRUNCATION),
+        ):
+            continue
+        token_count = len(parsed.signatures)
+        if token_count < 2 or token_count > max_depth:
+            continue
+        # Parser signatures preserve the A-string delimiter payload, including
+        # embedded spaces, and are already the canonical atom representation.
+        parts = [operator + args for operator, args in parsed.signatures]
+        if len(" ".join(parts).encode("utf-8", errors="surrogateescape")) > 255:
+            continue
+        fixed_atoms.update(parts)
+        for token in parts:
+            token_id = provisional_atom_index.get(token)
+            if token_id is None:
+                token_id = len(provisional_atoms)
+                provisional_atom_index[token] = token_id
+                provisional_atoms.append(token)
+            fixed_sequence_values.append(token_id)
+        if len(fixed_sequence_values) > 0x7FFFFFFF:
+            raise OverflowError("Stage-S external sequence plan exceeds int32 atom-index capacity")
+        fixed_sequence_offsets.append(len(fixed_sequence_values))
+
     atom_set.update(fixed_atoms)
     atoms = sorted(atom_set)
     atom_index = {atom: i for i, atom in enumerate(atoms)}
+    for position, provisional_id in enumerate(fixed_sequence_values):
+        fixed_sequence_values[position] = atom_index[provisional_atoms[int(provisional_id)]]
+    fixed_sequence_plan = StageSFixedSequencePlan(
+        fixed_sequence_values, fixed_sequence_offsets, max_depth,
+    )
+    # Release the temporary string map before constructing date descriptors.
+    provisional_atom_index.clear()
+    provisional_atoms.clear()
 
     flat_choices: list[int] = []
     slot_offsets: list[int] = []
@@ -249,6 +372,7 @@ def build_stage_s_gpu_manifest(max_depth: int, extra_seed_chains: Iterable[str] 
         "descriptor_count": len(descriptors),
         "cartesian_count": int(descriptor_prefix[-1]),
         "atom_index": atom_index,
+        "fixed_sequence_plan": fixed_sequence_plan,
     }
 
 
@@ -417,34 +541,52 @@ def build_stage_s_date_manifest(max_depth: int, atom_index: dict[str, int]) -> d
     }
 
 
+def _build_fixed_sequence_plan(
+    max_depth: int, atom_index: dict[str, int], extra_seed_chains: Iterable[str] = (),
+) -> StageSFixedSequencePlan:
+    """Build a compact plan for callers that do not already own a manifest."""
+    max_depth = max(1, int(max_depth))
+    if extra_seed_chains is None:
+        extra_seed_chains = ()
+    elif iter(extra_seed_chains) is extra_seed_chains:
+        extra_seed_chains = tuple(extra_seed_chains)
+    values = array("i")
+    offsets = array("I", [0])
+    for chain in extra_seed_chains:
+        if not isinstance(chain, str):
+            continue
+        parsed = parse_hashcat_rule(chain)
+        if not validate_parsed_rule_for_gpu(
+            parsed, exclude_aggressive_truncation=bool(state.EXCLUDE_AGGRESSIVE_TRUNCATION),
+        ):
+            continue
+        if len(parsed.signatures) < 2 or len(parsed.signatures) > max_depth:
+            continue
+        tokens = [operator + args for operator, args in parsed.signatures]
+        normalized = " ".join(tokens)
+        if len(normalized.encode("utf-8", errors="surrogateescape")) > 255:
+            continue
+        try:
+            row = [int(atom_index[token]) for token in tokens]
+        except KeyError:
+            continue
+        values.extend(row)
+        if len(values) > 0xFFFFFFFF:
+            raise OverflowError("Stage-S external sequence plan exceeds uint32 offset capacity")
+        offsets.append(len(values))
+    return StageSFixedSequencePlan(values, offsets, max_depth)
+
+
 def count_stage_s_fixed_sequences(
     max_depth: int,
     atom_index: dict[str, int],
     extra_seed_chains: Iterable[str] = (),
 ) -> int:
-    """Count valid externally supplied Stage-S rows without materializing them.
+    """Return the number of accepted rows, reusing a prevalidated plan when given."""
+    if isinstance(extra_seed_chains, StageSFixedSequencePlan):
+        return extra_seed_chains.count
+    return _build_fixed_sequence_plan(max_depth, atom_index, extra_seed_chains).count
 
-    This mirrors the filters in :func:`iter_stage_s_fixed_sequences` exactly,
-    allowing the caller to provide tqdm with a real total while keeping the
-    actual sequence stream bounded.
-    """
-    max_depth = max(1, int(max_depth))
-    count = 0
-    for chain in extra_seed_chains or ():
-        if not isinstance(chain, str):
-            continue
-        tokens = split_rule_chain(chain)
-        if len(tokens) < 2 or len(tokens) > max_depth:
-            continue
-        normalized_chain = " ".join(tokens)
-        if not HashcatRuleValidator.validate_rule_for_gpu(normalized_chain):
-            continue
-        if len(normalized_chain.encode("utf-8", errors="surrogateescape")) > 255:
-            continue
-        if any(token not in atom_index for token in tokens):
-            continue
-        count += 1
-    return count
 
 def iter_stage_s_fixed_sequences(
     max_depth: int,
@@ -455,64 +597,16 @@ def iter_stage_s_fixed_sequences(
     shard_index: int = 0,
     shard_count: int = 1,
 ) -> Iterator[np.ndarray]:
-    """Yield externally supplied Stage-S seed chains as compact int32 rows.
+    """Yield accepted external seeds as compact int32 rows.
 
-    All deterministic built-in A–Q families, including dates, leet pairs and
-    popular/low-diversity numeric patterns, are generated by OpenCL.
+    A :class:`StageSFixedSequencePlan` is streamed without reparsing or
+    revalidating source chain strings. Passing an ordinary iterable remains
+    supported for compatibility with existing direct callers.
     """
-    max_depth = max(1, int(max_depth))
-    batch_size = max(1, int(batch_size))
-    batch: list[list[int]] = []
-    shard_count = max(1, int(shard_count))
-    shard_index = int(shard_index) % shard_count
-    fixed_ordinal = 0
-
-    def emit(tokens: Sequence[str]):
-        nonlocal fixed_ordinal
-        # Legacy run_seed_extraction_pass filtered SBD to depth >= 2. Stage 1
-        # already covers single-token rules; do not reintroduce them here.
-        if len(tokens) < 2 or len(tokens) > max_depth:
-            return None
-        chain = " ".join(tokens)
-        if not HashcatRuleValidator.validate_rule_for_gpu(chain):
-            return None
-        try:
-            row = [atom_index[token] for token in tokens]
-        except KeyError:
-            return None
-        if len(chain.encode("utf-8", errors="surrogateescape")) > 255:
-            return None
-        ordinal = fixed_ordinal
-        fixed_ordinal += 1
-        if ordinal % shard_count != shard_index:
-            return None
-        batch.append(row)
-        if len(batch) >= batch_size:
-            out = np.full((len(batch), max_depth), -1, dtype=np.int32)
-            for i, row_values in enumerate(batch):
-                out[i, :len(row_values)] = row_values
-            batch.clear()
-            return out
-        return None
-
-    def flush_pending():
-        if not batch:
-            return None
-        out = np.full((len(batch), max_depth), -1, dtype=np.int32)
-        for i, row_values in enumerate(batch):
-            out[i, :len(row_values)] = row_values
-        batch.clear()
-        return out
-
-    # External seeds (Stage-0, Top-N, seed files and user custom seeds).
-    for chain in extra_seed_chains or ():
-        if not isinstance(chain, str):
-            continue
-        full = emit(split_rule_chain(chain))
-        if full is not None:
-            yield full
-
-    final = flush_pending()
-    if final is not None:
-        yield final
-
+    if isinstance(extra_seed_chains, StageSFixedSequencePlan):
+        plan = extra_seed_chains
+    else:
+        plan = _build_fixed_sequence_plan(max_depth, atom_index, extra_seed_chains)
+    yield from plan.iter_batches(
+        batch_size=batch_size, shard_index=shard_index, shard_count=shard_count,
+    )

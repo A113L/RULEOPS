@@ -617,7 +617,19 @@ def test_run_outputs_zip_download_contains_all_outputs_when_more_than_one(tmp_pa
             with zipfile.ZipFile(io.BytesIO(response.read())) as archive:
                 assert set(archive.namelist()) == set(expected).intersection({"result-1.rule", "result-2.rule", "result-3.rule"})
 
-        app.STATE["outputs"] = outputs[:1]
+        # RULEST exposes a ZIP even when the run produced one primary ruleset.
+        app.STATE.update({"tool": "rulest", "outputs": outputs[:1]})
+        single_rulest_request = urllib.request.Request(
+            base + "/api/run-storage/download-outputs.zip", headers=headers, method="GET",
+        )
+        with urllib.request.urlopen(single_rulest_request, timeout=5) as response:
+            assert response.status == 200
+            with zipfile.ZipFile(io.BytesIO(response.read())) as archive:
+                assert archive.namelist() == ["result-1.rule"]
+                assert archive.read("result-1.rule") == expected["result-1.rule"]
+
+        # Other tools retain the single-file direct-download behavior.
+        app.STATE.update({"tool": "ranker", "outputs": outputs[:1]})
         too_few = urllib.request.Request(
             base + "/api/run-storage/download-outputs.zip", headers=headers, method="GET",
         )

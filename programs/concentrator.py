@@ -252,19 +252,21 @@ def print_section(text: str) -> None:
 
 
 def print_warning(text: str) -> None:
-    print(f"{Colors.BG_YELLOW}{Colors.BOLD}{Colors.BLUE}⚠️  WARNING:{Colors.RESET} {Colors.YELLOW}{text}{Colors.RESET}")
+    # Text labels are intentionally emoji-free: the web terminal styles these
+    # stable prefixes as warning rows after ANSI sequences are stripped.
+    print(f"{Colors.YELLOW}[WARN]{Colors.RESET} {Colors.YELLOW}{text}{Colors.RESET}")
 
 
 def print_error(text: str) -> None:
-    print(f"{Colors.BG_RED}{Colors.BOLD}{Colors.WHITE}❌ ERROR:{Colors.RESET} {Colors.RED}{text}{Colors.RESET}")
+    print(f"{Colors.RED}{Colors.BOLD}[ERROR]{Colors.RESET} {Colors.RED}{text}{Colors.RESET}")
 
 
 def print_success(text: str) -> None:
-    print(f"{Colors.BG_GREEN}{Colors.BOLD}{Colors.WHITE}✅ SUCCESS:{Colors.RESET} {Colors.GREEN}{text}{Colors.RESET}")
+    print(f"{Colors.GREEN}[SUCCESS]{Colors.RESET} {Colors.GREEN}{text}{Colors.RESET}")
 
 
 def print_info(text: str) -> None:
-    print(f"{Colors.BG_BLUE}{Colors.BOLD}{Colors.WHITE}ℹ️  INFO:{Colors.RESET} {Colors.BLUE}{text}{Colors.RESET}")
+    print(f"{Colors.CYAN}[INFO]{Colors.RESET} {Colors.BLUE}{text}{Colors.RESET}")
 
 
 def colorize(text: str, color: str) -> str:
@@ -291,7 +293,7 @@ def signal_handler(sig, frame) -> None:
         _cleanup_in_progress = True
     if multiprocessing.current_process().name != 'MainProcess':
         sys.exit(0)
-    print(f"\n{Colors.RED}⚠️  INTERRUPT RECEIVED - Cleaning up...{Colors.RESET}")
+    print(f"\n{Colors.YELLOW}[WARN]{Colors.RESET} INTERRUPT RECEIVED - Cleaning up...")
     _remove_temp_files()
     print(f"{Colors.RED}Script terminated by user.{Colors.RESET}")
     sys.exit(1)
@@ -302,7 +304,7 @@ def _remove_temp_files() -> None:
         try:
             if os.path.exists(fp):
                 os.remove(fp)
-                print(f"{Colors.GREEN}✓ Removed: {fp}{Colors.RESET}")
+                print(f"{Colors.GREEN}[SUCCESS]{Colors.RESET} Removed: {fp}")
         except OSError:
             pass
 
@@ -918,8 +920,13 @@ def preview_unique_rule_count(
         }
 
 
-def process_single_file(filepath: str, max_rule_length: int) -> Tuple[Dict[str, int], Dict[str, int], int]:
-    """Read one rule file and return (operator_counts, rule_counts, comment_lines).
+def process_single_file(
+    filepath: str, max_rule_length: int, include_presence: bool = False
+):
+    """Read one rule file and return aggregate operator/rule counts.
+
+    When ``include_presence`` is true, also return per-line operator-presence
+    counts (each token contributes at most once per source line).
 
     v3.6 (FIX 1 from markov_rule_generator.py): this function no longer builds
     a raw per-line list or writes a temp file.  The Markov pipeline — and all
@@ -935,6 +942,7 @@ def process_single_file(filepath: str, max_rule_length: int) -> Tuple[Dict[str, 
     """
     operator_counts: Dict[str, int] = defaultdict(int)
     rule_counts:     Dict[str, int] = defaultdict(int)
+    operator_presence_counts: Dict[str, int] = defaultdict(int)
     comment_lines:   int            = 0
 
     try:
@@ -953,21 +961,31 @@ def process_single_file(filepath: str, max_rule_length: int) -> Tuple[Dict[str, 
                 rule_counts[clean] += 1
                 for token in tokens:
                     operator_counts[token] += 1
+                if include_presence:
+                    for token in set(tokens):
+                        operator_presence_counts[token] += 1
         print_success(
             f"Processed: {filepath}"
             + (f" ({comment_lines:,} comment lines skipped)" if comment_lines else "")
         )
     except Exception as exc:
         print_error(f"Error processing {filepath}: {exc}")
+        if include_presence:
+            return defaultdict(int), defaultdict(int), 0, defaultdict(int)
         return defaultdict(int), defaultdict(int), 0
 
+    if include_presence:
+        return operator_counts, rule_counts, comment_lines, operator_presence_counts
     return operator_counts, rule_counts, comment_lines
 
 
 def analyze_rule_files_parallel(
-    filepaths: List[str], max_rule_length: int
-) -> Tuple[List, Dict]:
-    """Parallel rule-file analysis — returns (sorted_op_counts, rule_counts_dict).
+    filepaths: List[str], max_rule_length: int, include_presence: bool = False
+):
+    """Parallel rule-file analysis — return occurrence/rule counts.
+
+    With ``include_presence=True``, a third result contains per-line token
+    presence counts collected during the same parsing pass.
 
     v3.6 (FIX 1 + FIX 2 from markov_rule_generator.py): workers now return only
     aggregated counts, never a raw-line list and never a temp file.  The old
@@ -983,18 +1001,27 @@ def analyze_rule_files_parallel(
     valid_fps = [fp for fp in filepaths if os.path.isfile(fp)]
     if not valid_fps:
         print_warning("No valid rule files to process.")
+        if include_presence:
+            return [], defaultdict(int), defaultdict(int)
         return [], defaultdict(int)
 
     total_op_counts:     Dict[str, int] = defaultdict(int)
     total_rule_counts:   Dict[str, int] = defaultdict(int)
+    total_presence_counts: Dict[str, int] = defaultdict(int)
     total_comment_lines: int            = 0
 
     n_procs = min(os.cpu_count() or 1, len(valid_fps))
-    tasks   = [(fp, max_rule_length) for fp in valid_fps]
+    tasks   = [(fp, max_rule_length, include_presence) for fp in valid_fps]
     print_info(f"Parallel analysis of {len(valid_fps)} files using {n_procs} processes...")
 
     with multiprocessing.Pool(processes=n_procs) as pool:
-        for op_c, rule_c, comment_lines in pool.starmap(process_single_file, tasks):
+        for result in pool.starmap(process_single_file, tasks):
+            if include_presence:
+                op_c, rule_c, comment_lines, presence_c = result
+                for op, cnt in presence_c.items():
+                    total_presence_counts[op] += cnt
+            else:
+                op_c, rule_c, comment_lines = result
             for op, cnt in op_c.items():
                 total_op_counts[op] += cnt
             for rule, cnt in rule_c.items():
@@ -1008,6 +1035,8 @@ def analyze_rule_files_parallel(
             f"{colorize(f'{total_comment_lines:,}', Colors.YELLOW)}"
         )
     sorted_op_counts = sorted(total_op_counts.items(), key=lambda kv: kv[1], reverse=True)
+    if include_presence:
+        return sorted_op_counts, total_rule_counts, total_presence_counts
     return sorted_op_counts, total_rule_counts
 
 
@@ -1683,6 +1712,46 @@ def _combo_load_celf_feedback():
         info(f"[combo-feedback] Loaded {len(parsed):,} CELF rule/gain observations.")
     return parsed
 
+def estimate_adaptive_combo_pool_size(
+    target: int,
+    min_len: int,
+    max_len: int,
+    max_pool_size: int,
+    headroom: float = 1.35,
+    min_pool_size: int = 16,
+) -> int:
+    """Estimate the smallest operator vocabulary that can cover a target.
+
+    The estimate follows the original Concentrator idea: sum(k ** length)
+    across the requested chain lengths. ``max_pool_size`` is a hard ceiling,
+    while ``headroom`` compensates for invalid, duplicate and pruned chains.
+    This is a search-space estimate, not a promise that every combination is
+    a valid Hashcat rule.
+    """
+    import math
+
+    target = max(1, int(target))
+    min_len = max(1, int(min_len))
+    max_len = max(min_len, int(max_len))
+    max_pool_size = max(1, int(max_pool_size))
+    min_pool_size = min(max_pool_size, max(1, int(min_pool_size)))
+    try:
+        headroom = float(headroom)
+    except (TypeError, ValueError):
+        headroom = 1.35
+    if not math.isfinite(headroom):
+        headroom = 1.35
+    headroom = min(3.0, max(1.0, headroom))
+    required = int(math.ceil(target * headroom))
+
+    for pool_size in range(min_pool_size, max_pool_size + 1):
+        capacity = 0
+        for length in range(min_len, max_len + 1):
+            capacity += pool_size ** length
+            if capacity >= required:
+                return pool_size
+    return max_pool_size
+
 def build_operator_bigram_weights(
     full_rule_counts: Dict[str, int],
     pool: List[str],
@@ -1814,22 +1883,83 @@ def build_operator_bigram_weights(
 def build_weighted_combo_pool(
     sorted_operators: List[Tuple[str, int]],
     max_pool_size: int = 96,
+    full_rule_counts: Optional[Dict[str, int]] = None,
+    presence_mix: Optional[float] = None,
+    operator_presence_counts: Optional[Dict[str, int]] = None,
 ) -> List[str]:
-    """Build a balanced adaptive pool: ~2/3 corpus, ~1/6 curated, ~1/6 CELF.
+    """Build a balanced operator pool using occurrence and rule-presence data.
 
-    Unused CELF slots are returned to corpus candidates, so the pool still
-    reaches its requested size when no feedback file is configured.
+    The corpus quota is ranked by a blend of token occurrence frequency and
+    per-source-line token presence (counted at most once per token per line).
+    Curated and positive-CELF tokens retain their dedicated quotas. ``presence_mix=0``
+    preserves the former occurrence-only ranking.
     """
     import math
-    from collections import defaultdict
+    import os
+    from collections import Counter, defaultdict
 
     max_pool_size = max(1, int(max_pool_size))
     banned_ops = globals().get("NEVER_PRODUCE_OPS", set())
-    corpus_ops = [
-        op for op, _count in sorted_operators
+    occurrence_counts = {
+        op: max(0.0, float(count))
+        for op, count in sorted_operators
         if op not in banned_ops
-    ]
-    corpus_ops = list(dict.fromkeys(corpus_ops))
+    }
+    corpus_ops = list(dict.fromkeys(
+        op for op, _count in sorted_operators if op not in banned_ops
+    ))
+
+    if presence_mix is None:
+        try:
+            presence_mix = float(os.environ.get("CONCENTRATOR_COMBO_PRESENCE_MIX", "0.0"))
+        except (TypeError, ValueError):
+            presence_mix = 0.0
+    try:
+        presence_mix = float(presence_mix)
+    except (TypeError, ValueError):
+        presence_mix = 0.0
+    if not math.isfinite(presence_mix):
+        presence_mix = 0.0
+    presence_mix = min(1.0, max(0.0, presence_mix))
+
+    if corpus_ops and presence_mix > 0.0:
+        pool_set = set(corpus_ops)
+        presence_counts = Counter()
+        if operator_presence_counts is not None:
+            presence_counts.update({
+                op: max(0, int(count))
+                for op, count in operator_presence_counts.items()
+                if op in pool_set
+            })
+        elif full_rule_counts:
+            # Compatibility fallback for direct callers that only have the
+            # deduplicated rule-count mapping. The main CLI supplies presence
+            # counts gathered during the initial parallel file scan, avoiding
+            # an extra full-corpus tokenization pass.
+            for rule, rule_occurrences in full_rule_counts.items():
+                tokens = _rule_tokens(rule)
+                if not tokens or "".join(tokens) != rule:
+                    continue
+                line_presence = max(0, int(rule_occurrences))
+                if line_presence:
+                    presence_counts.update({
+                        token: line_presence for token in set(tokens) if token in pool_set
+                    })
+
+        occurrence_total = sum(occurrence_counts.values())
+        presence_total = float(sum(presence_counts.values()))
+        if occurrence_total > 0 and presence_total > 0:
+            def _blended_score(op):
+                occurrence_share = occurrence_counts.get(op, 0.0) / occurrence_total
+                presence_share = presence_counts.get(op, 0) / presence_total
+                return (1.0 - presence_mix) * occurrence_share + presence_mix * presence_share
+
+            corpus_ops.sort(key=lambda op: (
+                -_blended_score(op),
+                -occurrence_counts.get(op, 0.0),
+                op,
+            ))
+
     curated_tokens = globals().get("CRACK_FOCUSED_TOKENS", [])
     focused_ops = list(dict.fromkeys(
         op for op in curated_tokens if op not in banned_ops
@@ -1865,6 +1995,7 @@ def build_weighted_combo_pool(
             added += 1
             if len(pool) >= max_pool_size or (limit is not None and added >= limit):
                 break
+        return added
 
     _add_many(corpus_ops, corpus_quota)
     _add_many(focused_ops, focused_quota)
@@ -1887,16 +2018,19 @@ def generate_rules_weighted(
     trans_weights: Dict[str, Dict[str, float]],
     target: int,
     gpu_mode: bool = False,
+    exploration_share: Optional[float] = None,
 ) -> List[str]:
-    """Length-stratified, ordered best-first combinatorial generation.
+    """Length-stratified generation with weighted ranking and uniform exploration.
 
-    The output is an ordered list (the historical function returned a set,
-    which discarded the PQ ranking). Length budgets are 65% uniform and, when
-    available, 35% proportional to historical CELF gain by rule length.
+    Most of each bucket is emitted by ordered best-first search. A configurable
+    share is sampled uniformly from the valid Cartesian space to preserve
+    coverage of less-probable operator chains; any unfilled exploration slots
+    fall back to best-first search.
     """
     import heapq
     import math
     import os
+    import random
     from collections import defaultdict
 
     memory_guard = globals().get("memory_intensive_operation_warning")
@@ -1920,6 +2054,23 @@ def generate_rules_weighted(
     uniform_floor = 1.0 / len(safe_ops)
     lengths = list(range(int(min_len), int(max_len) + 1))
     target = int(target)
+    if exploration_share is None:
+        try:
+            exploration_share = float(os.environ.get("CONCENTRATOR_COMBO_EXPLORATION_SHARE", "0.0"))
+        except (TypeError, ValueError):
+            exploration_share = 0.0
+    try:
+        exploration_share = float(exploration_share)
+    except (TypeError, ValueError):
+        exploration_share = 0.0
+    if not math.isfinite(exploration_share):
+        exploration_share = 0.0
+    exploration_share = min(0.50, max(0.0, exploration_share))
+    try:
+        exploration_seed = int(os.environ.get("CONCENTRATOR_COMBO_EXPLORATION_SEED", "42"))
+    except (TypeError, ValueError):
+        exploration_seed = 42
+    exploration_rng = random.Random(exploration_seed)
 
     feedback = _combo_load_celf_feedback()
     length_gain = defaultdict(float)
@@ -2006,39 +2157,102 @@ def generate_rules_weighted(
         # so memory does not multiply by the number of length buckets.
         remaining = max(0, bucket_target - len(bucket))
         pq_cap = max(20_000, min(500_000, remaining * 20 if remaining else 20_000))
-        while pq and len(bucket) < bucket_target:
-            neg_log_score, _seq_id, seq = heapq.heappop(pq)
-            candidates_processed += 1
-            n_tokens = len(seq)
+        explore_budget = min(
+            max(0, bucket_target - len(bucket)),
+            int(math.floor(max(0, bucket_target - len(bucket)) * exploration_share)),
+        )
+        best_first_target = bucket_target - explore_budget
+        priority_emitted = 0
+        exploration_emitted = 0
 
-            if n_tokens == length:
-                rule = "".join(seq)
-                if rule not in generated_set and not _is_banned(rule) and is_valid_hashcat_rule(rule):
-                    reparsed = _rule_tokens(rule)
-                    if reparsed == seq:
-                        generated_set.add(rule)
-                        bucket.append(rule)
+        def _emit_candidate(combo, destination):
+            rule = "".join(combo)
+            if rule in generated_set or _is_banned(rule) or not is_valid_hashcat_rule(rule):
+                return False
+            if _rule_tokens(rule) != list(combo):
+                return False
+            if any(callable(wasteful_check) and wasteful_check(combo[i], combo[i + 1])
+                   for i in range(len(combo) - 1)):
+                return False
+            generated_set.add(rule)
+            destination.append(rule)
+            return True
+
+        def _expand_best_first(stop_at):
+            nonlocal counter, candidates_processed, priority_emitted
+            while pq and len(bucket) < stop_at:
+                neg_log_score, _seq_id, seq = heapq.heappop(pq)
+                candidates_processed += 1
+                n_tokens = len(seq)
+
+                if n_tokens == length:
+                    if _emit_candidate(seq, bucket):
+                        priority_emitted += 1
                         if len(generated) + len(bucket) >= 5_000 and len(bucket) % 5_000 == 0:
                             globals().get("print_info", print)(
                                 f"  {len(generated) + len(bucket):,}/{target:,} rules "
                                 f"(length={length}, queue={len(pq):,})"
                             )
-                continue
-
-            if n_tokens >= length or len(pq) >= pq_cap:
-                continue
-            last = seq[-1]
-            context = tuple(seq[-2:]) if len(seq) >= 2 else last
-            row = trans_weights.get(context)
-            if row is None:
-                row = trans_weights.get(last, {})
-            for nxt in safe_ops:
-                if callable(wasteful_check) and wasteful_check(last, nxt):
                     continue
-                probability = max(float(row.get(nxt, uniform_floor)), 1e-300)
-                next_score = -neg_log_score + math.log(probability)
-                heapq.heappush(pq, (-next_score, counter, seq + [nxt]))
-                counter += 1
+
+                if n_tokens >= length or len(pq) >= pq_cap:
+                    continue
+                last = seq[-1]
+                context = tuple(seq[-2:]) if len(seq) >= 2 else last
+                row = trans_weights.get(context)
+                if row is None:
+                    row = trans_weights.get(last, {})
+                for nxt in safe_ops:
+                    if callable(wasteful_check) and wasteful_check(last, nxt):
+                        continue
+                    probability = max(float(row.get(nxt, uniform_floor)), 1e-300)
+                    next_score = -neg_log_score + math.log(probability)
+                    heapq.heappush(pq, (-next_score, counter, seq + [nxt]))
+                    counter += 1
+
+        _expand_best_first(best_first_target)
+
+        # Explore low-probability chains without materializing the full product.
+        # Small spaces are traversed in a seeded random permutation; large
+        # spaces use bounded uniform sampling with replacement. This keeps
+        # exploration deterministic and memory-bounded.
+        if explore_budget > 0 and len(bucket) < bucket_target:
+            pending_exploration = min(explore_budget, bucket_target - len(bucket))
+            operator_count = len(safe_ops)
+            search_space = operator_count ** length
+            if search_space <= 200_000:
+                indices = list(range(search_space))
+                exploration_rng.shuffle(indices)
+                for value in indices:
+                    if exploration_emitted >= pending_exploration or len(bucket) >= bucket_target:
+                        break
+                    remainder_value = value
+                    combo_indices = [0] * length
+                    for pos in range(length - 1, -1, -1):
+                        combo_indices[pos] = remainder_value % operator_count
+                        remainder_value //= operator_count
+                    combo = [safe_ops[index] for index in combo_indices]
+                    if _emit_candidate(combo, bucket):
+                        exploration_emitted += 1
+            else:
+                max_attempts = min(500_000, max(1_000, pending_exploration * 20))
+                for _attempt in range(max_attempts):
+                    if exploration_emitted >= pending_exploration or len(bucket) >= bucket_target:
+                        break
+                    combo = [exploration_rng.choice(safe_ops) for _ in range(length)]
+                    if _emit_candidate(combo, bucket):
+                        exploration_emitted += 1
+
+        # If exploration could not fill its reservation (e.g. because the
+        # valid Cartesian space is small), return those slots to best-first.
+        if len(bucket) < bucket_target and pq:
+            _expand_best_first(bucket_target)
+
+        globals().get("print_info", print)(
+            f"[combo] length={length}: best_first={priority_emitted:,}, "
+            f"exploration={exploration_emitted:,}, "
+            f"exploration_share={exploration_share:.0%}."
+        )
 
         # If this length's model space is exhausted, use remaining eligible
         # synthetic rules to fill only this bucket's unused allocation.
@@ -3667,7 +3881,27 @@ def concentrator_main_processing(args: Any) -> None:
     set_global_flags(args.temp_dir, args.in_memory)
 
     print_section("Parallel Rule File Analysis")
-    sorted_ops, full_rule_counts = analyze_rule_files_parallel(all_fps, args.max_length)
+    if active_mode == 'combo':
+        # Preserve the established 2.9.2 generation path by default. Per-line
+        # token-presence aggregation is only collected when the optional
+        # presence blend is explicitly enabled; this avoids additional worker
+        # aggregation and keeps default output ranking unchanged.
+        try:
+            _presence_mix_requested = float(
+                os.environ.get("CONCENTRATOR_COMBO_PRESENCE_MIX", "0.0")
+            ) > 0.0
+        except (TypeError, ValueError):
+            _presence_mix_requested = False
+        if _presence_mix_requested:
+            sorted_ops, full_rule_counts, operator_presence_counts = analyze_rule_files_parallel(
+                all_fps, args.max_length, include_presence=True
+            )
+        else:
+            sorted_ops, full_rule_counts = analyze_rule_files_parallel(all_fps, args.max_length)
+            operator_presence_counts = None
+    else:
+        sorted_ops, full_rule_counts = analyze_rule_files_parallel(all_fps, args.max_length)
+        operator_presence_counts = None
     if not sorted_ops:
         print_error("No operators found. Exiting.")
         return
@@ -3760,15 +3994,43 @@ def concentrator_main_processing(args: Any) -> None:
         # enumeration, so fall back to the original cartesian-product path.
         MIN_CORPUS_FOR_WEIGHTING = 50
         if not getattr(args, 'combo_uniform', False) and len(full_rule_counts) >= MIN_CORPUS_FOR_WEIGHTING:
-            weighted_pool = build_weighted_combo_pool(sorted_ops, max_pool_size=max(16, min(160, int(os.environ.get('CONCENTRATOR_POOL_SIZE', '96')))))
+            requested_pool_size = max(16, min(160, int(os.environ.get('CONCENTRATOR_POOL_SIZE', '96'))))
+            auto_pool = os.environ.get("CONCENTRATOR_COMBO_AUTO_POOL", "0").strip().lower() not in {"0", "false", "no", "off"}
+            try:
+                pool_headroom = float(os.environ.get("CONCENTRATOR_COMBO_POOL_HEADROOM", "1.35"))
+            except (TypeError, ValueError):
+                pool_headroom = 1.35
+            effective_pool_size = (
+                estimate_adaptive_combo_pool_size(
+                    args.combo_target, combo_min, combo_max, requested_pool_size,
+                    headroom=pool_headroom, min_pool_size=min(16, requested_pool_size),
+                )
+                if auto_pool else requested_pool_size
+            )
+            try:
+                presence_mix = float(os.environ.get("CONCENTRATOR_COMBO_PRESENCE_MIX", "0.0"))
+            except (TypeError, ValueError):
+                presence_mix = 0.0
+            try:
+                exploration_share = float(os.environ.get("CONCENTRATOR_COMBO_EXPLORATION_SHARE", "0.0"))
+            except (TypeError, ValueError):
+                exploration_share = 0.0
             print_info(
                 f"Corpus has {len(full_rule_counts):,} unique rules — "
-                f"using bigram-weighted generation over {len(weighted_pool)} operators."
+                f"using weighted Combinatorial generation over {effective_pool_size} operators "
+                f"(pool cap={requested_pool_size}, auto-size={'on' if auto_pool else 'off'}, "
+                f"presence mix={presence_mix:.0%}, exploration={exploration_share:.0%})."
+            )
+            weighted_pool = build_weighted_combo_pool(
+                sorted_ops, max_pool_size=effective_pool_size,
+                full_rule_counts=full_rule_counts, presence_mix=presence_mix,
+                operator_presence_counts=operator_presence_counts,
             )
             start_w, trans_w = build_operator_bigram_weights(full_rule_counts, weighted_pool)
             generated_set = generate_rules_weighted(
                 weighted_pool, combo_min, combo_max, start_w, trans_w,
                 args.combo_target, gpu_mode=STATE.gpu_mode_enabled,
+                exploration_share=exploration_share,
             )
         else:
             print_info(

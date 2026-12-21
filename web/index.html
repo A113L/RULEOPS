@@ -594,7 +594,13 @@
                   <label class="field"><span>Maximum token length</span><input id="conc_combo_max" type="number" min="1" max="31" value="3"></label>
                 </div>
                 <div class="form-grid three-col concentrator-fields">
-                  <label class="field"><span>Operator pool size</span><input id="conc_combo_pool_size" type="number" min="16" max="160" value="96"><small>Adaptive operator vocabulary (16–160 tokens).</small></label>
+                  <label class="field"><span id="conc_combo_pool_limit_label">Operator pool ceiling</span><input id="conc_combo_pool_size" type="number" min="16" max="160" value="96"><small id="conc_combo_pool_limit_help">Upper safety limit for automatic sizing. The generator chooses the effective pool size below this ceiling when possible (16–160 tokens).</small></label>
+                </div>
+                <div class="toggle-row compact-toggle"><div><b>Auto-size operator pool</b><small>Optional experimental setting. When enabled, calculate a smaller operator pool from Target rules and the selected length range; disabled by default to preserve the established 2.9.2 pool.</small></div><label class="switch"><input type="checkbox" id="conc_combo_auto_pool"><span></span></label></div>
+                <div class="concentrator-info-note" id="conc-combo-pool-estimate" aria-live="polite"><b>Estimated effective pool</b><span>Enter a target and length range to preview the automatically selected number of operators.</span></div>
+                <div class="form-grid three-col concentrator-fields">
+                  <label class="field"><span>Rule-presence weight</span><input id="conc_combo_presence_mix" type="number" min="0" max="1" step="0.05" value="0.00"><small>Optional: blend per-line operator presence with raw occurrence frequency. 0 preserves occurrence-only ranking.</small></label>
+                  <label class="field"><span>Exploration share</span><input id="conc_combo_exploration_share" type="number" min="0" max="0.5" step="0.05" value="0.00"><small>Optional: reserve part of each length budget for lower-probability combinations. 0 preserves best-first generation only.</small></label>
                 </div>
                 <div class="toggle-row compact-toggle"><div><b>CELF-guided iterative generation</b><small>Evaluate each generated set using exact GPU marginal gain and feed the results into the next generation. Uses the existing Ranker BASE wordlist and cracked-target library assets.</small></div><label class="switch"><input type="checkbox" id="conc_combo_celf_enabled"><span></span></label></div>
                 <div id="conc-combo-celf-settings">

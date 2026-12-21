@@ -156,3 +156,59 @@ def test_progress_counts_reset_when_stage_changes():
     assert app.STATE["progress_total"] is None
     assert app.STATE["progress_rate"] is None
     assert app.STATE["progress_rules"] is None
+
+
+def test_shared_log_palette_classifies_severity_across_all_tools():
+    cases = {
+        "[ERROR] OpenCL kernel compilation failed": "error",
+        "[WEB ERROR] Worker crashed": "error",
+        "Traceback (most recent call last):": "error",
+        "[WARN] Falling back to CPU": "warn",
+        "WARNING: memory pressure is high": "warn",
+        "[SECURITY] Storage quota reached": "warn",
+        "[SUCCESS] Output saved": "success",
+        "DONE rulest finished in 25.2s": "success",
+        "[OUT] Written to output.rule": "success",
+        "[WEB] Starting Rule Ranker workflow": "info",
+        "[GPU] NVIDIA device initialized": "info",
+        "[S2] GPU-native chain generation": "info",
+        "[COMBO-CELF] Iteration 2/2": "info",
+        "[LOAD] BASE wordlist": "info",
+        "[MINIMIZE] Preparing candidates": "info",
+        "[CELF PROFILE] upper-bound pass timing": "debug",
+        "[DEBUG] internal diagnostic": "debug",
+        "plain progress text 42/100": "",
+    }
+    for message, expected in cases.items():
+        assert app.classify_log_level(message) == expected, message
+
+
+def test_add_log_persists_shared_severity_level(tmp_path):
+    run_dir = tmp_path / "severity-run"
+    run_dir.mkdir()
+    with app.LOCK:
+        previous = app.STATE.get("run_dir")
+        previous_logs = list(app.STATE.get("logs", []))
+        previous_seq = app.STATE.get("log_seq", 0)
+        app.STATE["run_dir"] = str(run_dir)
+        app.STATE["logs"] = []
+        app.STATE["log_seq"] = 0
+    try:
+        app.add_log("[WARN] GPU fallback requested")
+        assert app.STATE["logs"][-1]["level"] == "warn"
+        assert "[WARN] GPU fallback requested" in (run_dir / "engine.log").read_text(encoding="utf-8")
+    finally:
+        with app.LOCK:
+            app.STATE["run_dir"] = previous
+            app.STATE["logs"] = previous_logs
+            app.STATE["log_seq"] = previous_seq
+
+
+def test_shared_log_palette_is_used_by_the_web_terminal():
+    web = app.WEB
+    js = (web / "app.js").read_text(encoding="utf-8")
+    css = (web / "styles.css").read_text(encoding="utf-8")
+    assert "entry && entry.level" in js
+    assert "['error', 'warn', 'success', 'info', 'debug']" in js
+    for level in ("error", "warn", "success", "info", "debug"):
+        assert f".log-line.{level}" in css

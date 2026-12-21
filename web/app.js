@@ -1097,6 +1097,7 @@ function addLog(entry) {
   const safeEntry = {
     text: String(entry && entry.text != null ? entry.text : ''),
     time: Number(entry && entry.time) || Date.now() / 1000,
+    level: String(entry && entry.level || ''),
   };
   if (!safeEntry.text) return;
   logEntries.push(safeEntry.text);
@@ -1115,11 +1116,12 @@ function addLog(entry) {
 function createLogRow(entry) {
   const row = document.createElement('div');
   row.className = 'log-line';
-  const lower = entry.text.toLowerCase();
-  if (lower.includes('[error]') || lower.includes('error:') || lower.includes('traceback')) row.classList.add('error');
-  else if (lower.includes('[warn]') || lower.includes('warning')) row.classList.add('warn');
-  else if (lower.includes('done') || lower.includes('finished') || lower.includes('[out]')) row.classList.add('success');
-  else if (/\[(?:s[0-3]|seed|celf)\]|stage [0-3s]/i.test(entry.text)) row.classList.add('info');
+  // The backend assigns one semantic severity across all RULEOPS tools.
+  // Keep the allow-list narrow so malformed/untrusted API values cannot add
+  // arbitrary CSS classes; older payloads simply render in the neutral tone.
+  const severity = ['error', 'warn', 'success', 'info', 'debug'].includes(entry.level)
+    ? entry.level : '';
+  if (severity) row.classList.add(severity);
   const time = new Date(entry.time * 1000).toLocaleTimeString([], { hour12: false });
   const stamp = document.createElement('span');
   stamp.className = 'log-time';
@@ -3215,6 +3217,60 @@ async function refreshConcentratorPreview() {
     }
   }
 }
+function updateConcentratorComboPoolHint() {
+  const targetInput = $('conc_combo_target');
+  const minInput = $('conc_combo_min');
+  const maxInput = $('conc_combo_max');
+  const capInput = $('conc_combo_pool_size');
+  const autoInput = $('conc_combo_auto_pool');
+  const label = $('conc_combo_pool_limit_label');
+  const help = $('conc_combo_pool_limit_help');
+  const preview = $('conc-combo-pool-estimate');
+  if (!targetInput || !minInput || !maxInput || !capInput || !autoInput || !preview) return;
+
+  const cap = Number.parseInt(capInput.value, 10);
+  const target = Number.parseInt(targetInput.value, 10);
+  const minLen = Number.parseInt(minInput.value, 10);
+  const maxLen = Number.parseInt(maxInput.value, 10);
+  const autoSize = autoInput.checked;
+  if (label) label.textContent = autoSize ? 'Operator pool ceiling' : 'Fixed operator pool size';
+  if (help) help.textContent = autoSize
+    ? 'Upper safety limit for automatic sizing. The generator chooses the effective pool size below this ceiling when possible (16–160 tokens).'
+    : 'The exact number of operators used when automatic sizing is disabled (16–160 tokens).';
+
+  if (!Number.isInteger(cap) || cap < 16 || cap > 160 || !Number.isInteger(target) || target < 1
+      || !Number.isInteger(minLen) || !Number.isInteger(maxLen) || minLen < 1 || maxLen < minLen) {
+    preview.innerHTML = '<b>Effective pool preview</b><span>Enter a valid target, length range and pool limit to calculate the pool size.</span>';
+    return;
+  }
+  if (!autoSize) {
+    preview.innerHTML = `<b>Effective operator pool</b><span>Automatic sizing is off. The generator will use a fixed pool of ${cap.toLocaleString()} operators.</span>`;
+    return;
+  }
+
+  const required = Math.ceil(target * 1.35);
+  let effective = cap;
+  let reached = false;
+  for (let size = Math.min(16, cap); size <= cap; size += 1) {
+    let capacity = 0;
+    for (let length = minLen; length <= maxLen; length += 1) {
+      capacity += Math.pow(size, length);
+      if (capacity >= required) break;
+    }
+    if (capacity >= required) {
+      effective = size;
+      reached = true;
+      break;
+    }
+  }
+  const capacityAtEffective = Array.from({ length: maxLen - minLen + 1 }, (_, i) => minLen + i)
+    .reduce((sum, length) => sum + Math.pow(effective, length), 0);
+  const note = reached
+    ? `Auto-selected ${effective.toLocaleString()} operators (of ${cap.toLocaleString()} maximum). The estimate includes 35% headroom for invalid, duplicate and filtered combinations.`
+    : `The ceiling of ${cap.toLocaleString()} operators is reached. Estimated search-space capacity (${Math.round(capacityAtEffective).toLocaleString()}) is below the target plus 35% headroom; consider increasing the ceiling or reducing the target.`;
+  preview.innerHTML = `<b>Estimated effective pool: ${effective.toLocaleString()} operators</b><span>${note}</span>`;
+}
+
 function collectConcentratorOptions() {
   if (!(uploadState.concentrator_files || []).length) throw new Error('Upload at least one rule file for Concentrator.');
   const outputBase = valueOf('conc_output_base');
@@ -3234,8 +3290,15 @@ function collectConcentratorOptions() {
     options.combo_min_len = integerOrBlank('conc_combo_min', 'Combinatorial minimum length', 1);
     options.combo_max_len = integerOrBlank('conc_combo_max', 'Combinatorial maximum length', 1);
     if (options.combo_max_len > 31 || options.combo_min_len > options.combo_max_len) throw new Error('Combinatorial length range must satisfy 1 ≤ minimum ≤ maximum ≤ 31.');
-    options.combo_pool_size = integerOrBlank('conc_combo_pool_size', 'Operator pool size', 16);
-    if (options.combo_pool_size > 160) throw new Error('Operator pool size cannot exceed 160.');
+    options.combo_pool_size = integerOrBlank('conc_combo_pool_size', 'Operator pool ceiling', 16);
+    if (options.combo_pool_size > 160) throw new Error('Operator pool ceiling cannot exceed 160.');
+    options.combo_auto_pool = $('conc_combo_auto_pool').checked;
+    const presenceMix = Number($('conc_combo_presence_mix').value);
+    if (!Number.isFinite(presenceMix) || presenceMix < 0 || presenceMix > 1) throw new Error('Rule-presence weight must be between 0 and 1.');
+    options.combo_presence_mix = presenceMix;
+    const explorationShare = Number($('conc_combo_exploration_share').value);
+    if (!Number.isFinite(explorationShare) || explorationShare < 0 || explorationShare > 0.5) throw new Error('Exploration share must be between 0 and 0.50.');
+    options.combo_exploration_share = explorationShare;
     options.combo_celf_enabled = $('conc_combo_celf_enabled').checked;
     if (options.combo_celf_enabled) {
       if (!uploadState.ranker_wordlist || !uploadState.ranker_cracked) {
@@ -3441,6 +3504,12 @@ function initializeApp() {
   $('start-concentrator-run').addEventListener('click', startConcentratorRun);
   $('concentrator-cancel').addEventListener('click', cancelConcentratorRun);
   $('conc-preview-refresh').addEventListener('click', refreshConcentratorPreview);
+  ['conc_combo_target', 'conc_combo_min', 'conc_combo_max', 'conc_combo_pool_size', 'conc_combo_auto_pool'].forEach(id => {
+    const control = $(id);
+    if (control) control.addEventListener('input', updateConcentratorComboPoolHint);
+    if (control && id === 'conc_combo_auto_pool') control.addEventListener('change', updateConcentratorComboPoolHint);
+  });
+  updateConcentratorComboPoolHint();
   $('conc_max_length').addEventListener('change', () => { if ((uploadState.concentrator_files || []).length) refreshConcentratorPreview(); });
   $('rulestripper-start').addEventListener('click', () => startUtilityRun('rulestripper'));
   $('rulestripper-cancel').addEventListener('click', () => cancelUtilityRun('rulestripper'));

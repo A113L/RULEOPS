@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import json
 import os
 import subprocess
@@ -13,27 +14,55 @@ from pathlib import Path
 def _stream(label: str, command: list[str], env: dict[str, str], root: Path) -> int:
     print(f"[COMBO-CELF] {label}", flush=True)
     print("[COMBO-CELF] CMD: " + " ".join(command), flush=True)
+    # Deliberately NOT opened in text mode (no text=/encoding=/universal
+    # newlines). subprocess.Popen's text mode always decodes through an
+    # io.TextIOWrapper with newline=None, which silently translates every
+    # bare '\r' into '\n' on read -- there is no Popen kwarg to turn that
+    # off. That matters here: concentrator/CELF progress bars redraw in
+    # place using a bare '\r' (no trailing '\n'), possibly several times a
+    # second for the full duration of a long run. app.py's run_worker(),
+    # which is the process that actually reads *this* script's stdout and
+    # feeds the web UI, deliberately throttles bare-CR frames to one log
+    # entry every couple of seconds -- but it can only recognize them as
+    # bare-CR if they still *are* bare-CR by the time they get there. If
+    # this relay already turned them into ordinary '\n'-terminated lines,
+    # every single redraw becomes its own permanent, unthrottled log entry:
+    # STATE["logs"]/engine.log balloon with tens of thousands of lines over
+    # a multi-minute run, and the browser (which renders queued log lines
+    # in small bounded batches) keeps visibly draining that backlog for a
+    # long time after the underlying process has already exited -- which
+    # looks exactly like "the program finished but the UI keeps flooding".
+    # Reading raw bytes and decoding them ourselves, without any line
+    # splitting at all, passes '\r' and '\n' through unchanged so the
+    # throttling in run_worker keeps working the way it does for every
+    # other tool.
     process = subprocess.Popen(
         command,
         cwd=str(root),
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
+        bufsize=0,
     )
     assert process.stdout is not None
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     try:
-        for line in process.stdout:
-            print(line, end="", flush=True)
+        while True:
+            chunk = process.stdout.read(4096)
+            if not chunk:
+                break
+            sys.stdout.write(decoder.decode(chunk))
+            sys.stdout.flush()
     except KeyboardInterrupt:
         try:
             process.terminate()
         except OSError:
             pass
         raise
+    tail = decoder.decode(b"", final=True)
+    if tail:
+        sys.stdout.write(tail)
+        sys.stdout.flush()
     return process.wait()
 
 
@@ -94,6 +123,10 @@ def main(argv=None) -> int:
     child_env["PYTHONUTF8"] = "1"
     child_env["CONCENTRATOR_POOL_SIZE"] = str(pool_size)
     child_env["CONCENTRATOR_CELF_VALUE_MIX"] = str(value_mix)
+    child_env["CONCENTRATOR_COMBO_AUTO_POOL"] = "1" if spec.get("combo_auto_pool", False) else "0"
+    child_env["CONCENTRATOR_COMBO_PRESENCE_MIX"] = str(spec.get("combo_presence_mix", 0.0))
+    child_env["CONCENTRATOR_COMBO_EXPLORATION_SHARE"] = str(spec.get("combo_exploration_share", 0.0))
+    child_env["CONCENTRATOR_COMBO_POOL_HEADROOM"] = "1.35"
 
     for iteration in range(1, iterations + 1):
         print(f"[COMBO-CELF] ===== Iteration {iteration}/{iterations} =====", flush=True)

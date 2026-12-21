@@ -3111,6 +3111,65 @@ def clean_terminal_text(line: str) -> str:
     return clean.strip()
 
 
+def classify_log_level(line: str) -> str:
+    """Classify console output consistently for the shared web terminal.
+
+    All RULEOPS tools stream through ``add_log``. Prefer explicit severity
+    prefixes, then fall back to common unprefixed CLI messages. Unknown lines
+    stay neutral so ordinary data/progress output is not over-coloured.
+    """
+    text = clean_terminal_text(line)
+    if not text:
+        return ""
+    upper = text.upper()
+    match = re.match(r"^\s*\[([^\]]{1,40})\]", upper)
+    tag = re.sub(r"\s+", " ", match.group(1).strip()) if match else ""
+
+    # Highest priority: explicit failure signals, including wrapped WEB tags.
+    if (
+        tag in {"ERROR", "WEB ERROR", "FATAL", "CRITICAL", "FAIL", "FAILED"}
+        or re.match(r"^(?:TRACEBACK(?: \(MOST RECENT CALL LAST\))?|EXCEPTION|FATAL|CRITICAL|FAILED?)(?:\b|:)", upper)
+        or re.search(r"\b(?:TRACEBACK|FATAL ERROR|ERROR|FAILURE)\s*:", upper)
+    ):
+        return "error"
+
+    if (
+        tag in {"WARN", "WARNING", "SECURITY"}
+        or re.match(r"^(?:WARN(?:ING)?|CAUTION)(?:\b|:)", upper)
+        or re.search(r"\bWARNING:", upper)
+    ):
+        return "warn"
+
+    if (
+        tag in {"SUCCESS", "DONE", "OUT", "PASS", "COMPLETE", "COMPLETED"}
+        or re.match(r"^(?:DONE|COMPLETED|SUCCESSFULLY FINISHED|FINISHED IN)(?:\b|:)", upper)
+        or re.search(r"\b(?:SUCCESSFULLY SAVED|OUTPUT WRITTEN|RULES WRITTEN):?\b", upper)
+    ):
+        return "success"
+
+    if "DEBUG" in tag or "PROFILE" in tag or tag in {"DBG", "TRACE"}:
+        return "debug"
+
+    # Informational namespaces emitted by every major RULEOPS component.
+    info_tags = {
+        "INFO", "WEB", "GPU", "A-STRING", "A-STRING GPU GEN", "BLOOM",
+        "CARTESIAN", "CELF", "CELF AUTO", "CELF GPU", "CELF GPU DISPATCH",
+        "CELF SEED", "COMBO-CELF", "COMBO", "MARKOV", "CONFIG", "DATES",
+        "EXTERNAL", "IN", "LOAD", "MEMORY", "MIN", "MINIMIZE", "MP",
+        "MULTI-GPU", "OPTIONS", "PIPELINE", "POLICY", "PRB", "SEED",
+        "SEED-A", "S0", "S1", "S2", "P0", "SELECT", "STAGE", "STAGE 2",
+        "STAGE S", "TOPN", "VRAM PREFLIGHT", "HASHCAT CLEANUP",
+        "CONCENTRATOR", "RANKER", "RULEST", "RULESTRIPPER", "AETHER",
+    }
+    if tag in info_tags or tag.startswith(("STAGE ", "A-STRING ")):
+        return "info"
+
+    # Common success messages from tools that predate stable severity tags.
+    if re.match(r"^(?:DONE\b|COMPLETED\b|FINISHED\b|SUCCESS\b)", upper):
+        return "success"
+    return ""
+
+
 def detect_active_stage(line: str):
     """Return a phase only for real activity markers, never startup option summaries."""
     text = clean_terminal_text(line)
@@ -3201,7 +3260,10 @@ def add_log(line: str):
     with LOCK:
         STATE["log_seq"] += 1
         event_time = time.time()
-        STATE["logs"].append({"id": STATE["log_seq"], "text": clean, "time": event_time})
+        STATE["logs"].append({
+            "id": STATE["log_seq"], "text": clean, "time": event_time,
+            "level": classify_log_level(clean),
+        })
         if len(STATE["logs"]) > 12000:
             STATE["logs"] = STATE["logs"][-10000:]
         run_dir = STATE.get("run_dir")
@@ -3653,6 +3715,18 @@ def build_ranker_command(mode: str, options: dict, run_dir: Path):
     return cmd, output_name
 
 
+def _concentrator_combo_tuning(options: dict) -> dict:
+    """Validate and normalize adaptive Combo-generation controls."""
+    auto_pool = options.get("combo_auto_pool", False)
+    if not isinstance(auto_pool, bool):
+        raise ValueError("Auto-size operator pool must be a boolean setting.")
+    return {
+        "auto_pool": auto_pool,
+        "presence_mix": _float_option(options, "combo_presence_mix", 0.0, 0.0, 1.0),
+        "exploration_share": _float_option(options, "combo_exploration_share", 0.0, 0.0, 0.50),
+    }
+
+
 def _build_concentrator_celf_workflow_command(
     concentrator_command: list[str],
     output_name: str,
@@ -3668,6 +3742,7 @@ def _build_concentrator_celf_workflow_command(
     budget = _int_option(options, "combo_celf_budget", 5000, 1, 100000)
     pool_size = _int_option(options, "combo_pool_size", 96, 16, 160)
     value_mix = _float_option(options, "combo_celf_value_mix", 0.25, 0.0, 0.60)
+    combo_tuning = _concentrator_combo_tuning(options)
     candidate_count = _int_option(options, "combo_target", 100000, 1, 2000000)
 
     base_stem = Path(output_name).stem
@@ -3687,6 +3762,9 @@ def _build_concentrator_celf_workflow_command(
         "candidates": candidate_count,
         "pool_size": pool_size,
         "value_mix": value_mix,
+        "combo_auto_pool": combo_tuning["auto_pool"],
+        "combo_presence_mix": combo_tuning["presence_mix"],
+        "combo_exploration_share": combo_tuning["exploration_share"],
         "final_output_name": final_output_name,
     }
     spec_tmp.write_text(json.dumps(payload, ensure_ascii=True, indent=2) + "\n", encoding="utf-8")
@@ -3738,6 +3816,7 @@ def build_concentrator_command(mode: str, options: dict, run_dir: Path):
             cmd.append("-s")
         output_name = f"{output_base_name}_extracted.rule"
     elif mode == "combo":
+        _concentrator_combo_tuning(options)
         minimum = _int_option(options, "combo_min_len", 1, 1, 31)
         maximum = _int_option(options, "combo_max_len", 3, 1, 31)
         if minimum > maximum:
@@ -6079,8 +6158,12 @@ class Handler(BaseHTTPRequestHandler):
             add_log("[WEB] " + " ".join(cmd[3:]))
         concentrator_env = None
         if mode == "combo":
+            combo_tuning = _concentrator_combo_tuning(options)
             concentrator_env = {
                 "CONCENTRATOR_POOL_SIZE": str(_int_option(options, "combo_pool_size", 96, 16, 160)),
+                "CONCENTRATOR_COMBO_AUTO_POOL": "1" if combo_tuning["auto_pool"] else "0",
+                "CONCENTRATOR_COMBO_PRESENCE_MIX": str(combo_tuning["presence_mix"]),
+                "CONCENTRATOR_COMBO_EXPLORATION_SHARE": str(combo_tuning["exploration_share"]),
                 "CONCENTRATOR_CELF_FEEDBACK": None,
                 "CONCENTRATOR_CELF_VALUE_MIX": None,
             }

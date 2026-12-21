@@ -50,3 +50,41 @@ The rule source picker accepts multi-selected individual rule files. To import a
 CELF BASE and cracked-target selectors show the currently selected filename and size directly in the Combinatorial panel. At the end of a Concentrator job, the current temporary rule collection and Ranker wordlist/target selections are cleared from the page and server upload staging area. Persistent library assets are not deleted and remain selectable for subsequent runs.
 
 The web terminal defaults to non-wrapped lines so long Combo/CELF messages can be read with horizontal scrolling. The browser queues log rows and appends a small batch every 500 ms (20 rows per flush), caps the visible DOM at 800 rows, and retains up to 20,000 recent text entries for the export action. The API ring buffer keeps up to 12,000 entries before trimming to 10,000. The server's `engine.log` continues to write each cleaned full line independently of the visible terminal cap. If an extreme burst exceeds the browser's pending-queue cap, the terminal shows a dropped-pending-events note; consult the run's `engine.log` for the full persisted stream.
+
+## Adaptive operator pool and exploration (RULEOPS 2.9.2 maintenance update)
+
+The weighted Combinatorial path includes three optional ideas from the original
+Concentrator generator while retaining its established 2.9.2 defaults, bigram /
+trigram model, CELF feedback, Hashcat validation and wasteful-adjacency filters.
+The optional controls are **disabled by default** so a normal run keeps the
+previous operator-pool size, occurrence ranking and best-first output policy.
+Enable them individually and benchmark against the same target set before
+making them standard for a corpus.
+
+- **Adaptive pool sizing:** when `Auto-size operator pool` is enabled, the
+  selected vocabulary is the smallest size `k` for which
+  `sum(k ** length)` across the requested length range reaches
+  `target * 1.35`. The UI's `Operator pool size` is a hard ceiling, not the
+  effective size. The estimate has a minimum of 16 operators and is only a
+  search-space estimate; validation, duplicate removal and pruning can still
+  reduce the final output. Disabled by default; when disabled, the configured
+  pool size (96 by default) is used as before.
+- **Rule-presence weighting:** operator ranking can blend raw token occurrence
+  frequency with per-source-line token presence.
+  `CONCENTRATOR_COMBO_PRESENCE_MIX` controls the presence share (0–1, default
+  `0.0`, disabled). A source line contributes one presence count per token,
+  even when that token repeats several times on the line; duplicate copies of
+  a rule count as separate source lines. Presence counts are collected during
+  the initial parallel file scan only when this option is enabled.
+- **Uniform exploration:** `CONCENTRATOR_COMBO_EXPLORATION_SHARE` reserves a
+  portion of each length bucket for uniformly sampled operator chains (0–0.50,
+  default `0.0`, disabled). Smaller Cartesian spaces are visited in a seeded
+  random permutation; larger spaces use bounded sampling. Every explored
+  chain still passes the same token round-trip, syntax, banned-operator and
+  wasteful-pair checks. If exploration cannot fill its reservation, remaining
+  slots return to best-first generation. The default seed is `42` and can be
+  changed with `CONCENTRATOR_COMBO_EXPLORATION_SEED`.
+
+The web UI exposes all three controls as opt-in experiments. In CELF-guided
+mode the workflow passes these settings to every Combo iteration. No project
+version change is made; the project version remains `2.9.2`.

@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="682" viewBox="0 0 2048 682">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1016"/>
+      <stop offset="0.52" stop-color="#111720"/>
+      <stop offset="1" stop-color="#0b1218"/>
+    </linearGradient>
+    <radialGradient id="glowLeft" cx="0.18" cy="0.48" r="0.55">
+      <stop offset="0" stop-color="#405633" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#405633" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowRight" cx="0.88" cy="0.5" r="0.48">
+      <stop offset="0" stop-color="#b8f36b" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#b8f36b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="lime" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d4ff91"/>
+      <stop offset="0.5" stop-color="#b8f36b"/>
+      <stop offset="1" stop-color="#8fc94b"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#17212a" stop-opacity="0.97"/>
+      <stop offset="1" stop-color="#101820" stop-opacity="0.97"/>
+    </linearGradient>
+    <pattern id="grid" width="46" height="46" patternUnits="userSpaceOnUse">
+      <path d="M46 0H0V46" fill="none" stroke="#9dbb7a" stroke-opacity="0.055" stroke-width="1"/>
+    </pattern>
+    <filter id="softGlow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="9" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12" result="blur"/>
+      <feOffset dy="8" result="offset"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.36"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <!-- Background and restrained technical texture -->
+  <rect width="2048" height="682" fill="url(#bg)"/>
+  <rect width="2048" height="682" fill="url(#glowLeft)"/>
+  <rect width="2048" height="682" fill="url(#glowRight)"/>
+  <rect width="2048" height="682" fill="url(#grid)"/>
+  <path d="M0 95H430l55 55h180M0 570h365l48-48h130M2048 116h-210l-44 44h-120M2048 570h-315l-55 55h-155"
+        fill="none" stroke="#64824b" stroke-opacity="0.24" stroke-width="2"/>
+  <path d="M0 106H418l55 55h165M0 581h354l48-48h132M2048 127h-198l-44 44h-126M2048 581h-303l-55 55h-154"
+        fill="none" stroke="#b8f36b" stroke-opacity="0.14" stroke-width="1.5"/>
+  <circle cx="480" cy="151" r="3" fill="#b8f36b" opacity="0.55"/>
+  <circle cx="402" cy="533" r="3" fill="#b8f36b" opacity="0.55"/>
+  <circle cx="1806" cy="171" r="3" fill="#b8f36b" opacity="0.55"/>
+  <circle cx="1690" cy="625" r="3" fill="#b8f36b" opacity="0.55"/>
+
+  <!-- Rulest mark: exact geometry and palette from the repository favicon -->
+  <g transform="translate(95 168) scale(6.0)" filter="url(#shadow)">
+    <rect x="1" y="1" width="46" height="46" rx="12" fill="#111720" stroke="#405633" stroke-width="1.15"/>
+    <path d="M19 10 14.5 37 M31 10 26.5 37 M9 19h30 M7.5 29h30" fill="none"
+          stroke="url(#lime)" stroke-width="3.4" stroke-linecap="round" filter="url(#softGlow)"/>
+    <circle cx="37" cy="34" r="3.2" fill="#b8f36b" filter="url(#softGlow)"/>
+  </g>
+  <text x="240" y="526" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="23" font-weight="700" letter-spacing="7" fill="#a8c987">RULEST</text>
+  <path d="M155 550H325" stroke="#405633" stroke-width="2"/>
+
+  <!-- Main identity -->
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="520" y="278" font-size="130" font-weight="800" letter-spacing="-5" fill="#e5eadf">RULE<tspan fill="url(#lime)">OPS</tspan></text>
+    <rect x="526" y="312" width="80" height="5" rx="2.5" fill="url(#lime)"/>
+    <text x="627" y="326" font-size="22" font-weight="600" letter-spacing="4.5" fill="#aebba4">GPU-ACCELERATED HASHCAT RULE TOOLCHAIN</text>
+    <text x="526" y="382" font-size="19" letter-spacing="3.2" fill="#83947a">GENERATE  /  ANALYZE  /  RANK  /  OPTIMIZE</text>
+  </g>
+
+  <!-- Toolchain tiles -->
+  <g font-family="Arial, Helvetica, sans-serif" filter="url(#shadow)">
+    <g transform="translate(520 430)">
+      <rect width="140" height="96" rx="12" fill="#131d24" stroke="#405633" stroke-width="1.5"/>
+      <path d="M22 30h26M35 17v26M22 17l26 26M48 17 22 43" stroke="#b8f36b" stroke-width="2" opacity="0.9"/>
+      <text x="70" y="68" font-size="17" font-weight="700" text-anchor="middle" fill="#e3eadc">RULEST</text>
+    </g>
+    <g transform="translate(674 430)">
+      <rect width="140" height="96" rx="12" fill="#131d24" stroke="#405633" stroke-width="1.5"/>
+      <path d="M22 40l13-23 13 23M35 17v29M22 40h26" fill="none" stroke="#b8f36b" stroke-width="2.4" stroke-linejoin="round"/>
+      <text x="70" y="68" font-size="17" font-weight="700" text-anchor="middle" fill="#e3eadc">RANKER</text>
+    </g>
+    <g transform="translate(828 430)">
+      <rect width="140" height="96" rx="12" fill="#131d24" stroke="#405633" stroke-width="1.5"/>
+      <path d="M23 43V31h9v12M36 43V22h9v21M49 43V14h9v29" fill="none" stroke="#b8f36b" stroke-width="3" stroke-linecap="round"/>
+      <text x="70" y="68" font-size="17" font-weight="700" text-anchor="middle" fill="#e3eadc">AETHER</text>
+    </g>
+    <g transform="translate(982 430)">
+      <rect width="160" height="96" rx="12" fill="#131d24" stroke="#405633" stroke-width="1.5"/>
+      <circle cx="37" cy="28" r="8" fill="none" stroke="#b8f36b" stroke-width="2"/>
+      <circle cx="58" cy="28" r="8" fill="none" stroke="#b8f36b" stroke-width="2"/>
+      <path d="M27 44h41M47 36v8" stroke="#b8f36b" stroke-width="2"/>
+      <text x="80" y="68" font-size="16" font-weight="700" text-anchor="middle" fill="#e3eadc">CONCENTRATOR</text>
+    </g>
+    <g transform="translate(1156 430)">
+      <rect width="140" height="96" rx="12" fill="#131d24" stroke="#405633" stroke-width="1.5"/>
+      <path d="M22 20h36M22 29h29M22 38h22" stroke="#b8f36b" stroke-width="2.6" stroke-linecap="round"/>
+      <text x="70" y="68" font-size="17" font-weight="700" text-anchor="middle" fill="#e3eadc">MINIMIZER</text>
+    </g>
+    <g transform="translate(1310 430)">
+      <rect width="140" height="96" rx="12" fill="#131d24" stroke="#405633" stroke-width="1.5"/>
+      <path d="M22 22l13 0 0 12-13 0zM40 22h18M40 34h18M22 42h36" fill="none" stroke="#b8f36b" stroke-width="2"/>
+      <text x="70" y="68" font-size="14" font-weight="700" text-anchor="middle" fill="#e3eadc">RULESTRIPPER</text>
+    </g>
+  </g>
+
+  <!-- Terminal / pipeline panel -->
+  <g transform="translate(1492 142)" filter="url(#shadow)" font-family="Arial, Helvetica, sans-serif">
+    <rect width="465" height="410" rx="20" fill="url(#panel)" stroke="#405633" stroke-width="2"/>
+    <path d="M0 60H465" stroke="#405633" stroke-width="1.5"/>
+    <circle cx="29" cy="30" r="6" fill="#b8f36b"/>
+    <circle cx="51" cy="30" r="6" fill="#718d50"/>
+    <circle cx="73" cy="30" r="6" fill="#405633"/>
+    <text x="105" y="37" font-size="16" font-weight="700" letter-spacing="3" fill="#9eb38b">RULEOPS / PIPELINE</text>
+    <text x="35" y="104" font-size="16" letter-spacing="2" fill="#778c6d">CORE WORKFLOW</text>
+    <g font-family="monospace" font-size="20">
+      <text x="36" y="151" fill="#b8f36b">01</text><text x="80" y="151" fill="#e0e8d9">GENERATE</text><text x="310" y="151" fill="#8fa37e">RULEST</text>
+      <text x="36" y="199" fill="#b8f36b">02</text><text x="80" y="199" fill="#e0e8d9">ANALYZE</text><text x="310" y="199" fill="#8fa37e">RANKER</text>
+      <text x="36" y="247" fill="#b8f36b">03</text><text x="80" y="247" fill="#e0e8d9">BENCHMARK</text><text x="310" y="247" fill="#8fa37e">AETHER</text>
+      <text x="36" y="295" fill="#b8f36b">04</text><text x="80" y="295" fill="#e0e8d9">CURATE</text><text x="310" y="295" fill="#8fa37e">TOOLS</text>
+    </g>
+    <path d="M35 329H430" stroke="#405633" stroke-width="1.2"/>
+    <text x="36" y="366" font-size="15" letter-spacing="2.2" fill="#b8f36b">POWER  •  FLEXIBILITY  •  PERFORMANCE</text>
+  </g>
+
+  <!-- Footer baseline -->
+  <path d="M520 584H1450" stroke="#405633" stroke-width="1.5"/>
+  <text x="520" y="622" font-family="Arial, Helvetica, sans-serif" font-size="16" letter-spacing="4" fill="#73866a">ONE WORKBENCH  /  MULTIPLE SPECIALIZED TOOLS  /  GPU FIRST</text>
+  <text x="1955" y="625" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="15" letter-spacing="3" fill="#718568">A113L</text>
+</svg>

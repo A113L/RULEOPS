@@ -4,13 +4,10 @@
 
 **A GPU-accelerated toolchain for generating, ranking, and optimizing Hashcat password-cracking rules.**
 
-<a href="https://a113l.github.io/RULEOPS/">
-    <img src="web/favicon.svg" alt="RULEOPS" width="120">
-</a>
-
 ---
 
-<img src="docs/assets/GPU RuleOps Sticker Collection.png" width="850" alt="RuleOps GPU collection">
+<a href="https://a113l.github.io/RULEOPS/">
+ <img src="docs/assets/ruleops-rulest-banner.svg" width="1000" alt="RuleOps GPU collection">
 
 **Rulest · Ranker · Aether · Minimizer · Concentrator**
 

@@ -553,20 +553,24 @@
 
 
         <section class="panel concentrator-input-panel">
-          <div class="panel-heading"><div><span class="section-index">01</span><h2>Rule sources</h2><p>Add individual Hashcat rule files or queue several folders. Folder imports include nested directories; unsupported file extensions are skipped.</p></div><span class="required-pill">1–512 FILES</span></div>
+          <div class="panel-heading"><div><span class="section-index">01</span><h2>Rule sources</h2><p>Add individual Hashcat rule files or select multiple subfolders from one parent directory. Nested folders are included; unsupported extensions are skipped.</p></div><span class="required-pill">1–512 FILES</span></div>
           <div class="upload-card" data-upload="concentrator_files">
             <div class="upload-head"><div class="file-icon rules-icon">R</div><div><h3>Ruleset collection</h3><small>.rule, .rules, .txt, .lst, .hr, .hashcat</small></div><span class="required-star">*</span></div>
             <div class="concentrator-folder-row">
-              <div><b>Add one or more folders</b><small>Click Add folder, select the directory itself, then confirm with “Select Folder” (not “Open”). Repeat to queue more folders; nested directories are included and unsupported extensions are skipped.</small></div>
+              <div><b>Select multiple subfolders</b><small>Your browser can only open ONE folder in its own picker window — that is a browser limitation, not a bug, so every other folder will appear greyed out there. Pick the single PARENT folder that contains all the folders you need; RULEOPS will then list its immediate subfolders below as checkboxes, where you can tick any combination and upload them together. Nested files and rule files stored directly in the parent folder are supported.</small></div>
               <div class="concentrator-folder-controls">
-                <button class="secondary-upload folder-add-primary" id="concentrator-folder-picker" type="button">＋ Add folder</button>
-                <button class="secondary-upload" id="concentrator-folder-upload" type="button" disabled>Upload 0 folders</button>
+                <button class="secondary-upload folder-add-primary" id="concentrator-folder-picker" type="button">＋ Choose parent folder</button>
+                <button class="secondary-upload" id="concentrator-folder-upload" type="button" disabled>Upload 0 selected folders</button>
                 <button class="secondary-upload" id="concentrator-folder-clear" type="button" disabled>Clear</button>
               </div>
-              <input id="concentrator_files-folder" class="concentrator-folder-fallback" type="file" webkitdirectory directory multiple accept=".rule,.rules,.hr,.hashcat,.txt,.lst,text/plain" aria-label="Choose a folder of rule files">
+              <input id="concentrator_files-folder" class="concentrator-folder-input" type="file" webkitdirectory directory multiple accept=".rule,.rules,.hr,.hashcat,.txt,.lst,text/plain" aria-label="Choose a parent folder containing rule folders">
             </div>
-            <div id="concentrator-folder-queue" class="concentrator-folder-queue" aria-live="polite"><small>No folders queued. Add folders one by one; they will be uploaded together.</small></div>
-            <label class="drop-zone" for="concentrator_files-file"><span class="upload-cloud">↑</span><strong>Choose individual rule files <em>or drop rule files and folders here</em></strong><small>Individual files · 40 GiB combined limit. To queue folders, use “Add folder” above as many times as needed.</small><input id="concentrator_files-file" type="file" multiple accept=".rule,.rules,.hr,.hashcat,.txt,.lst,text/plain"></label>
+            <div class="concentrator-folder-selection-toolbar">
+              <small>Choose which subfolders to include</small>
+              <div><button class="small-ghost" id="concentrator-folder-select-all" type="button" disabled>Select all</button><button class="small-ghost" id="concentrator-folder-select-none" type="button" disabled>Deselect all</button></div>
+            </div>
+            <div id="concentrator-folder-queue" class="concentrator-folder-queue" aria-live="polite"><small>No parent folder selected. Choose a parent folder to list its subfolders.</small></div>
+            <label class="drop-zone" for="concentrator_files-file"><span class="upload-cloud">↑</span><strong>Choose individual rule files <em>or drop rule files and folders here</em></strong><small>Individual files · 40 GiB combined limit. To upload several folders, choose a parent folder above and select its subfolders.</small><input id="concentrator_files-file" type="file" multiple accept=".rule,.rules,.hr,.hashcat,.txt,.lst,text/plain"></label>
             <div class="file-state" id="concentrator_files-state"><span class="file-state-dot"></span><span>No rules files selected</span></div>
             <div class="upload-progress"><span id="concentrator_files-progress"></span></div>
             <div class="library-pick"><label for="library-concentrator_files">Reuse saved rules</label><select id="library-concentrator_files" data-library-field="concentrator_files"><option value="">Add saved rule file…</option></select></div>
@@ -575,7 +579,7 @@
             <div class="concentrator-preview-copy"><span class="preview-kicker">EXTRACT PREVIEW</span><strong id="conc-preview-unique-count">—</strong><small id="conc-preview-detail">Add rule files or one or more folders to count unique valid rules after deduplication.</small></div>
             <button class="small-ghost" id="conc-preview-refresh" type="button">↻ Count rules</button>
           </div>
-          <div class="ranker-input-note">Uploaded rule files are saved in the reusable rules library. Folders can be queued one at a time and uploaded together. Nested folders are scanned; files with unsupported extensions are ignored. Original local files are never modified.</div>
+          <div class="ranker-input-note">Uploaded rule files are saved in the reusable rules library. Select several subfolders from one parent directory and upload them together. Nested folders are scanned; unsupported extensions are ignored. Original local files are never modified.</div>
         </section>
 
         <div class="concentrator-layout">

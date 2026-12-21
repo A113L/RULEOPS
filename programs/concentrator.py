@@ -1459,11 +1459,59 @@ def find_min_operators_for_target(
     return [op for op, _ in safe_operators[:n]]
 
 
+# ---------------------------------------------------------------------------
+# WASTEFUL-ADJACENCY PRUNING  (v3.6 — combinatorial quality improvement)
+# ---------------------------------------------------------------------------
+# A cartesian product over a flat operator pool happily builds chains that
+# are syntactically valid but functionally pointless, wasting search space,
+# CPU time and — downstream — GPU cracking cycles on a rule that behaves
+# identically to a shorter one already in the set (or to ':' itself).
+# These are cheap, provably-safe prunes: skip only operator *pairs* that are
+# always redundant back-to-back, for every input word, regardless of args:
+#   • idempotent/involutive single-char ops repeated immediately
+#       l l, u u, c c, C C, t t, r r, k k, K K  → second application is a no-op
+#   • self-inverting structural pairs
+#       { }, } {   (rotate one way then the other cancels)
+#   • ':' (no-op) anywhere except as the sole token — it never changes the
+#     word, so a chain slot spent on it is always strictly worse than
+#     spending it on literally any other operator
+# This does NOT attempt full semantic dedup (that remains the job of
+# functional_minimization, which also catches non-adjacent/longer-range
+# redundancy) — it only removes the cheap, unconditionally-wasteful adjacent
+# pairs *before* a candidate string is even built, shrinking the raw search
+# space instead of filtering it after the fact.
+_IDEMPOTENT_SELF_CANCEL: Set[str] = frozenset({'l', 'u', 'c', 'C', 't', 'r', 'k', 'K'})
+_CANCELLING_ADJACENT_PAIRS: Set[Tuple[str, str]] = frozenset({('{', '}'), ('}', '{')})
+
+
+def _is_wasteful_adjacent_token_pair(prev_token: str, next_token: str) -> bool:
+    """True if *next_token* immediately after *prev_token* is provably a no-op
+    or self-cancelling, for every possible input word."""
+    p, n = prev_token[0], next_token[0]
+    if p == ':' or n == ':':
+        return True
+    if p == n and p in _IDEMPOTENT_SELF_CANCEL:
+        return True
+    if (p, n) in _CANCELLING_ADJACENT_PAIRS:
+        return True
+    return False
+
+
 def _generate_for_length(args: Tuple) -> Set[str]:
     top_ops, length, gpu_mode = args
     generated: Set[str] = set()
     invalid_concat = 0
+    pruned_wasteful = 0
     for combo in itertools.product(top_ops, repeat=length):
+        # Cheap pre-filter before any string join/validation: drop chains
+        # containing a provably wasteful adjacent pair anywhere, not just at
+        # the tail, since itertools.product enumerates every position anyway.
+        if length > 1 and any(
+            _is_wasteful_adjacent_token_pair(combo[i], combo[i + 1])
+            for i in range(length - 1)
+        ):
+            pruned_wasteful += 1
+            continue
         rule = ''.join(combo)
         # Paranoia check: never emit a rule with a banned operator
         if _has_banned_op(rule):
@@ -1485,31 +1533,10 @@ def _generate_for_length(args: Tuple) -> Set[str]:
     return generated
 
 
-def generate_rules_parallel(
-    top_operators: List[str],
-    min_len:       int,
-    max_len:       int,
-    gpu_mode:      bool = False,
-) -> Set[str]:
-    if not memory_intensive_operation_warning("combinatorial generation"):
-        return set()
-    # Extra safety: strip any banned operator that might have sneaked in
-    safe_ops = [op for op in top_operators if op not in NEVER_PRODUCE_OPS]
-    lengths  = list(range(min_len, max_len + 1))
-    tasks    = [(safe_ops, ln, gpu_mode) for ln in lengths]
-    n_procs  = min(os.cpu_count() or 1, len(lengths))
-    print_info(
-        f"Generating rules of length {min_len}–{max_len} "
-        f"using {len(safe_ops)} operators, {n_procs} processes..."
-    )
-    with multiprocessing.Pool(processes=n_procs) as pool:
-        sets = pool.map(_generate_for_length, tasks)
-    generated = set().union(*sets)
-
-    # ── v3.5: inject synthetic crack-focused rules directly ──────────────────
-    # The cartesian product may not reach all high-value patterns (budget limit,
-    # length constraints).  Explicitly adding the synthetic corpus guarantees
-    # the most effective real-world mutations are always in the output set.
+def _inject_synthetic_corpus(generated: Set[str], min_len: int, max_len: int) -> Set[str]:
+    """Shared helper: add build_crack_synthetic_corpus() rules that fit the
+    requested length range into *generated* (used by both the uniform and
+    the bigram-weighted combinatorial generators)."""
     synthetic = build_crack_synthetic_corpus()
     n_before  = len(generated)
     for rule in synthetic:
@@ -1526,8 +1553,199 @@ def generate_rules_parallel(
     n_injected = len(generated) - n_before
     if n_injected:
         print_info(f"[crack-corpus] Injected {n_injected:,} synthetic crack rules into combo output.")
+    return generated
+
+
+def generate_rules_parallel(
+    top_operators: List[str],
+    min_len:       int,
+    max_len:       int,
+    gpu_mode:      bool = False,
+) -> Set[str]:
+    if not memory_intensive_operation_warning("combinatorial generation"):
+        return set()
+    # Extra safety: strip any banned operator that might have sneaked in
+    safe_ops = [op for op in top_operators if op not in NEVER_PRODUCE_OPS]
+    lengths  = list(range(min_len, max_len + 1))
+    tasks    = [(safe_ops, ln, gpu_mode) for ln in lengths]
+    n_procs  = min(os.cpu_count() or 1, len(lengths))
+    print_info(
+        f"Generating rules of length {min_len}–{max_len} "
+        f"using {len(safe_ops)} operators, {n_procs} processes "
+        f"(wasteful-adjacency pruning enabled)..."
+    )
+    with multiprocessing.Pool(processes=n_procs) as pool:
+        sets = pool.map(_generate_for_length, tasks)
+    generated = set().union(*sets)
+
+    # ── v3.5: inject synthetic crack-focused rules directly ──────────────────
+    # The cartesian product may not reach all high-value patterns (budget limit,
+    # length constraints).  Explicitly adding the synthetic corpus guarantees
+    # the most effective real-world mutations are always in the output set.
+    n_before = len(generated)
+    generated = _inject_synthetic_corpus(generated, min_len, max_len)
+    n_injected = len(generated) - n_before
 
     print_success(f"Generated {len(generated):,} valid rules ({n_injected:,} from crack corpus).")
+    return generated
+
+
+# ==============================================================================
+# BIGRAM-WEIGHTED COMBINATORIAL GENERATION  (v3.6)
+# ==============================================================================
+# Plain itertools.product over a flat operator pool treats every operator as
+# equally likely to follow every other operator.  Real rule corpora are far
+# from uniform: certain transitions (e.g. a case transform followed by a
+# digit-append, '$1'→'$2'→'$3'…) are vastly more common — and more effective
+# at cracking real passwords — than others (e.g. two unrelated leet subs back
+# to back).  Instead of enumerating the full cartesian product and hoping the
+# useful chains are in there somewhere, build a bigram transition model from
+# the corpus itself (the same rule files already parsed for operator counts)
+# and run a best-first search that is guided directly toward the combinations
+# the corpus says are most representative — the same "hit rate per generated
+# rule" principle as the existing Markov mode, but scoped to the *chosen
+# combinatorial operator pool* rather than the full learned vocabulary, and
+# capped at exactly `target` instead of requiring a separate filtering pass.
+#
+# Falls back gracefully: any transition never observed in the corpus gets a
+# Laplace-smoothed floor probability rather than zero, so novel-but-valid
+# combinations are still reachable — this is enrichment, not restriction.
+
+def build_operator_bigram_weights(
+    full_rule_counts: Dict[str, int],
+    pool: List[str],
+    smoothing: float = 0.5,
+) -> Tuple[Dict[str, float], Dict[str, Dict[str, float]]]:
+    """Learn start-token and bigram transition weights over *pool* from the
+    corpus's already-deduplicated rule→count table.
+
+    Only tokens that are literally members of *pool* contribute counts (an
+    unrelated token like 'T3' in the corpus does not bias transitions between
+    pool members 'l' and '$1'). Laplace (add-smoothing) keeps every pool
+    token reachable even when the corpus never observed it in that context.
+    """
+    pool_set = set(pool)
+    n        = max(1, len(pool))
+    start_counts: Dict[str, float] = defaultdict(float)
+    trans_counts: Dict[str, Dict[str, float]] = defaultdict(lambda: defaultdict(float))
+
+    for rule, cnt in full_rule_counts.items():
+        tokens = [t for t in _rule_tokens(rule) if t in pool_set]
+        if not tokens:
+            continue
+        start_counts[tokens[0]] += cnt
+        for a, b in zip(tokens, tokens[1:]):
+            trans_counts[a][b] += cnt
+
+    start_total = sum(start_counts.values())
+    start_weights: Dict[str, float] = {
+        op: (start_counts.get(op, 0.0) + smoothing) / (start_total + smoothing * n)
+        for op in pool
+    }
+    trans_weights: Dict[str, Dict[str, float]] = {}
+    for a in pool:
+        row_total = sum(trans_counts[a].values())
+        trans_weights[a] = {
+            b: (trans_counts[a].get(b, 0.0) + smoothing) / (row_total + smoothing * n)
+            for b in pool
+        }
+    return start_weights, trans_weights
+
+
+def build_weighted_combo_pool(
+    sorted_operators: List[Tuple[str, int]],
+    max_pool_size: int = 60,
+) -> List[str]:
+    """Build a (deliberately larger-than-minimal) operator vocabulary for the
+    weighted generator. Because the PQ search below is guided by bigram
+    score rather than brute cartesian enumeration, it can safely draw from a
+    richer pool than find_min_operators_for_target() would pick for the
+    uniform generator — more vocabulary, same or less wasted search, because
+    low-value tokens simply sink to the back of the priority queue instead
+    of bloating a cartesian product.
+    """
+    corpus_ops = [op for op, _ in sorted_operators if op not in NEVER_PRODUCE_OPS]
+    pool = list(dict.fromkeys(corpus_ops[:max_pool_size] + CRACK_FOCUSED_TOKENS))
+    return pool[:max_pool_size] if len(pool) > max_pool_size else pool
+
+
+def generate_rules_weighted(
+    top_operators:  List[str],
+    min_len:        int,
+    max_len:        int,
+    start_weights:  Dict[str, float],
+    trans_weights:  Dict[str, Dict[str, float]],
+    target:         int,
+    gpu_mode:       bool = False,
+) -> Set[str]:
+    """Best-first (priority-queue) combinatorial generation guided by corpus
+    bigram weights, capped at exactly `target` valid, non-wasteful rules.
+
+    This directly replaces 'enumerate everything, then filter/truncate' with
+    'explore highest-scoring chains first, stop once we have enough' — for a
+    fixed target this visits far fewer dead-end combinations than a full
+    cartesian product over the same (or a smaller) pool, while preferring
+    operator sequences the corpus shows are actually representative.
+    """
+    if not memory_intensive_operation_warning("bigram-weighted combinatorial generation"):
+        return set()
+
+    safe_ops = [op for op in top_operators if op not in NEVER_PRODUCE_OPS]
+    if not safe_ops:
+        return set()
+    uniform_floor = 1.0 / len(safe_ops)
+
+    print_info(
+        f"Generating rules of length {min_len}–{max_len} "
+        f"using {len(safe_ops)} operators via bigram-weighted best-first search "
+        f"(target: {target:,})..."
+    )
+
+    pq: List = []
+    counter = 0
+    for op in safe_ops:
+        w = start_weights.get(op, uniform_floor)
+        heapq.heappush(pq, (-w, counter, [op], w))
+        counter += 1
+
+    generated: Set[str] = set()
+    PQ_CAP = max(target * 20, 20_000)
+    candidates_processed = 0
+
+    while pq and len(generated) < target:
+        _, _, seq, w = heapq.heappop(pq)
+        candidates_processed += 1
+        n_tok = len(seq)
+
+        if min_len <= n_tok <= max_len:
+            rule = ''.join(seq)
+            if (rule not in generated
+                    and not _has_banned_op(rule)
+                    and is_valid_hashcat_rule(rule)):
+                reparsed = _rule_tokens(rule)
+                if reparsed == seq:
+                    generated.add(rule)
+                    if len(generated) % 5000 == 0:
+                        print_info(f"  {len(generated):,}/{target:,} rules  (queue={len(pq):,})")
+
+        if n_tok < max_len and len(pq) < PQ_CAP:
+            last = seq[-1]
+            row  = trans_weights.get(last, {})
+            for nxt in safe_ops:
+                if _is_wasteful_adjacent_token_pair(last, nxt):
+                    continue
+                nw = w * row.get(nxt, uniform_floor)
+                heapq.heappush(pq, (-nw, counter, seq + [nxt], nw))
+                counter += 1
+
+    n_before = len(generated)
+    generated = _inject_synthetic_corpus(generated, min_len, max_len)
+    n_injected = len(generated) - n_before
+
+    print_success(
+        f"Generated {len(generated):,} valid rules via bigram-weighted search "
+        f"({candidates_processed:,} candidates explored, {n_injected:,} from crack corpus)."
+    )
     return generated
 
 
@@ -3203,9 +3421,31 @@ def concentrator_main_processing(args: Any) -> None:
 
     elif active_mode == 'combo':
         print_section("Combinatorial Rule Generation")
-        top_ops = find_min_operators_for_target(sorted_ops, args.combo_target, combo_min, combo_max)
-        print_info(f"Using {len(top_ops)} operators for ~{args.combo_target:,} target rules.")
-        generated_set = generate_rules_parallel(top_ops, combo_min, combo_max, gpu_mode=STATE.gpu_mode_enabled)
+        # v3.6: prefer bigram-weighted best-first generation when the corpus
+        # has enough rules to learn meaningful transition statistics from.
+        # Below that threshold there isn't enough signal to beat uniform
+        # enumeration, so fall back to the original cartesian-product path.
+        MIN_CORPUS_FOR_WEIGHTING = 50
+        if not getattr(args, 'combo_uniform', False) and len(full_rule_counts) >= MIN_CORPUS_FOR_WEIGHTING:
+            weighted_pool = build_weighted_combo_pool(sorted_ops)
+            print_info(
+                f"Corpus has {len(full_rule_counts):,} unique rules — "
+                f"using bigram-weighted generation over {len(weighted_pool)} operators."
+            )
+            start_w, trans_w = build_operator_bigram_weights(full_rule_counts, weighted_pool)
+            generated_set = generate_rules_weighted(
+                weighted_pool, combo_min, combo_max, start_w, trans_w,
+                args.combo_target, gpu_mode=STATE.gpu_mode_enabled,
+            )
+        else:
+            print_info(
+                f"Corpus has only {len(full_rule_counts):,} unique rules "
+                f"(< {MIN_CORPUS_FOR_WEIGHTING}) or --combo-uniform was passed — "
+                "using uniform cartesian-product generation."
+            )
+            top_ops = find_min_operators_for_target(sorted_ops, args.combo_target, combo_min, combo_max)
+            print_info(f"Using {len(top_ops)} operators for ~{args.combo_target:,} target rules.")
+            generated_set = generate_rules_parallel(top_ops, combo_min, combo_max, gpu_mode=STATE.gpu_mode_enabled)
         result_data   = [(r, 1) for r in generated_set]
         print_success(f"Generated {len(result_data):,} combinatorial rules.")
 

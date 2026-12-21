@@ -1,19 +1,10 @@
-<div align="center">
-
 # RULEOPS
 
 **A GPU-accelerated toolchain for generating, ranking, and optimizing Hashcat password-cracking rules.**
 
----
-
 <a href="https://a113l.github.io/RULEOPS/">
- <img src="docs/assets/ruleops-rulest-banner.svg" width="1000" alt="RuleOps GPU collection">
-
-**Rulest · Ranker · Aether · Minimizer · Concentrator · Rulestripper**
-
-</div>
-
----
+    <img src="web/favicon.svg" alt="RULEOPS" width="120">
+</a>
 
 RULEOPS is a cybersecurity research workbench for building, benchmarking, scoring, and compressing [Hashcat](https://hashcat.net/hashcat/) rulesets. It bundles several complementary tools behind one authenticated local web UI — each also available as a standalone CLI — for studying how rule-based password transformations can be generated and selected more efficiently than hand-tuned rule lists.
 

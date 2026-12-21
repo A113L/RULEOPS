@@ -5,6 +5,7 @@
 ### Concentrator folder import and Extract preview — 2026-12-21
 
 - Add recursive folder selection to Concentrator, uploading supported rule files from nested directories without manual file-by-file selection; raise the collection cap to 512 files while retaining the existing 40 GiB combined limit.
+- In Concentrator Extract, allow selecting a parent directory and ticking any combination of its immediate subfolders for one batch upload. Nested files are included, parent-level rule files appear as their own selectable item, and existing 512-file / 40 GiB limits remain enforced.
 - Show an automatic Extract preflight count of valid unique rules and duplicate/invalid lines. Use the same rule normalization as the extractor and a disk-backed SQLite index with a small cache to keep preview RAM bounded.
 
 ### Performance and Rulestripper follow-up — 2026-12-21

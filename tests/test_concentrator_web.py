@@ -153,10 +153,17 @@ def test_concentrator_extract_folder_picker_and_dedup_preview_are_exposed():
     assert 'id="concentrator_files-folder"' in html
     assert "webkitdirectory" in html and "directory multiple" in html
     assert "$('concentrator-folder-picker')" in js
-    assert "window.showDirectoryPicker" in js
-    assert "pendingConcentratorFolders.push({" in js
-    assert "queueConcentratorFallbackFolder(event.target.files)" in js
-    assert "enumerateConcentratorFileObjects(files)" in js
+    assert "window.showDirectoryPicker" in js  # compatibility fallback for browsers without webkitdirectory
+    assert "'webkitdirectory' in fallback" in js
+    assert "selectConcentratorParentFolder(event.target.files)" in js
+    assert "const folderKey = parts.length >= 3 ? parts[1] : '__parent_files__'" in js
+    assert "concentratorFolderCandidates.forEach" in js
+    assert "concentrator-folder-select-all" in html
+    assert "concentrator-folder-select-none" in html
+    assert "enumerateConcentratorFileObjects(candidate.files)" in js
+    assert "const maxFiles = MULTI_FILE_FIELDS.concentrator_files.maxFiles" in js
+    assert "Select all" in html and "Deselect all" in html
+    assert "setAllConcentratorFolderCandidates" in js
     assert "uploadConcentratorDirectorySources(sources, { clearQueueOnSuccess: true })" in js
     assert "uploadConcentratorDroppedItems(event.dataTransfer)" in js
     assert "enumerateConcentratorDroppedEntry" in js
@@ -164,12 +171,14 @@ def test_concentrator_extract_folder_picker_and_dedup_preview_are_exposed():
     assert "isSupportedConcentratorRuleFile(entry.name)" in js
     assert "CONCENTRATOR_RULE_FILE_EXTENSIONS = new Set" in js
     assert "The selected files and current collection exceed the 40 GiB combined upload limit." in js
-    assert "SecurityError" in js and "fallback.click()" in js
+    assert "The selected folders and current collection exceed the 40 GiB combined upload limit." in js
     folder_row = html.index('id="concentrator-folder-picker"')
     individual_file_picker = html.index('id="concentrator_files-file"')
     assert folder_row < individual_file_picker
     assert 'Choose individual rule files' in html
-    assert 'Add one or more folders' in html
+    assert 'Select multiple subfolders' in html
+    assert 'Choose a parent folder' in html
+    assert 'tick any combination' in html
     assert 'Select multiple rule files · 40 GiB combined upload limit' not in html
     assert 'id="conc-preview-unique-count"' in html
     assert 'id="conc-preview-refresh"' in html

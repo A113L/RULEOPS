@@ -157,3 +157,17 @@ def test_legacy_defaults_keep_adaptive_options_opt_in(monkeypatch):
     assert concentrator.estimate_adaptive_combo_pool_size(
         100_000, 1, 3, 96, 1.35
     ) == 51  # still available when explicitly enabled
+
+
+def test_operator_pool_limit_is_256_and_default_remains_160():
+    assert app._int_option({"combo_pool_size": 256}, "combo_pool_size", 160, 16, 256) == 256
+    assert app._int_option({}, "combo_pool_size", 160, 16, 256) == 160
+    html = (app.ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    js = (app.ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    workflow = (app.ROOT / "programs" / "cli" / "concentrator_celf_workflow.py").read_text(encoding="utf-8")
+    concentrator_source = (app.ROOT / "programs" / "concentrator.py").read_text(encoding="utf-8")
+    assert 'id="conc_combo_pool_size" type="number" min="16" max="256" value="160"' in html
+    assert "cap > 256" in js
+    assert "combo_pool_size > 256" in js
+    assert "16 <= pool_size <= 256" in workflow
+    assert "min(256, int(os.environ.get('CONCENTRATOR_POOL_SIZE', '160')))" in concentrator_source

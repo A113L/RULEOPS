@@ -24,8 +24,8 @@
       </a>
       <div class="side-label">TOOLCHAIN</div>
       <nav class="sidebar-nav" aria-label="Programs">
-        <button class="nav-item active" id="nav-rulest" type="button" title="RULEST — rule generation engine">
-          <span class="nav-icon">#</span><span class="nav-main-copy"><b>RULEST</b><small>Rule generation engine</small></span>
+        <button class="nav-item active" id="nav-rulest" type="button" title="Rulest — rule generation engine">
+          <span class="nav-icon">#</span><span class="nav-main-copy"><b>Rulest</b><small>Rule generation engine</small></span>
         </button>
         <a class="nav-item nav-program-link" href="#ranker" data-nav-tool="ranker" title="Rule Ranker — score and optimize rulesets">
           <span class="nav-icon">⇧</span><span class="nav-main-copy"><b>Rule Ranker</b><small>Score &amp; optimize rulesets</small></span>
@@ -594,7 +594,7 @@
                   <label class="field"><span>Maximum token length</span><input id="conc_combo_max" type="number" min="1" max="31" value="3"></label>
                 </div>
                 <div class="form-grid three-col concentrator-fields">
-                  <label class="field"><span id="conc_combo_pool_limit_label">Operator pool ceiling</span><input id="conc_combo_pool_size" type="number" min="16" max="160" value="160"><small id="conc_combo_pool_limit_help">Upper safety limit for automatic sizing. The generator chooses the effective pool size below this ceiling when possible (16–160 tokens).</small></label>
+                  <label class="field"><span id="conc_combo_pool_limit_label">Operator pool ceiling</span><input id="conc_combo_pool_size" type="number" min="16" max="256" value="160"><small id="conc_combo_pool_limit_help">Upper safety limit for automatic sizing. The generator chooses the effective pool size below this ceiling when possible (16–256 tokens).</small></label>
                 </div>
                 <div class="toggle-row compact-toggle"><div><b>Auto-size operator pool</b><small>Optional experimental setting. When enabled, calculate a smaller operator pool from Target rules and the selected length range; disabled by default to preserve the established 2.9.2 pool.</small></div><label class="switch"><input type="checkbox" id="conc_combo_auto_pool"><span></span></label></div>
                 <div class="concentrator-info-note" id="conc-combo-pool-estimate" aria-live="polite"><b>Estimated effective pool</b><span>Enter a target and length range to preview the automatically selected number of operators.</span></div>

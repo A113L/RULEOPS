@@ -4,7 +4,7 @@ This note documents the weighted Combinatorial generator and the optional Combo 
 
 ## Weighted Combinatorial generation
 
-The Combo dispatcher uses the weighted path when the normalized source contains at least 50 unique rules and `--combo-uniform` was not specified. Otherwise it reports the reason and uses the legacy uniform Cartesian-product path. The default operator pool size is 160, configurable from the UI between 16 and 160 with `CONCENTRATOR_POOL_SIZE` as the environment-level setting.
+The Combo dispatcher uses the weighted path when the normalized source contains at least 50 unique rules and `--combo-uniform` was not specified. Otherwise it reports the reason and uses the legacy uniform Cartesian-product path. The default operator pool size is 160, configurable from the UI between 16 and 256 with `CONCENTRATOR_POOL_SIZE` as the environment-level setting.
 
 The adaptive pool draws approximately two thirds of its slots from corpus-ranked operators and one sixth from the curated crack-focused token list. The remaining one sixth is reserved for tokens observed in positive CELF feedback. Quotas are limited by available unique tokens, duplicate slots are not wasted, and unused quota is deterministically returned to the other sources. Operators in `NEVER_PRODUCE_OPS` are excluded.
 
@@ -30,7 +30,7 @@ The iterative workflow is opt-in. The web UI starts it only when **CELF-guided i
 
 OpenCL initialization for a normal Combo or validation run is not evidence that CELF ran. The checkbox and the two selected inputs are what activate this workflow.
 
-The web backend wraps the regular Combo command with `programs/cli/concentrator_celf_workflow.py`. It validates 1–5 cycles, a CELF budget of 1–100,000 (default 5,000), pool size 16–160 (default 96), value mix 0–0.60 (default 0.25), and a candidate target up to 2,000,000.
+The web backend wraps the regular Combo command with `programs/cli/concentrator_celf_workflow.py`. It validates 1–5 cycles, a CELF budget of 1–100,000 (default 5,000), pool size 16–256 (default 160), value mix 0–0.60 (default 0.25), and a candidate target up to 2,000,000.
 
 For every cycle the orchestrator:
 
@@ -68,7 +68,7 @@ making them standard for a corpus.
   effective size. The estimate has a minimum of 16 operators and is only a
   search-space estimate; validation, duplicate removal and pruning can still
   reduce the final output. Disabled by default; when disabled, the configured
-  pool size (96 by default) is used as before.
+  pool size (160 by default) is used as before.
 - **Rule-presence weighting:** operator ranking can blend raw token occurrence
   frequency with per-source-line token presence.
   `CONCENTRATOR_COMBO_PRESENCE_MIX` controls the presence share (0–1, default

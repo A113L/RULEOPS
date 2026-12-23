@@ -541,7 +541,7 @@ Generates combinations of rule units/tokens from the input collection. With at l
 
 - **Target rules** — target number of generated rules.
 - **Minimum / Maximum token length** — length range for combinations.
-- **Operator pool size** — adaptive vocabulary size (16–160; default 96).
+- **Operator pool size** — operator vocabulary size (16–256; default 160).
 
 The weighted path estimates the probability of a token starting a rule and the probability of a token following its immediate predecessor. These **bigrams** are counted only from adjacent tokens in the original source rules; tokens outside the selected pool are not removed first, so non-adjacent operators are never accidentally treated as neighbors. Counts use additive smoothing, leaving valid unseen transitions reachable. Contiguous three-token observations add a trigram context, interpolated back toward the last-token bigram when the trigram sample is sparse. The resulting probabilities guide an ordered best-first search rather than a uniform Cartesian walk. The requested target is a generation goal; the actual output can be lower when buckets run out of valid unique combinations or filters reject candidates.
 

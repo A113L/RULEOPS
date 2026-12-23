@@ -3740,7 +3740,7 @@ def _build_concentrator_celf_workflow_command(
     cracked = _uploaded_path("ranker_cracked", "CELF cracked-target list")
     iterations = _int_option(options, "combo_celf_iterations", 2, 1, 5)
     budget = _int_option(options, "combo_celf_budget", 5000, 1, 100000)
-    pool_size = _int_option(options, "combo_pool_size", 160, 16, 160)
+    pool_size = _int_option(options, "combo_pool_size", 160, 16, 256)
     value_mix = _float_option(options, "combo_celf_value_mix", 0.25, 0.0, 0.60)
     combo_tuning = _concentrator_combo_tuning(options)
     candidate_count = _int_option(options, "combo_target", 100000, 1, 2000000)
@@ -6160,7 +6160,7 @@ class Handler(BaseHTTPRequestHandler):
         if mode == "combo":
             combo_tuning = _concentrator_combo_tuning(options)
             concentrator_env = {
-                "CONCENTRATOR_POOL_SIZE": str(_int_option(options, "combo_pool_size", 160, 16, 160)),
+                "CONCENTRATOR_POOL_SIZE": str(_int_option(options, "combo_pool_size", 160, 16, 256)),
                 "CONCENTRATOR_COMBO_AUTO_POOL": "1" if combo_tuning["auto_pool"] else "0",
                 "CONCENTRATOR_COMBO_PRESENCE_MIX": str(combo_tuning["presence_mix"]),
                 "CONCENTRATOR_COMBO_EXPLORATION_SHARE": str(combo_tuning["exploration_share"]),

@@ -110,8 +110,8 @@ def main(argv=None) -> int:
         raise ValueError("CELF budget must be between 1 and 100000.")
     if not 1 <= candidate_count <= 2000000:
         raise ValueError("CELF candidate count must be between 1 and 2000000.")
-    if not 16 <= pool_size <= 160:
-        raise ValueError("Operator pool size must be between 16 and 160.")
+    if not 16 <= pool_size <= 256:
+        raise ValueError("Operator pool size must be between 16 and 256.")
     if not 0.0 <= value_mix <= 0.60:
         raise ValueError("CELF value mix must be between 0 and 0.60.")
 

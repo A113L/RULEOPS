@@ -572,17 +572,17 @@ class VisualizationEngine:
         print(f"{Colors.GREEN}Radar chart saved: {filename}_radar.png{Colors.END}")
     
     def create_performance_heatmap(self, operator_performance: Dict[str, Dict], filename: str):
-        """Plot isolated, baseline-subtracted GPU cost for individual operators."""
+        """Plot the measured OpenCL GPU kernel time for each isolated operator."""
         if not operator_performance:
             return
         operator_names = sorted(operator_performance)
-        costs = [operator_performance[name]['incremental_cost_us'] for name in operator_names]
+        kernel_times = [operator_performance[name]['gpu_kernel_time_us'] for name in operator_names]
         grid_size = int(np.ceil(np.sqrt(len(operator_names))))
         heatmap_data = np.full((grid_size, grid_size), np.nan)
         char_labels = np.full((grid_size, grid_size), '', dtype=object)
-        for idx, (name, cost) in enumerate(zip(operator_names, costs)):
+        for idx, (name, kernel_time) in enumerate(zip(operator_names, kernel_times)):
             row, col = divmod(idx, grid_size)
-            heatmap_data[row, col] = cost
+            heatmap_data[row, col] = kernel_time
             char_labels[row, col] = name
         fig, ax = plt.subplots(figsize=(12, 10))
         im = ax.imshow(heatmap_data, cmap='RdYlGn_r', aspect='auto')
@@ -592,14 +592,14 @@ class VisualizationEngine:
                     ax.text(j, i, f"{char_labels[i, j]}\n{heatmap_data[i, j]:.3f}μs",
                             ha="center", va="center", color="black", fontsize=8,
                             bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.7))
-        plt.colorbar(im, ax=ax, label='Incremental GPU Kernel Time (μs)')
-        ax.set_title('Individual Operator Cost\n(Single-command kernel minus no-op baseline · Lower = Cheaper)', pad=20)
+        plt.colorbar(im, ax=ax, label='GPU Kernel Time (μs)')
+        ax.set_title('Individual Operator GPU Kernel Time\n(One-command rule · OpenCL event START..END · Lower = Faster)', pad=20)
         ax.set_xticks([])
         ax.set_yticks([])
         plt.tight_layout()
         plt.savefig(os.path.join(self.output_dir, f"{filename}_heatmap.png"), dpi=300, bbox_inches='tight')
         plt.close()
-        print(f"{Colors.GREEN}Operator-cost heatmap saved: {filename}_heatmap.png{Colors.END}")
+        print(f"{Colors.GREEN}Operator GPU-kernel-time heatmap saved: {filename}_heatmap.png{Colors.END}")
     
     @staticmethod
     def _relative_tier_specs(times_us: List[float]):
@@ -1370,12 +1370,13 @@ class RulePerformanceTester:
             }
 
     def benchmark_individual_operators(self, rules: List[bytes], test_runs: int = 3) -> Dict[str, Dict[str, Any]]:
-        """Measure each supported command alone and subtract the no-op kernel baseline.
+        """Measure raw operator kernel time and retain a no-op baseline diagnostic.
 
         Each distinct (operator, arguments) signature found in the validated rule
-        file is benchmarked as a one-command rule. Results are then averaged by
-        operator symbol, so chain position and neighboring commands cannot
-        contribute to the measured operator cost.
+        file is benchmarked as a one-command rule. A no-op rule is also benchmarked
+        for diagnostics. Heatmap/primary values remain the raw OpenCL event
+        START..END duration; the no-op baseline is reported separately and is
+        never subtracted from the value used to rank or color operators.
         """
         signatures = {}
         for raw_rule in rules:
@@ -1393,11 +1394,23 @@ class RulePerformanceTester:
         if not signatures:
             return {}
 
+        # Preserve the no-op benchmark as a diagnostic baseline. Its result is
+        # recorded in the operator report, but never changes the primary raw
+        # kernel-time measurement used by the heatmap.
         baseline = self.test_single_rule_performance(b':', test_runs=test_runs)
-        if not baseline.get('success'):
-            print(f"{Colors.YELLOW}Could not measure no-op baseline; operator costs unavailable.{Colors.END}")
-            return {}
-        baseline_seconds = baseline['gpu_kernel_time_seconds']
+        baseline_seconds = None
+        if baseline.get('success'):
+            try:
+                candidate_baseline = float(baseline.get('gpu_kernel_time_seconds'))
+                if np.isfinite(candidate_baseline) and candidate_baseline > 0:
+                    baseline_seconds = candidate_baseline
+            except (TypeError, ValueError):
+                pass
+        if baseline_seconds is None:
+            print(f"{Colors.YELLOW}Could not measure no-op baseline; raw operator kernel times will still be reported.{Colors.END}")
+        else:
+            print(f"{Colors.CYAN}No-op baseline GPU kernel time: {baseline_seconds * 1_000_000.0:.3f} µs (diagnostic only){Colors.END}")
+
         results = {}
         # Keep the added profiling pass bounded even for very large rule files
         # containing many argument variants of the same opcode.
@@ -1412,8 +1425,8 @@ class RulePerformanceTester:
         total_variants = sum(len(commands) for commands in sampled_commands.values())
         completed = 0
         for operator in sorted(sampled_commands):
-            variant_costs = []
-            variant_raw_times = []
+            variant_kernel_times = []
+            variant_incremental_costs = []
             variant_errors = []
             for command in sampled_commands[operator]:
                 completed += 1
@@ -1421,21 +1434,42 @@ class RulePerformanceTester:
                 if not measured.get('success'):
                     variant_errors.append({'command': command, 'error': measured.get('error', 'benchmark failed')})
                     continue
-                raw_seconds = measured['gpu_kernel_time_seconds']
-                variant_raw_times.append(raw_seconds)
-                variant_costs.append((raw_seconds - baseline_seconds) * 1_000_000.0)
+                raw_seconds = float(measured['gpu_kernel_time_seconds'])
+                kernel_time_us = raw_seconds * 1_000_000.0
+                variant_kernel_times.append(kernel_time_us)
+                if baseline_seconds is not None:
+                    variant_incremental_costs.append((raw_seconds - baseline_seconds) * 1_000_000.0)
+                    diagnostic = (
+                        f", no-op-adjusted diagnostic {((raw_seconds - baseline_seconds) * 1_000_000.0):.3f} µs"
+                    )
+                else:
+                    diagnostic = ", no-op-adjusted diagnostic unavailable"
                 print(f"{Colors.CYAN}  Operator {operator!r}: variant {completed}/{total_variants}, "
-                      f"incremental {(raw_seconds - baseline_seconds) * 1e6:.3f} µs{Colors.END}")
-            if variant_costs:
+                      f"GPU kernel time {kernel_time_us:.3f} µs{diagnostic}{Colors.END}")
+            if variant_kernel_times:
+                mean_kernel_time_us = float(np.mean(variant_kernel_times))
                 results[operator] = {
-                    'incremental_cost_us': float(np.mean(variant_costs)),
-                    'raw_single_operator_kernel_us': float(np.mean(variant_raw_times) * 1_000_000.0),
-                    'baseline_noop_kernel_us': float(baseline_seconds * 1_000_000.0),
-                    'variants_tested': len(variant_costs),
+                    # Primary value: exact OpenCL event START..END duration.
+                    'gpu_kernel_time_us': mean_kernel_time_us,
+                    'raw_single_operator_kernel_us': mean_kernel_time_us,
+                    # Keep no-op-adjusted timing as a separate diagnostic only.
+                    'incremental_cost_us': (
+                        float(np.mean(variant_incremental_costs))
+                        if variant_incremental_costs else None
+                    ),
+                    'baseline_noop_kernel_us': (
+                        baseline_seconds * 1_000_000.0
+                        if baseline_seconds is not None else None
+                    ),
+                    'variants_tested': len(variant_kernel_times),
                     'sampled_variants': len(sampled_commands[operator]),
                     'variant_count': len(signatures[operator]),
                     'errors': variant_errors,
-                    'measurement': 'mean(single_operator_gpu_kernel_time - noop_gpu_kernel_time)',
+                    'measurement': 'mean(single_operator_gpu_kernel_time_from_opencl_event_start_end)',
+                    'diagnostic_measurement': (
+                        'mean(single_operator_gpu_kernel_time - noop_gpu_kernel_time)'
+                        if baseline_seconds is not None else None
+                    ),
                 }
         return results
 
@@ -1458,12 +1492,16 @@ class RulePerformanceTester:
         if self.output_dir and operator_performance:
             operator_report_path = os.path.join(self.output_dir, f"{base_name}_operator_costs.json")
             with open(operator_report_path, 'w', encoding='utf-8') as operator_report:
+                first_operator = next(iter(operator_performance.values()))
                 json.dump({
-                    'measurement': 'isolated one-command GPU kernel time minus no-op baseline',
-                    'baseline_noop_kernel_us': next(iter(operator_performance.values()))['baseline_noop_kernel_us'],
+                    'measurement': 'isolated one-command GPU kernel time from OpenCL event START..END timestamps',
+                    'time_unit': 'microseconds',
+                    'baseline_noop_kernel_us': first_operator.get('baseline_noop_kernel_us'),
+                    'baseline_role': 'diagnostic only; not subtracted from the heatmap or primary operator time',
+                    'diagnostic_measurement': 'single_operator_gpu_kernel_time - noop_gpu_kernel_time',
                     'operators': operator_performance,
                 }, operator_report, indent=2, ensure_ascii=False)
-            print(f"{Colors.GREEN}Individual operator cost report saved: {operator_report_path}{Colors.END}")
+            print(f"{Colors.GREEN}Individual operator GPU-kernel-time report saved: {operator_report_path}{Colors.END}")
         if len(rules) > max_test_rules:
             print(f"{Colors.YELLOW}Limiting to first {max_test_rules} benchmarkable rules (out of {len(rules)}){Colors.END}")
             rules = rules[:max_test_rules]

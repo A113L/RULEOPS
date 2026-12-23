@@ -3235,10 +3235,10 @@ function updateConcentratorComboPoolHint() {
   const autoSize = autoInput.checked;
   if (label) label.textContent = autoSize ? 'Operator pool ceiling' : 'Fixed operator pool size';
   if (help) help.textContent = autoSize
-    ? 'Upper safety limit for automatic sizing. The generator chooses the effective pool size below this ceiling when possible (16–160 tokens).'
-    : 'The exact number of operators used when automatic sizing is disabled (16–160 tokens).';
+    ? 'Upper safety limit for automatic sizing. The generator chooses the effective pool size below this ceiling when possible (16–256 tokens).'
+    : 'The exact number of operators used when automatic sizing is disabled (16–256 tokens).';
 
-  if (!Number.isInteger(cap) || cap < 16 || cap > 160 || !Number.isInteger(target) || target < 1
+  if (!Number.isInteger(cap) || cap < 16 || cap > 256 || !Number.isInteger(target) || target < 1
       || !Number.isInteger(minLen) || !Number.isInteger(maxLen) || minLen < 1 || maxLen < minLen) {
     preview.innerHTML = '<b>Effective pool preview</b><span>Enter a valid target, length range and pool limit to calculate the pool size.</span>';
     return;
@@ -3291,7 +3291,7 @@ function collectConcentratorOptions() {
     options.combo_max_len = integerOrBlank('conc_combo_max', 'Combinatorial maximum length', 1);
     if (options.combo_max_len > 31 || options.combo_min_len > options.combo_max_len) throw new Error('Combinatorial length range must satisfy 1 ≤ minimum ≤ maximum ≤ 31.');
     options.combo_pool_size = integerOrBlank('conc_combo_pool_size', 'Operator pool ceiling', 16);
-    if (options.combo_pool_size > 160) throw new Error('Operator pool ceiling cannot exceed 160.');
+    if (options.combo_pool_size > 256) throw new Error('Operator pool ceiling cannot exceed 256.');
     options.combo_auto_pool = $('conc_combo_auto_pool').checked;
     const presenceMix = Number($('conc_combo_presence_mix').value);
     if (!Number.isFinite(presenceMix) || presenceMix < 0 || presenceMix > 1) throw new Error('Rule-presence weight must be between 0 and 1.');

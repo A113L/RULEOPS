@@ -146,19 +146,19 @@ The JSON statistics include:
 
 A low CV indicates that the retained per-run averages varied less relative to their mean in this particular test. It is a descriptive consistency measure, not a confidence interval or a guarantee that the result will repeat on another device or software stack.
 
-## 8. Isolated operator-cost measurements
+## 8. Isolated operator kernel-time measurements
 
 For each validated rule file, Aether also performs a separate operator-profiling pass.
 
-It extracts distinct operator-plus-argument signatures from the rules, measures the no-op rule `:` as a baseline, and benchmarks each sampled command as a one-command rule. For each operator symbol, the reported incremental cost is the mean of:
+It extracts distinct operator-plus-argument signatures from the rules and benchmarks each sampled command as a one-command rule. For each operator symbol, the reported value is the mean of the measured single-command GPU Kernel Time values, expressed in microseconds:
 
-`(single-command GPU Kernel Time − no-op GPU Kernel Time) × 1,000,000`
+`mean(single-command GPU Kernel Time) × 1,000,000`
 
-The result is expressed in microseconds. The profiling pass records the raw single-command time, no-op baseline, number of sampled variants, number of successfully measured variants, total distinct variants found, and any measurement errors. To bound the extra work, at most four argument variants per operator are sampled, selected from the sorted set of variants.
+Each duration comes directly from the OpenCL event `START..END` timestamps. Aether also benchmarks the no-op rule (`:`) and records its GPU kernel time as a diagnostic baseline. The baseline remains available in `<name>_operator_costs.json` and the per-operator entries, together with a separate no-op-adjusted diagnostic value. It is not subtracted from `gpu_kernel_time_us`, the operator ranking, or the heatmap: those use the raw measured kernel duration. The profiling pass records the isolated kernel time, baseline, number of sampled variants, number of successfully measured variants, total distinct variants found, and any measurement errors. To bound the extra work, at most four argument variants per operator are sampled, selected from the sorted set of variants.
 
-The file `<name>_operator_costs.json` contains these measurements, and `<name>_heatmap.png` visualizes available incremental costs when visualization is enabled. This operator-profiling pass runs on all validated rules before `--max-test-rules` is applied to the main per-rule chain benchmark, so that cap does not bound the operator-signature discovery pass.
+The file `<name>_operator_costs.json` contains these measurements, and `<name>_heatmap.png` visualizes the measured GPU Kernel Time for each operator when visualization is enabled. This operator-profiling pass runs on all validated rules before `--max-test-rules` is applied to the main per-rule chain benchmark, so that cap does not bound the operator-signature discovery pass.
 
-Interpret these costs as approximate isolated operator estimates—not as exact additive costs for arbitrary rule chains. They do not model interactions between commands, command position, or every possible argument variant. Because the baseline is subtracted from separate timing measurements, small or negative incremental values can occur when the difference is within measurement noise; they do not imply negative physical execution time.
+Interpret these values as approximate isolated operator kernel-time estimates—not as exact additive costs for arbitrary rule chains. They do not model interactions between commands, command position, or every possible argument variant. The heatmap reports kernel duration in microseconds; lower values mean a faster measured kernel for the same benchmark configuration.
 
 ## 9. Reports and visualizations
 
@@ -168,10 +168,10 @@ For each successfully benchmarked input file, Aether can write:
 |---|---|
 | `<name>_performance_report.json` | Run metadata and per-rule GPU, end-to-end, throughput and statistical fields. Includes device name, device type, OpenCL timing method, timer resolution, corpus settings and validation counts. |
 | `<name>_sorted.rule` | Original rule commands sorted from lowest to highest GPU Kernel Time. Diagnostic timing comments are placed on standalone comment lines before each rule. |
-| `<name>_operator_costs.json` | Isolated, no-op-baseline-subtracted operator estimates, when measurements are available. |
+| `<name>_operator_costs.json` | Isolated operator GPU Kernel Time in microseconds, plus the separately reported no-op baseline and no-op-adjusted diagnostic values. |
 | `<name>_interactive.html` | Standalone interactive report, when visualization is enabled. |
 | `<name>_radar.png` | Radar chart of the fastest 20 rules, using normalized GPU time, GPU throughput and CV. |
-| `<name>_heatmap.png` | Isolated operator-cost heatmap, when operator measurements are available. |
+| `<name>_heatmap.png` | Isolated operator GPU Kernel Time heatmap, when operator measurements are available. |
 | `<name>_statistical.png` | Statistical summary: timing distribution, time-versus-CV view, fastest commands and relative tiers. |
 | `<name>_distribution.png` | GPU Kernel Time distribution plots, including histogram, box plot, cumulative distribution and violin plot (with a histogram fallback). |
 

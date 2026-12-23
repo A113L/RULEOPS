@@ -4,10 +4,13 @@
 
 ### Concentrator Combo, CELF and live diagnostics
 
+- Update Aether operator heatmaps to show raw isolated GPU Kernel Time from OpenCL event timestamps; retain the no-op benchmark and its baseline as a separate diagnostic instead of subtracting it from the heatmap value. Rename the RULEST item to Rulest in the sidebar navigation.
+
 - Remove the parent-folder / subfolder-checklist picker. Keep multi-select individual rule files and recursive directory drag-and-drop, including nested rule files.
 - Display full-length terminal lines by default with horizontal scrolling; add a 500 ms / 20-row batched browser renderer, cap visible terminal DOM at 800 rows, and retain complete lines in the persisted `engine.log`.
 - Increase the server-side live log ring to 12,000 events (trimmed to 10,000) and retain up to 20,000 recent lines for the browser log export. Add a visible note if the browser pending queue must discard an extreme backlog.
 - Show the chosen CELF BASE wordlist and cracked-target file names and sizes directly in the Combinatorial panel.
+- Raise the fixed and CELF-guided Combinatorial operator-pool ceiling from 160 to 256 while preserving 160 as the default.
 - Clear current Concentrator rule inputs and temporary CELF wordlist/target selections when a Concentrator job finishes, without deleting their saved library assets. Protect newly selected inputs from a stale completion poll.
 - Expand the Concentrator user guide and add an engineering reference for adjacency-correct bigram counts, trigram backoff, weighted best-first Combo and iterative exact GPU CELF feedback.
 - Bump the project version, health endpoint, UI badges, startup banner and static cache-busting keys to 2.9.2.

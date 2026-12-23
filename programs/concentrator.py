@@ -3994,7 +3994,7 @@ def concentrator_main_processing(args: Any) -> None:
         # enumeration, so fall back to the original cartesian-product path.
         MIN_CORPUS_FOR_WEIGHTING = 50
         if not getattr(args, 'combo_uniform', False) and len(full_rule_counts) >= MIN_CORPUS_FOR_WEIGHTING:
-            requested_pool_size = max(16, min(160, int(os.environ.get('CONCENTRATOR_POOL_SIZE', '160'))))
+            requested_pool_size = max(16, min(256, int(os.environ.get('CONCENTRATOR_POOL_SIZE', '160'))))
             auto_pool = os.environ.get("CONCENTRATOR_COMBO_AUTO_POOL", "0").strip().lower() not in {"0", "false", "no", "off"}
             try:
                 pool_headroom = float(os.environ.get("CONCENTRATOR_COMBO_POOL_HEADROOM", "1.35"))

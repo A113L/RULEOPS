@@ -50,3 +50,10 @@ def test_sidebar_hash_links_resolve_to_real_dom_targets():
     ids = set(re.findall(r'\bid="([^"]+)"', HTML))
     missing = sorted(set(hrefs) - ids)
     assert not missing, f"Sidebar hash links have no target element: {missing}"
+
+
+def test_email_extractor_sidebar_uses_rulest_branding():
+    email_html = (ROOT / "web" / "email-rule-extractor.html").read_text(encoding="utf-8")
+    assert 'title="Rulest — rule generation engine"' in email_html
+    assert '<b>Rulest</b><small>Rule generation engine</small>' in email_html
+    assert '<b>RULEST</b><small>Rule generation engine</small>' not in email_html

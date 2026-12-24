@@ -607,21 +607,46 @@ class VisualizationEngine:
         operator_names = sorted(operator_performance)
         entries = [operator_performance[name] for name in operator_names]
         kernel_times = [float(entry.get('gpu_kernel_time_us', float('nan'))) for entry in entries]
-        grid_size = int(np.ceil(np.sqrt(len(operator_names))))
-        heatmap_data = np.full((grid_size, grid_size), np.nan)
-        char_labels = np.full((grid_size, grid_size), '', dtype=object)
+
+        # Prefer an exact factor layout so the heatmap has no empty cells when
+        # the operator count permits it.  Among exact layouts, choose the one
+        # closest to a readable landscape ratio.  Prime/awkward counts fall
+        # back to a compact near-rectangular grid with only a small remainder.
+        operator_count = len(operator_names)
+        target_grid_aspect = 1.5
+        exact_layouts = [
+            (cols, operator_count // cols)
+            for cols in range(1, operator_count + 1)
+            if operator_count % cols == 0
+            and 0.4 <= cols / (operator_count // cols) <= 2.5
+        ]
+        if exact_layouts:
+            grid_cols, grid_rows = min(
+                exact_layouts,
+                key=lambda shape: abs(np.log((shape[0] / shape[1]) / target_grid_aspect)),
+            )
+        else:
+            grid_cols = min(
+                operator_count,
+                max(1, int(np.ceil(np.sqrt(operator_count * target_grid_aspect)))),
+            )
+            grid_rows = int(np.ceil(operator_count / grid_cols))
+        heatmap_data = np.full((grid_rows, grid_cols), np.nan)
+        char_labels = np.full((grid_rows, grid_cols), '', dtype=object)
         for idx, (name, kernel_time) in enumerate(zip(operator_names, kernel_times)):
-            row, col = divmod(idx, grid_size)
+            row, col = divmod(idx, grid_cols)
             heatmap_data[row, col] = kernel_time
             char_labels[row, col] = name
         baseline_adjusted = all(bool(entry.get('baseline_adjustment_applied')) for entry in entries)
         baselines = [float(entry['baseline_noop_kernel_us']) for entry in entries
                      if entry.get('baseline_noop_kernel_us') is not None]
         baseline_us = float(np.mean(baselines)) if baselines else None
-        fig, ax = plt.subplots(figsize=(12, 10))
-        im = ax.imshow(heatmap_data, cmap='RdYlGn_r', aspect='auto')
+        figure_width = max(8.0, grid_cols * 1.8 + 1.2)
+        figure_height = max(6.0, grid_rows * 1.5 + 2.2)
+        fig, ax = plt.subplots(figsize=(figure_width, figure_height))
+        im = ax.imshow(heatmap_data, cmap='RdYlGn_r', aspect='auto', interpolation='nearest')
         for idx, entry in enumerate(entries):
-            row, col = divmod(idx, grid_size)
+            row, col = divmod(idx, grid_cols)
             measured_us = kernel_times[idx]
             raw_us = entry.get('raw_single_operator_kernel_us')
             if baseline_adjusted and raw_us is not None:
@@ -651,8 +676,10 @@ class VisualizationEngine:
         ax.text(0.5, -0.07, note, transform=ax.transAxes, ha='center', va='top', fontsize=8, wrap=True)
         ax.set_xticks([])
         ax.set_yticks([])
-        plt.tight_layout()
-        plt.savefig(os.path.join(self.output_dir, f"{filename}_heatmap.png"), dpi=300, bbox_inches='tight')
+        # Reserve only slim bands for the title and explanatory note.  The
+        # heatmap axes therefore use nearly the full exported image area.
+        fig.subplots_adjust(left=0.015, right=0.94, top=0.88, bottom=0.12)
+        plt.savefig(os.path.join(self.output_dir, f"{filename}_heatmap.png"), dpi=300, bbox_inches='tight', pad_inches=0.04)
         plt.close()
         print(f"{Colors.GREEN}No-op-adjusted operator heatmap saved: {filename}_heatmap.png{Colors.END}")
     

@@ -77,6 +77,7 @@ def _heatmap_harness():
 
         def imshow(self, data, **kwargs):
             captured["heatmap_data"] = np.array(data, copy=True)
+            captured["imshow_options"] = kwargs
             return "image"
 
         def text(self, *args, **kwargs):
@@ -92,11 +93,13 @@ def _heatmap_harness():
             pass
 
     class FakeFigure:
-        pass
+        def subplots_adjust(self, **kwargs):
+            captured["subplot_margins"] = kwargs
 
     class FakePlot:
         @staticmethod
         def subplots(**kwargs):
+            captured["figure_size"] = kwargs.get("figsize")
             return FakeFigure(), FakeAxis()
 
         @staticmethod
@@ -279,3 +282,31 @@ def test_sidebar_navigation_uses_title_case_rulest_label():
     assert "title=\"Rulest — rule generation engine\"" in nav_item
     assert "<b>Rulest</b>" in nav_item
     assert "<b>RULEST</b>" not in nav_item
+
+
+def test_operator_heatmap_uses_wide_dynamic_grid_and_expands_export_canvas():
+    harness, captured = _heatmap_harness()
+    visualizer = harness()
+    visualizer.output_dir = "/tmp"
+    operators = {
+        f"op{i:02d}": {
+            "gpu_kernel_time_us": float(i + 1),
+            "raw_single_operator_kernel_us": float(i + 8),
+            "baseline_noop_kernel_us": 7.0,
+            "baseline_adjustment_applied": True,
+        }
+        for i in range(20)
+    }
+
+    visualizer.create_performance_heatmap(operators, "layout")
+
+    # 20 operators use an exact 5-column x 4-row grid, filling every cell
+    # instead of leaving a blank final row/column in a square layout.
+    assert captured["heatmap_data"].shape == (4, 5)
+    assert np.count_nonzero(~np.isnan(captured["heatmap_data"])) == 20
+    assert captured["imshow_options"]["aspect"] == "auto"
+    assert captured["figure_size"][0] >= 5 * 1.8 + 1.2
+    assert captured["figure_size"][1] >= 4 * 1.5 + 2.2
+    assert captured["subplot_margins"] == {
+        "left": 0.015, "right": 0.94, "top": 0.88, "bottom": 0.12
+    }

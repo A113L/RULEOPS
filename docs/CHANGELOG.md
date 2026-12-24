@@ -4,7 +4,7 @@
 
 ### Concentrator Combo, CELF and live diagnostics
 
-- Update Aether operator heatmaps to show raw isolated GPU Kernel Time from OpenCL event timestamps; retain the no-op benchmark and its baseline as a separate diagnostic instead of subtracting it from the heatmap value. Rename the RULEST item to Rulest in the sidebar navigation.
+- Restore no-op baseline correction in Aether operator heatmaps: subtract the measured empty-rule (`:`) OpenCL event time from each sampled one-command operator event time, clamp below-baseline deltas to 0 µs, and retain raw times, baseline values and signed deltas in the operator JSON report. Explain that this estimates incremental device-side kernel time—not host/API launch overhead—and label the heatmap, radar and rule-level charts so their different timing semantics are explicit. Rename the RULEST item to Rulest in the sidebar navigation.
 - Normalize Aether's radar chart to relative 0–100 quality scores across the displayed Top 20 rules; invert GPU Kernel Time and CV so 100 always means better, retain throughput's higher-is-better direction, and show the equal-weight mean score in the legend. Document that polygon area is not an overall ranking.
 
 - Remove the parent-folder / subfolder-checklist picker. Keep multi-select individual rule files and recursive directory drag-and-drop, including nested rule files.

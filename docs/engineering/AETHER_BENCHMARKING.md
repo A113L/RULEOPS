@@ -146,19 +146,27 @@ The JSON statistics include:
 
 A low CV indicates that the retained per-run averages varied less relative to their mean in this particular test. It is a descriptive consistency measure, not a confidence interval or a guarantee that the result will repeat on another device or software stack.
 
-## 8. Isolated operator kernel-time measurements
+## 8. Isolated operator kernel-time measurements and no-op baseline correction
 
-For each validated rule file, Aether also performs a separate operator-profiling pass.
+For each validated rule file, Aether performs a separate operator-profiling pass. It extracts distinct operator-plus-argument signatures from the rules and benchmarks each sampled command as a one-command rule. It also benchmarks the empty/no-op Hashcat rule (`:`) using the same OpenCL kernel, test corpus, work-item count, warm-up procedure, iteration count and test-run count.
 
-It extracts distinct operator-plus-argument signatures from the rules and benchmarks each sampled command as a one-command rule. For each operator symbol, the reported value is the mean of the measured single-command GPU Kernel Time values, expressed in microseconds:
+Each raw duration comes directly from OpenCL event `START..END` timestamps. The no-op measurement is therefore the device-side execution time of the same kernel path when the rule performs no transformation. Aether uses it as a baseline correction for isolated operator measurements:
 
-`mean(single-command GPU Kernel Time) × 1,000,000`
+`baseline-adjusted operator time = max(0, raw one-command event time − no-op (:) event time)`
 
-Each duration comes directly from the OpenCL event `START..END` timestamps. Aether also benchmarks the no-op rule (`:`) and records its GPU kernel time as a diagnostic baseline. The baseline remains available in `<name>_operator_costs.json` and the per-operator entries, together with a separate no-op-adjusted diagnostic value. It is not subtracted from `gpu_kernel_time_us`, the operator ranking, or the heatmap: those use the raw measured kernel duration. The profiling pass records the isolated kernel time, baseline, number of sampled variants, number of successfully measured variants, total distinct variants found, and any measurement errors. To bound the extra work, at most four argument variants per operator are sampled, selected from the sorted set of variants.
+For each operator symbol, the heatmap value is the mean of the baseline-adjusted values of its successfully measured sampled argument variants, expressed in microseconds. The raw mean and shared no-op baseline are retained separately in `<name>_operator_costs.json` and each operator entry. When a measured delta is negative because of timer quantization or run-to-run noise, Aether records the signed delta for diagnostics and displays the adjusted contribution as `0 µs` (at or below the measured baseline), not as a physically negative execution time. If the no-op measurement fails, the heatmap explicitly falls back to raw operator event times and marks the baseline correction as unavailable.
 
-The file `<name>_operator_costs.json` contains these measurements, and `<name>_heatmap.png` visualizes the measured GPU Kernel Time for each operator when visualization is enabled. This operator-profiling pass runs on all validated rules before `--max-test-rules` is applied to the main per-rule chain benchmark, so that cap does not bound the operator-signature discovery pass.
+**What the subtraction means:** it estimates the incremental device-side kernel time associated with the operator beyond the empty-rule baseline for the same workload geometry. It is not a measurement of host-side Python/OpenCL API enqueue overhead: OpenCL event `START..END` timestamps cover the device command's execution interval, not the host enqueue call. The no-op baseline also includes whatever fixed device-side work remains in the empty-rule kernel path (for example, per-work-item setup and interpreter dispatch). Treat the difference as an empirical baseline-adjusted estimate, not an exact instruction latency or a perfectly additive cost for arbitrary rule chains. GPU clock changes, thermal state, scheduling, cache behavior, timer resolution and measurement noise can affect small deltas.
 
-Interpret these values as approximate isolated operator kernel-time estimates—not as exact additive costs for arbitrary rule chains. They do not model interactions between commands, command position, or every possible argument variant. The heatmap reports kernel duration in microseconds; lower values mean a faster measured kernel for the same benchmark configuration.
+At most four argument variants per operator are sampled, selected from the sorted set of variants. The profiling pass runs on all validated rules before `--max-test-rules` is applied to the main per-rule chain benchmark, so that cap does not bound the operator-signature discovery pass.
+
+### How to read Aether's timing charts
+
+- **Operator heatmap (`<name>_heatmap.png`):** displays the no-op-adjusted incremental operator time. Each cell shows `Δ` (the adjusted value) and `raw` (the unadjusted OpenCL event time). Lower `Δ` is faster relative to the empty-rule baseline. The title reports the no-op baseline used for subtraction.
+- **Rule radar (`<name>_radar.png`):** displays complete-rule measurements from raw OpenCL event `START..END` timestamps. It does not subtract the no-op baseline. Its normalized kernel-time axis compares full rule execution time across the displayed Top 20 rules.
+- **Statistical and distribution charts, sorted rules, interactive table and fastest-first optimizer:** use complete-rule raw GPU Kernel Time. The no-op correction is limited to the isolated-operator heatmap so users do not mistake an operator's incremental estimate for the total execution time of a full rule chain.
+
+The heatmap values are approximate isolated operator estimates—not exact additive costs for arbitrary rule chains. They do not model interactions between commands, command position, or every possible argument variant. Compare them only under matching device, driver, runtime, corpus and benchmark settings.
 
 ## 9. Reports and visualizations
 
@@ -168,16 +176,16 @@ For each successfully benchmarked input file, Aether can write:
 |---|---|
 | `<name>_performance_report.json` | Run metadata and per-rule GPU, end-to-end, throughput and statistical fields. Includes device name, device type, OpenCL timing method, timer resolution, corpus settings and validation counts. |
 | `<name>_sorted.rule` | Original rule commands sorted from lowest to highest GPU Kernel Time. Diagnostic timing comments are placed on standalone comment lines before each rule. |
-| `<name>_operator_costs.json` | Isolated operator GPU Kernel Time in microseconds, plus the separately reported no-op baseline and no-op-adjusted diagnostic values. |
+| `<name>_operator_costs.json` | Baseline-adjusted isolated operator time in microseconds, with raw one-command event time, no-op (`:`) baseline, signed raw delta, clipping count and measurement metadata retained. |
 | `<name>_interactive.html` | Standalone interactive report, when visualization is enabled. |
 | `<name>_radar.png` | Radar chart of the fastest 20 rules. Each axis is normalized to a relative 0–100 quality score across the rules shown: 100 is best and 0 is worst. Lower GPU Kernel Time and lower CV receive higher scores; higher GPU throughput receives a higher score. The legend includes the equal-weight arithmetic mean of the three axis scores. |
-| `<name>_heatmap.png` | Isolated operator GPU Kernel Time heatmap, when operator measurements are available. |
+| `<name>_heatmap.png` | No-op-adjusted isolated operator heatmap (`Δ = max(0, raw operator event time − no-op baseline)`), with raw time shown in each cell. If the baseline cannot be measured, the chart labels its raw-time fallback explicitly. |
 | `<name>_statistical.png` | Statistical summary: timing distribution, time-versus-CV view, fastest commands and relative tiers. |
 | `<name>_distribution.png` | GPU Kernel Time distribution plots, including histogram, box plot, cumulative distribution and violin plot (with a histogram fallback). |
 
 The interactive HTML report shows the number of benchmarked rules, mean and median GPU Kernel Time, and mean GPU throughput. Its table includes the exact Hashcat rule command, GPU Kernel Time, GPU operations/second, End-to-End Time and CV. It supports command search, pagination, downloading the selected category, and exporting a chosen number of the fastest measured rules.
 
-Radar scores are relative to the Top 20 rules in that chart, not absolute or hardware-independent grades. Kernel Time and CV are inverted so that higher scores are always better; throughput is scored in the normal direction. The three axes have equal weight in the legend's arithmetic mean. Polygon area is only a visual shape cue and must not be used as the overall ranking—compare the displayed mean scores instead. If all visible values for an axis tie, all tied rules receive 100 for that axis.
+The rule radar uses raw full-rule OpenCL event times; it does not use the operator heatmap's no-op correction. Radar scores are relative to the Top 20 rules in that chart, not absolute or hardware-independent grades. Kernel Time and CV are inverted so that higher scores are always better; throughput is scored in the normal direction. The three axes have equal weight in the legend's arithmetic mean. Polygon area is only a visual shape cue and must not be used as the overall ranking—compare the displayed mean scores instead. If all visible values for an axis tie, all tied rules receive 100 for that axis.
 
 ### Relative performance tiers
 
@@ -257,7 +265,7 @@ For a defensible comparison:
 1. Use the same Aether version and the same input rule files.
 2. Use the same corpus mode, `--max-words`, `--iterations`, `--test-runs` and `--max-test-rules`.
 3. Use the same physical GPU, OpenCL platform/device, driver and runtime. Aether's report records the device name and profiling timer resolution, but not a complete driver/runtime manifest; record those details alongside the report.
-4. Compare GPU Kernel Time with GPU Kernel Time. Do not substitute End-to-End Time or add the two values together.
+4. For full-rule comparisons, compare raw GPU Kernel Time with raw GPU Kernel Time; do not substitute End-to-End Time or add the two values together. The operator heatmap is a separate no-op-adjusted estimate and should not be compared numerically with the full-rule radar or report table.
 5. Check validation counts first. Two reports that benchmark different subsets of an input file are not directly equivalent.
 6. Examine CV, sample size and outlier count before treating small timing differences as meaningful.
 7. Repeat measurements when results are close, noisy or important to a decision.

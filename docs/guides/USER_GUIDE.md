@@ -759,7 +759,9 @@ Settings:
 | **Max rules to optimize** | Limit on the number of rules in the search result/default export from the HTML report. |
 | **Max optimize time (µs)** | Cumulative GPU-kernel time budget in microseconds. `30 000 000 µs` corresponds to 30 seconds. |
 
-OpenCL event profiling is always enabled because GPU event timestamps are used to calculate **GPU Kernel Time**. **End-to-End Time** is a separate diagnostic measurement that includes host-side dispatch/wait time. For performance comparisons, primarily use GPU Kernel Time and identical test settings.
+OpenCL event profiling is always enabled because GPU event timestamps are used to calculate **GPU Kernel Time**. **End-to-End Time** is a separate diagnostic measurement that includes host-side dispatch/wait time. For performance comparisons, primarily use full-rule GPU Kernel Time and identical test settings.
+
+The charts deliberately show two different timing views: the **rule radar, statistical/distribution charts, sorted rules and interactive report** use full raw OpenCL event times for complete rules; the **operator heatmap** subtracts the measured empty-rule (`:`) event time from each isolated one-command operator measurement. Each heatmap cell shows the adjusted `Δ` and the raw duration. This estimates incremental device-side time above the empty-rule baseline; it is not host/API launch overhead. Values at or below baseline are shown as `0 µs`. See the Aether benchmarking reference for the formula and interpretation limits.
 
 After launch, find the results in **Benchmark gallery**. The HTML report lets you browse Fastest / Middle / Slowest categories, search rules, inspect commands, and export a category or a specified number of the fastest rules.
 

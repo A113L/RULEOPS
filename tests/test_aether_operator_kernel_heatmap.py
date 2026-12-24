@@ -38,7 +38,7 @@ def _operator_benchmark_harness(parse_rule):
         "Any": object,
         "np": np,
         "_parse_rule": parse_rule,
-        "Colors": SimpleNamespace(CYAN="", END=""),
+        "Colors": SimpleNamespace(CYAN="", YELLOW="", END=""),
     }
     exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
     return namespace["OperatorBenchmarkHarness"]
@@ -73,12 +73,14 @@ def _heatmap_harness():
     captured = {}
 
     class FakeAxis:
+        transAxes = object()
+
         def imshow(self, data, **kwargs):
             captured["heatmap_data"] = np.array(data, copy=True)
             return "image"
 
         def text(self, *args, **kwargs):
-            pass
+            captured.setdefault("texts", []).append(args[2] if len(args) > 2 else args[0])
 
         def set_title(self, title, **kwargs):
             captured["title"] = title
@@ -124,7 +126,7 @@ def _heatmap_harness():
     return namespace["HeatmapHarness"], captured
 
 
-def test_operator_benchmark_keeps_noop_baseline_but_heatmap_metric_is_raw_kernel_time():
+def test_operator_benchmark_subtracts_noop_baseline_and_retains_raw_times():
     def parse_rule(rule_text):
         parsed = [(rule_text[0], rule_text[1:])] if rule_text else []
         return "valid", None, len(parsed), parsed
@@ -150,34 +152,90 @@ def test_operator_benchmark_keeps_noop_baseline_but_heatmap_metric_is_raw_kernel
     result = tester.benchmark_individual_operators([b"u1", b"u2", b"l"], test_runs=2)
 
     assert commands == [b":", b"l", b"u1", b"u2"]
-    assert result["u"]["gpu_kernel_time_us"] == 200.0
+    assert np.isclose(result["u"]["gpu_kernel_time_us"], 150.0)
+    assert np.isclose(result["u"]["baseline_adjusted_kernel_time_us"], 150.0)
     assert result["u"]["raw_single_operator_kernel_us"] == 200.0
     assert result["u"]["baseline_noop_kernel_us"] == 50.0
     assert np.isclose(result["u"]["incremental_cost_us"], 150.0)
-    assert result["l"]["gpu_kernel_time_us"] == 500.0
+    assert result["u"]["baseline_adjustment_applied"] is True
+    assert np.isclose(result["l"]["gpu_kernel_time_us"], 450.0)
+    assert result["l"]["raw_single_operator_kernel_us"] == 500.0
     assert result["l"]["baseline_noop_kernel_us"] == 50.0
-    assert result["u"]["measurement"].startswith("mean(single_operator_gpu_kernel_time")
-    assert result["u"]["diagnostic_measurement"].startswith("mean(single_operator_gpu_kernel_time - noop")
+    assert "max(0" in result["u"]["measurement"]
+    assert result["u"]["raw_measurement"].startswith("mean(single_operator_gpu_kernel_time")
 
 
-def test_heatmap_plots_kernel_time_not_legacy_incremental_cost():
+def test_operator_baseline_subtraction_clamps_negative_delta_to_zero():
+    def parse_rule(rule_text):
+        parsed = [(rule_text[0], rule_text[1:])] if rule_text else []
+        return "valid", None, len(parsed), parsed
+
+    harness = _operator_benchmark_harness(parse_rule)
+    tester = harness()
+    timings = {b":": 0.00005, b"l": 0.00004}
+    tester.test_single_rule_performance = lambda command, test_runs: {
+        "success": True, "gpu_kernel_time_seconds": timings[command]
+    }
+
+    result = tester.benchmark_individual_operators([b"l"], test_runs=1)["l"]
+    assert result["gpu_kernel_time_us"] == 0.0
+    assert result["raw_single_operator_kernel_us"] == 40.0
+    assert result["raw_minus_baseline_us"] == -10.0
+    assert result["baseline_clipped_variants"] == 1
+
+
+
+def test_operator_benchmark_falls_back_to_raw_when_noop_measurement_fails():
+    def parse_rule(rule_text):
+        parsed = [(rule_text[0], rule_text[1:])] if rule_text else []
+        return "valid", None, len(parsed), parsed
+
+    harness = _operator_benchmark_harness(parse_rule)
+    tester = harness()
+
+    def fake_measure(command, test_runs):
+        if command == b":":
+            return {"success": False, "error": "no-op event profiling unavailable"}
+        return {"success": True, "gpu_kernel_time_seconds": 0.0002}
+
+    tester.test_single_rule_performance = fake_measure
+    result = tester.benchmark_individual_operators([b"l"], test_runs=1)["l"]
+
+    assert result["gpu_kernel_time_us"] == 200.0
+    assert result["raw_single_operator_kernel_us"] == 200.0
+    assert result["baseline_adjustment_applied"] is False
+    assert result["baseline_noop_kernel_us"] is None
+    assert result["baseline_adjusted_kernel_time_us"] is None
+
+def test_heatmap_plots_baseline_adjusted_kernel_time_and_explains_formula():
     harness, captured = _heatmap_harness()
     visualizer = harness()
     visualizer.output_dir = "/tmp"
 
     visualizer.create_performance_heatmap(
         {
-            "A": {"gpu_kernel_time_us": 8.0, "incremental_cost_us": 1.0},
-            "B": {"gpu_kernel_time_us": 3.0, "incremental_cost_us": 100.0},
+            "A": {
+                "gpu_kernel_time_us": 1.0,
+                "raw_single_operator_kernel_us": 8.0,
+                "baseline_noop_kernel_us": 7.0,
+                "baseline_adjustment_applied": True,
+            },
+            "B": {
+                "gpu_kernel_time_us": 3.0,
+                "raw_single_operator_kernel_us": 10.0,
+                "baseline_noop_kernel_us": 7.0,
+                "baseline_adjustment_applied": True,
+            },
         },
         "sample",
     )
 
     values = captured["heatmap_data"][~np.isnan(captured["heatmap_data"])]
-    assert sorted(values.tolist()) == [3.0, 8.0]
-    assert captured["colorbar_label"] == "GPU Kernel Time (μs)"
-    assert "OpenCL event START..END" in captured["title"]
-    assert "no-op" not in captured["title"].lower()
+    assert sorted(values.tolist()) == [1.0, 3.0]
+    assert captured["colorbar_label"] == "No-op-adjusted GPU Kernel Time (μs)"
+    assert "no-op (:) baseline" in captured["title"]
+    assert "lower = faster" in captured["title"]
+    assert any("host/API launch overhead" in note for note in captured["texts"])
 
 
 def test_sidebar_navigation_uses_title_case_rulest_label():

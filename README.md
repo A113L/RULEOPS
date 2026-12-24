@@ -56,7 +56,7 @@ Hashcat rules turn a guessed base word (`password`) into likely variants (`Passw
 | **Rule Ranker** | Scores a candidate `.rule` file against a wordlist and cracked-password list. Supports adaptive multi-armed-bandit (MAB) mode and a legacy exhaustive mode. |
 | **Ranker CELF optimizer** | Greedy/CELF max-coverage selection over ranked candidates, using GPU recomputation for exact marginal-coverage scoring. |
 | **Concentrator** | Extracts, generates, and cleans rule collections from existing material. |
-| **Aether** | Benchmarks Hashcat rule throughput on an OpenCL GPU (separate GPU-kernel-time and host end-to-end metrics), produces per-file dashboards, and can build a fastest-first ruleset under a GPU-time budget. |
+| **Aether** | Benchmarks Hashcat rule throughput on an OpenCL GPU, reports raw full-rule GPU/event and host end-to-end metrics, and visualizes no-op-baseline-adjusted isolated operator costs in its heatmap; can build a fastest-first ruleset under a GPU-time budget. |
 | **Rulestripper** | Empirically derives rule chains by decomposing TARGET words into BASE-word stems and transformations. |
 | **PCFG Corpus Profiler** | Produces aggregate-only length and character-class statistics for password-auditing; emits no candidate values or rules. |
 | **Rule Minimizer** | Removes functionally equivalent rules by comparing output over a probe word set. |

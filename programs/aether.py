@@ -533,7 +533,7 @@ class VisualizationEngine:
         ops_norm = self.normalize_data(ops_sec)
         cv_norm = self.normalize_data(cv_values, invert=True)
         categories = [
-            'GPU Kernel Time (μs)\n(quality score, 0-100)',
+            'Raw Full-rule GPU Kernel Time (μs)\n(quality score, 0-100)',
             'GPU Throughput (K ops/sec)\n(quality score, 0-100)',
             'Consistency (CV %)\n(quality score, 0-100)',
         ]
@@ -568,7 +568,8 @@ class VisualizationEngine:
             0.5, -0.10,
             '100 = best and 0 = worst among the displayed Top 20 rules.\n'
             'Lower is better for time and CV; higher is better for throughput. '
-            'Axes have equal weight; compare legend mean scores, not polygon area.',
+            'Axes have equal weight; compare legend mean scores, not polygon area. '
+            'Rule-level times are raw full-rule event times; no-op subtraction is used only in the operator heatmap.',
             transform=ax.transAxes, ha='center', va='top', fontsize=9,
         )
 
@@ -595,11 +596,17 @@ class VisualizationEngine:
         print(f"{Colors.GREEN}Radar chart saved: {filename}_radar.png{Colors.END}")
     
     def create_performance_heatmap(self, operator_performance: Dict[str, Dict], filename: str):
-        """Plot the measured OpenCL GPU kernel time for each isolated operator."""
+        """Plot operator time after subtracting the measured empty-rule baseline.
+
+        ``gpu_kernel_time_us`` is baseline-adjusted when the no-op measurement
+        succeeded; raw event time and the baseline remain visible in each cell
+        and in the operator JSON report.
+        """
         if not operator_performance:
             return
         operator_names = sorted(operator_performance)
-        kernel_times = [operator_performance[name]['gpu_kernel_time_us'] for name in operator_names]
+        entries = [operator_performance[name] for name in operator_names]
+        kernel_times = [float(entry.get('gpu_kernel_time_us', float('nan'))) for entry in entries]
         grid_size = int(np.ceil(np.sqrt(len(operator_names))))
         heatmap_data = np.full((grid_size, grid_size), np.nan)
         char_labels = np.full((grid_size, grid_size), '', dtype=object)
@@ -607,22 +614,46 @@ class VisualizationEngine:
             row, col = divmod(idx, grid_size)
             heatmap_data[row, col] = kernel_time
             char_labels[row, col] = name
+        baseline_adjusted = all(bool(entry.get('baseline_adjustment_applied')) for entry in entries)
+        baselines = [float(entry['baseline_noop_kernel_us']) for entry in entries
+                     if entry.get('baseline_noop_kernel_us') is not None]
+        baseline_us = float(np.mean(baselines)) if baselines else None
         fig, ax = plt.subplots(figsize=(12, 10))
         im = ax.imshow(heatmap_data, cmap='RdYlGn_r', aspect='auto')
-        for i in range(grid_size):
-            for j in range(grid_size):
-                if not np.isnan(heatmap_data[i, j]):
-                    ax.text(j, i, f"{char_labels[i, j]}\n{heatmap_data[i, j]:.3f}μs",
-                            ha="center", va="center", color="black", fontsize=8,
-                            bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.7))
-        plt.colorbar(im, ax=ax, label='GPU Kernel Time (μs)')
-        ax.set_title('Individual Operator GPU Kernel Time\n(One-command rule · OpenCL event START..END · Lower = Faster)', pad=20)
+        for idx, entry in enumerate(entries):
+            row, col = divmod(idx, grid_size)
+            measured_us = kernel_times[idx]
+            raw_us = entry.get('raw_single_operator_kernel_us')
+            if baseline_adjusted and raw_us is not None:
+                cell_text = f"{char_labels[row, col]}\nΔ {measured_us:.3f}μs\nraw {float(raw_us):.3f}μs"
+            else:
+                cell_text = f"{char_labels[row, col]}\n{measured_us:.3f}μs\n(raw; no baseline)"
+            ax.text(col, row, cell_text,
+                    ha="center", va="center", color="black", fontsize=8,
+                    bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.7))
+        colorbar_label = ('No-op-adjusted GPU Kernel Time (μs)' if baseline_adjusted
+                          else 'Raw GPU Kernel Time (μs; no-op baseline unavailable)')
+        plt.colorbar(im, ax=ax, label=colorbar_label)
+        if baseline_adjusted and baseline_us is not None:
+            title = (
+                'Incremental Operator GPU Kernel Time\n'
+                f'(max(0, operator event − no-op (:) baseline); baseline {baseline_us:.3f} μs; lower = faster)'
+            )
+            note = (
+                'Δ = max(0, measured one-command OpenCL event START..END − empty-rule (:) baseline). '
+                'Device-side baseline correction; it does not measure host/API launch overhead.'
+            )
+        else:
+            title = 'Raw Individual Operator GPU Kernel Time\n(no-op baseline unavailable; no subtraction applied)'
+            note = 'Values are raw one-command OpenCL event START..END durations; no-op baseline correction was unavailable.'
+        ax.set_title(title, pad=20)
+        ax.text(0.5, -0.07, note, transform=ax.transAxes, ha='center', va='top', fontsize=8, wrap=True)
         ax.set_xticks([])
         ax.set_yticks([])
         plt.tight_layout()
         plt.savefig(os.path.join(self.output_dir, f"{filename}_heatmap.png"), dpi=300, bbox_inches='tight')
         plt.close()
-        print(f"{Colors.GREEN}Operator GPU-kernel-time heatmap saved: {filename}_heatmap.png{Colors.END}")
+        print(f"{Colors.GREEN}No-op-adjusted operator heatmap saved: {filename}_heatmap.png{Colors.END}")
     
     @staticmethod
     def _relative_tier_specs(times_us: List[float]):
@@ -810,17 +841,17 @@ h1{font-size:clamp(25px,3vw,38px);line-height:1.15;margin:8px 0}p{color:var(--mu
 <div class="eyebrow">Aether · OpenCL Event Profiling</div><h1 id="report-title">Interactive GPU Rule Performance</h1>
 <p class="subline" id="report-subtitle">Click a performance tier to inspect the exact Hashcat commands measured in that group.</p>
 <section class="stats" aria-label="Benchmark summary">
- <div class="stat"><small>Rules benchmarked</small><b id="total-rules">—</b></div><div class="stat"><small>Mean GPU Kernel Time</small><b id="mean-time">—</b></div><div class="stat"><small>Median GPU Kernel Time</small><b id="median-time">—</b></div><div class="stat"><small>Mean GPU throughput</small><b id="mean-throughput">—</b></div>
+ <div class="stat"><small>Rules benchmarked</small><b id="total-rules">—</b></div><div class="stat"><small>Mean Raw Full-rule GPU Kernel Time</small><b id="mean-time">—</b></div><div class="stat"><small>Median Raw Full-rule GPU Kernel Time</small><b id="median-time">—</b></div><div class="stat"><small>Mean GPU throughput</small><b id="mean-throughput">—</b></div>
 </section>
 <div class="layout"><section class="panel"><h2>Relative GPU Performance Tiers</h2><p>Click a pie segment or category to list its rules. Equal GPU timings stay together.</p>
  <div class="chart-wrap"><svg class="chart" id="tier-chart" viewBox="0 0 220 220" role="img" aria-label="Interactive pie chart of relative GPU performance tiers"><circle cx="110" cy="110" r="76" fill="none" stroke="#273342" stroke-width="38"></circle><text x="110" y="106" class="chart-center" id="chart-total">—</text><text x="110" y="126" class="chart-center-label">rules</text></svg></div>
  <div class="legend" id="tier-legend"></div></section>
  <section class="panel"><h2 id="table-title">Rules</h2><p class="selection-note" id="selection-note"></p><div class="toolbar"><input id="rule-search" type="search" placeholder="Filter exact rule commands…" aria-label="Filter rule commands"><button class="button" id="export-tier" type="button">↓ Download category .rule</button></div>
  <div class="toolbar export-fastest-toolbar"><label class="export-count-control" for="export-count"><span>Fastest rules to download</span><input id="export-count" type="number" min="1" step="1" value="500"></label><button class="button" id="export-fastest" type="button">↓ Download fastest rules .rule</button></div><p class="selection-note" id="export-count-note"></p>
- <div class="table-wrap"><table><thead><tr><th>Exact Hashcat rule command</th><th>GPU Kernel Time</th><th>GPU ops/sec</th><th>End-to-End Time</th><th>CV</th></tr></thead><tbody id="rule-rows"></tbody></table></div>
+ <div class="table-wrap"><table><thead><tr><th>Exact Hashcat rule command</th><th>Raw Full-rule GPU Kernel Time</th><th>GPU ops/sec</th><th>End-to-End Time</th><th>CV</th></tr></thead><tbody id="rule-rows"></tbody></table></div>
  <div class="pagination"><span id="page-status">—</span><div><button id="previous-page" type="button">Previous</button> <button id="next-page" type="button">Next</button></div></div>
  </section></div>
-<p class="footnote">Primary metric: GPU Kernel Time from OpenCL event START/END timestamps. End-to-End Time is diagnostic only. Categories are relative to this rule file; this report contains the exact source commands.</p>
+<p class="footnote">Rule table, tiers and radar use full raw per-rule OpenCL event START/END times; End-to-End Time is diagnostic only. No-op subtraction is used only for the isolated-operator heatmap: Δ = max(0, one-command event time − empty-rule (:) baseline). This is a device-side baseline correction, not host/API launch overhead. Categories are relative to this rule file; this report contains the exact source commands.</p>
 </main>
 <script id="report-data" type="application/json">__AETHER_REPORT_JSON__</script>
 <script>
@@ -869,22 +900,22 @@ renderPie();renderLegend();renderTable();
             axes[0,0].hist(times, bins=30, alpha=0.7, color='skyblue', edgecolor='black')
             axes[0,0].axvline(np.mean(times), color='red', linestyle='--', label=f'Mean: {np.mean(times):.2f}μs')
             axes[0,0].axvline(np.median(times), color='green', linestyle='--', label=f'Median: {np.median(times):.2f}μs')
-            axes[0,0].set_xlabel('GPU Kernel Time (μs)')
+            axes[0,0].set_xlabel('Raw full-rule GPU Kernel Time (μs)')
             axes[0,0].set_ylabel('Frequency')
-            axes[0,0].set_title('GPU Kernel Time Distribution')
+            axes[0,0].set_title('Raw Full-rule GPU Kernel Time Distribution')
             axes[0,0].legend()
             axes[0,0].grid(True, alpha=0.3)
             # 2. Consistency vs Performance
             if times and cv_values and len(times) == len(cv_values):
                 scatter = axes[0,1].scatter(times, cv_values, c=ops_sec if ops_sec else times, cmap='viridis', alpha=0.6, s=50, edgecolors='black', linewidth=0.5)
-                axes[0,1].set_xlabel('GPU Kernel Time (μs)')
+                axes[0,1].set_xlabel('Raw full-rule GPU Kernel Time (μs)')
                 axes[0,1].set_ylabel('Coefficient of Variation (%)')
-                axes[0,1].set_title('GPU Kernel Time vs Consistency')
-                plt.colorbar(scatter, ax=axes[0,1], label='GPU Operations/sec' if ops_sec else 'GPU Kernel Time (μs)')
+                axes[0,1].set_title('Raw Full-rule GPU Kernel Time vs Consistency')
+                plt.colorbar(scatter, ax=axes[0,1], label='GPU Operations/sec' if ops_sec else 'Raw Full-rule GPU Kernel Time (μs)')
                 axes[0,1].grid(True, alpha=0.3)
             else:
                 axes[0,1].text(0.5, 0.5, 'Insufficient data', ha='center', va='center', transform=axes[0,1].transAxes)
-                axes[0,1].set_title('GPU Kernel Time vs Consistency (No Data)')
+                axes[0,1].set_title('Raw Full-rule GPU Kernel Time vs Consistency (No Data)')
             # 3. Top 10 fastest Hashcat rule commands. Rule files contain
             # command strings, not semantic names: show each complete source
             # line verbatim without rank prefixes, truncation, or MathText.
@@ -909,9 +940,9 @@ renderPie();renderLegend();renderTable();
                     color=plt.cm.Greens_r(np.linspace(0.2, 0.8, len(top_rules)))
                 )
                 axes[1,0].set_yticks(y_positions, labels=top_rules)
-                axes[1,0].set_xlabel('Slower than fastest rule (%)')
+                axes[1,0].set_xlabel('Slower than fastest rule (%) — raw full-rule time')
                 axes[1,0].set_ylabel('Exact Hashcat rule-file command')
-                axes[1,0].set_title('Top 10 Fastest Hashcat Rule Commands')
+                axes[1,0].set_title('Top 10 Fastest Hashcat Rule Commands (Raw Full-rule Time)')
                 axes[1,0].grid(True, alpha=0.3, axis='x')
                 axes[1,0].invert_yaxis()  # rank 1 (fastest) at the top
                 for tick in axes[1,0].get_yticklabels():
@@ -959,10 +990,11 @@ renderPie();renderLegend();renderTable();
             else:
                 axes[1,1].text(0.5, 0.5, 'No execution time data', ha='center', va='center', transform=axes[1,1].transAxes)
                 axes[1,1].set_title('Relative GPU Performance Tiers (No Data)')
-            fig.suptitle('Comprehensive Statistical Summary', fontsize=16, y=0.99)
+            fig.suptitle('Comprehensive Statistical Summary — Raw Full-rule GPU Timings', fontsize=16, y=0.99)
+            fig.text(0.5, 0.015, 'These rule-level charts use full raw OpenCL event times. No-op baseline subtraction is applied only to the isolated-operator heatmap.', ha='center', va='bottom', fontsize=8)
             if corpus_description:
                 fig.text(0.5, 0.962, corpus_description, ha='center', va='top', fontsize=10)
-            plt.tight_layout(rect=(0, 0, 1, 0.94) if corpus_description else None)
+            plt.tight_layout(rect=(0, 0.04, 1, 0.94))
             plt.savefig(os.path.join(self.output_dir, f"{filename}_statistical.png"), dpi=300, bbox_inches='tight')
             plt.close()
             print(f"{Colors.GREEN}Statistical summary saved: {filename}_statistical.png{Colors.END}")
@@ -990,7 +1022,7 @@ renderPie();renderLegend();renderTable();
                 pass
             axes[0,0].axvline(np.mean(times), color='red', linestyle='--', linewidth=2, label=f'Mean: {np.mean(times):.2f}μs')
             axes[0,0].axvline(np.median(times), color='green', linestyle='--', linewidth=2, label=f'Median: {np.median(times):.2f}μs')
-            axes[0,0].set_xlabel('GPU Kernel Time (μs)')
+            axes[0,0].set_xlabel('Raw full-rule GPU Kernel Time (μs)')
             axes[0,0].set_ylabel('Density')
             axes[0,0].set_title('Performance Distribution with Density Curve')
             axes[0,0].legend()
@@ -999,8 +1031,8 @@ renderPie();renderLegend();renderTable();
             box_plot = axes[0,1].boxplot([times], vert=True, patch_artist=True,
                                           boxprops=dict(facecolor='lightgreen', alpha=0.7),
                                           medianprops=dict(color='red', linewidth=2))
-            axes[0,1].set_ylabel('GPU Kernel Time (μs)')
-            axes[0,1].set_title('GPU Kernel Time Box Plot')
+            axes[0,1].set_ylabel('Raw full-rule GPU Kernel Time (μs)')
+            axes[0,1].set_title('Raw Full-rule GPU Kernel Time Box Plot')
             axes[0,1].set_xticks([1])
             axes[0,1].set_xticklabels(['All Rules'])
             axes[0,1].grid(True, alpha=0.3)
@@ -1019,9 +1051,9 @@ Q3: {np.percentile(times, 75):.2f}μs"""
             sorted_times = np.sort(times)
             cdf = np.arange(1, len(sorted_times)+1) / len(sorted_times)
             axes[1,0].plot(sorted_times, cdf, 'b-', linewidth=2, label='CDF')
-            axes[1,0].set_xlabel('GPU Kernel Time (μs)')
+            axes[1,0].set_xlabel('Raw full-rule GPU Kernel Time (μs)')
             axes[1,0].set_ylabel('Cumulative Probability')
-            axes[1,0].set_title('GPU Kernel Time Cumulative Distribution')
+            axes[1,0].set_title('Raw Full-rule GPU Kernel Time Cumulative Distribution')
             axes[1,0].grid(True, alpha=0.3)
             axes[1,0].legend()
             for p in [25,50,75,90,95]:
@@ -1036,19 +1068,20 @@ Q3: {np.percentile(times, 75):.2f}μs"""
                     pc.set_alpha(0.7)
                 violin_parts['cmeans'].set_color('green')
                 violin_parts['cmedians'].set_color('blue')
-                axes[1,1].set_ylabel('GPU Kernel Time (μs)')
-                axes[1,1].set_title('GPU Kernel Time Violin Plot')
+                axes[1,1].set_ylabel('Raw full-rule GPU Kernel Time (μs)')
+                axes[1,1].set_title('Raw Full-rule GPU Kernel Time Violin Plot')
                 axes[1,1].set_xticks([1])
                 axes[1,1].set_xticklabels(['All Rules'])
                 axes[1,1].grid(True, alpha=0.3)
             except:
                 axes[1,1].hist(times, bins=30, alpha=0.7, color='lightcoral', edgecolor='black')
-                axes[1,1].set_xlabel('GPU Kernel Time (μs)')
+                axes[1,1].set_xlabel('Raw full-rule GPU Kernel Time (μs)')
                 axes[1,1].set_ylabel('Frequency')
-                axes[1,1].set_title('GPU Kernel Time Distribution (Fallback)')
+                axes[1,1].set_title('Raw Full-rule GPU Kernel Time Distribution (Fallback)')
                 axes[1,1].grid(True, alpha=0.3)
-            plt.suptitle('GPU Kernel Time Distribution Analysis', fontsize=16, y=0.98)
-            plt.tight_layout()
+            plt.suptitle('Raw Full-rule GPU Kernel Time Distribution Analysis', fontsize=16, y=0.98)
+            fig.text(0.5, 0.01, 'Full-rule event times are raw. No-op baseline subtraction is used only for the isolated-operator heatmap.', ha='center', va='bottom', fontsize=8)
+            plt.tight_layout(rect=(0, 0.04, 1, 0.94))
             plt.savefig(os.path.join(self.output_dir, f"{filename}_distribution.png"), dpi=300, bbox_inches='tight')
             plt.close()
             print(f"{Colors.GREEN}Performance distribution saved: {filename}_distribution.png{Colors.END}")
@@ -1421,13 +1454,14 @@ class RulePerformanceTester:
             }
 
     def benchmark_individual_operators(self, rules: List[bytes], test_runs: int = 3) -> Dict[str, Dict[str, Any]]:
-        """Measure raw operator kernel time and retain a no-op baseline diagnostic.
+        """Measure operator cost relative to the empty-rule OpenCL baseline.
 
         Each distinct (operator, arguments) signature found in the validated rule
-        file is benchmarked as a one-command rule. A no-op rule is also benchmarked
-        for diagnostics. Heatmap/primary values remain the raw OpenCL event
-        START..END duration; the no-op baseline is reported separately and is
-        never subtracted from the value used to rank or color operators.
+        file is benchmarked as a one-command rule. The same kernel is benchmarked
+        with the no-op rule (:) using the same corpus and launch geometry. The
+        heatmap metric is max(0, raw operator event time - no-op event time).
+        Raw values and the baseline remain in the JSON report. This is a
+        device-side baseline correction, not host/API launch overhead.
         """
         signatures = {}
         for raw_rule in rules:
@@ -1445,9 +1479,8 @@ class RulePerformanceTester:
         if not signatures:
             return {}
 
-        # Preserve the no-op benchmark as a diagnostic baseline. Its result is
-        # recorded in the operator report, but never changes the primary raw
-        # kernel-time measurement used by the heatmap.
+        # Measure the empty-rule baseline with the same test corpus, work-item
+        # count, warm-up, iterations and OpenCL event START..END timing path.
         print(f"{Colors.CYAN}Measuring no-op baseline (:) ...{Colors.END}")
         baseline = self.test_single_rule_performance(b':', test_runs=test_runs)
         baseline_seconds = None
@@ -1459,9 +1492,9 @@ class RulePerformanceTester:
             except (TypeError, ValueError):
                 pass
         if baseline_seconds is None:
-            print(f"{Colors.YELLOW}Could not measure no-op baseline; raw operator kernel times will still be reported.{Colors.END}")
+            print(f"{Colors.YELLOW}Could not measure no-op baseline; operator heatmap will fall back to raw event times and mark the baseline correction unavailable.{Colors.END}")
         else:
-            print(f"{Colors.CYAN}No-op baseline GPU kernel time: {baseline_seconds * 1_000_000.0:.3f} µs (diagnostic only){Colors.END}")
+            print(f"{Colors.CYAN}No-op (:) empty-rule GPU kernel baseline: {baseline_seconds * 1_000_000.0:.3f} µs; subtracting it from isolated operator timings.{Colors.END}")
 
         results = {}
         # Keep the added profiling pass bounded even for very large rule files
@@ -1479,6 +1512,7 @@ class RulePerformanceTester:
         for operator in sorted(sampled_commands):
             variant_kernel_times = []
             variant_incremental_costs = []
+            variant_signed_deltas = []
             variant_errors = []
             for command in sampled_commands[operator]:
                 completed += 1
@@ -1499,37 +1533,61 @@ class RulePerformanceTester:
                 kernel_time_us = raw_seconds * 1_000_000.0
                 variant_kernel_times.append(kernel_time_us)
                 if baseline_seconds is not None:
-                    variant_incremental_costs.append((raw_seconds - baseline_seconds) * 1_000_000.0)
+                    signed_delta_us = (raw_seconds - baseline_seconds) * 1_000_000.0
+                    variant_signed_deltas.append(signed_delta_us)
+                    # Negative deltas can occur from run-to-run noise or timer
+                    # quantization. Report at/below-baseline values as 0 µs.
+                    adjusted_delta_us = max(0.0, signed_delta_us)
+                    variant_incremental_costs.append(adjusted_delta_us)
                     diagnostic = (
-                        f", no-op-adjusted diagnostic {((raw_seconds - baseline_seconds) * 1_000_000.0):.3f} µs"
+                        f", baseline-adjusted {adjusted_delta_us:.3f} µs"
+                        + (" (at/below baseline)" if signed_delta_us < 0 else "")
                     )
                 else:
-                    diagnostic = ", no-op-adjusted diagnostic unavailable"
+                    diagnostic = ", no-op-adjusted value unavailable"
                 print(f"{Colors.CYAN}  Operator {operator!r}: variant {completed}/{total_variants}, "
                       f"GPU kernel time {kernel_time_us:.3f} µs{diagnostic}{Colors.END}")
             if variant_kernel_times:
-                mean_kernel_time_us = float(np.mean(variant_kernel_times))
+                mean_raw_kernel_time_us = float(np.mean(variant_kernel_times))
+                baseline_adjustment_applied = baseline_seconds is not None and bool(variant_incremental_costs)
+                mean_adjusted_kernel_time_us = (
+                    float(np.mean(variant_incremental_costs))
+                    if baseline_adjustment_applied else mean_raw_kernel_time_us
+                )
                 results[operator] = {
-                    # Primary value: exact OpenCL event START..END duration.
-                    'gpu_kernel_time_us': mean_kernel_time_us,
-                    'raw_single_operator_kernel_us': mean_kernel_time_us,
-                    # Keep no-op-adjusted timing as a separate diagnostic only.
+                    # Heatmap primary value: incremental device-side time above
+                    # the empty-rule baseline (or raw fallback if unavailable).
+                    'gpu_kernel_time_us': mean_adjusted_kernel_time_us,
+                    'baseline_adjusted_kernel_time_us': (
+                        mean_adjusted_kernel_time_us if baseline_adjustment_applied else None
+                    ),
                     'incremental_cost_us': (
-                        float(np.mean(variant_incremental_costs))
-                        if variant_incremental_costs else None
+                        mean_adjusted_kernel_time_us if baseline_adjustment_applied else None
+                    ),
+                    'raw_single_operator_kernel_us': mean_raw_kernel_time_us,
+                    'raw_minus_baseline_us': (
+                        float(np.mean(variant_signed_deltas))
+                        if baseline_adjustment_applied else None
                     ),
                     'baseline_noop_kernel_us': (
                         baseline_seconds * 1_000_000.0
                         if baseline_seconds is not None else None
                     ),
+                    'baseline_adjustment_applied': baseline_adjustment_applied,
+                    'baseline_clipped_variants': sum(delta < 0 for delta in variant_signed_deltas),
                     'variants_tested': len(variant_kernel_times),
                     'sampled_variants': len(sampled_commands[operator]),
                     'variant_count': len(signatures[operator]),
                     'errors': variant_errors,
-                    'measurement': 'mean(single_operator_gpu_kernel_time_from_opencl_event_start_end)',
-                    'diagnostic_measurement': (
-                        'mean(single_operator_gpu_kernel_time - noop_gpu_kernel_time)'
-                        if baseline_seconds is not None else None
+                    'measurement': (
+                        'mean(max(0, single_operator_gpu_kernel_event_time - noop_gpu_kernel_event_time))'
+                        if baseline_adjustment_applied else
+                        'mean(single_operator_gpu_kernel_time_from_opencl_event_start_end; raw_fallback_no_baseline)'
+                    ),
+                    'raw_measurement': 'mean(single_operator_gpu_kernel_time_from_opencl_event_start_end)',
+                    'baseline_adjustment': (
+                        'max(0, raw single-operator OpenCL event START..END - no-op (:) OpenCL event START..END)'
+                        if baseline_adjustment_applied else None
                     ),
                 }
         return results
@@ -1555,11 +1613,12 @@ class RulePerformanceTester:
             with open(operator_report_path, 'w', encoding='utf-8') as operator_report:
                 first_operator = next(iter(operator_performance.values()))
                 json.dump({
-                    'measurement': 'isolated one-command GPU kernel time from OpenCL event START..END timestamps',
+                    'measurement': 'no-op-adjusted isolated one-command operator kernel time',
                     'time_unit': 'microseconds',
                     'baseline_noop_kernel_us': first_operator.get('baseline_noop_kernel_us'),
-                    'baseline_role': 'diagnostic only; not subtracted from the heatmap or primary operator time',
-                    'diagnostic_measurement': 'single_operator_gpu_kernel_time - noop_gpu_kernel_time',
+                    'baseline_role': 'empty-rule (:) device-side kernel baseline subtracted from each raw operator event duration; not host/API launch overhead',
+                    'baseline_adjustment': 'max(0, raw single-operator OpenCL event START..END - no-op (:) OpenCL event START..END)',
+                    'heatmap_metric': 'baseline_adjusted_kernel_time_us; raw_single_operator_kernel_us and baseline_noop_kernel_us are retained',
                     'operators': operator_performance,
                 }, operator_report, indent=2, ensure_ascii=False)
             print(f"{Colors.GREEN}Individual operator GPU-kernel-time report saved: {operator_report_path}{Colors.END}")

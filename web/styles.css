@@ -2777,3 +2777,6 @@ body{
 .log-line.info{color:var(--log-info);border-left:2px solid #527da2;padding-left:7px}
 .log-line.debug{color:var(--log-debug);border-left:2px solid #78649b;padding-left:7px;opacity:.86}
 .log-line.error .log-time,.log-line.warn .log-time,.log-line.success .log-time,.log-line.info .log-time,.log-line.debug .log-time{color:#566477}
+
+/* Rule-count indicators are rendered inside the numeric limit fields. The editable limit remains unchanged. */
+.rule-count-field input{padding-right:112px!important;font-variant-numeric:tabular-nums}.rule-count-indicator{position:absolute;right:24px;top:10px;max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#91a17e;font:8px var(--mono);font-weight:500;pointer-events:none}.rule-count-indicator:empty{display:none}.rule-count-field:has(.rule-count-indicator:empty) input{padding-right:10px!important}

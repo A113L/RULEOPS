@@ -183,14 +183,18 @@ def test_concentrator_drop_folder_import_and_dedup_preview_are_exposed():
     assert 'function renderConcentratorCelfInputState()' in js
     assert 'activeConcentratorJobInputRevision === uploadStateRevision.concentrator_files' in js
     assert 'The previous Concentrator input set was cleared after the task finished.' in js
-    assert 'LOG_RENDER_INTERVAL_MS = 500' in js
-    assert 'LOG_LINES_PER_FLUSH = 20' in js
-    assert 'function flushLogQueue(forceDrain = false)' in js and 'document.createDocumentFragment()' in js
-    assert 'if (terminalJobStatus) flushLogQueue(true)' in js
+    # Log rendering is now event-driven from each status-poll response.
+    # Keep this contract aligned with test_gui_log_monitor.py: do not restore
+    # the old fixed 20-line / 500 ms queue, which could leave Aether logs
+    # visibly behind the actual process state.
+    assert 'LOG_RENDER_INTERVAL_MS' not in js
+    assert 'LOG_LINES_PER_FLUSH' not in js
+    assert 'function flushLogQueue()' in js and 'document.createDocumentFragment()' in js
+    assert 'pendingLogEntries.splice(0)' in js
+    assert 'if (receivedNewLogEntries || pendingLogDropped) flushLogQueue()' in js
     assert 'if (statusPollInFlight) return' in js
     assert 'class="terminal-body no-wrap" id="log-output"' in html
     assert 'aria-pressed="false">Wrap: OFF' in html
-    assert 'LOG_RENDER_INTERVAL_MS' in js
     assert 'concentrator-folder' not in css
     assert '.concentrator-preview{' in css
 

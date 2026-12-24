@@ -326,7 +326,7 @@ async function selectLibraryAsset(field, assetId, select) {
       ? { field, source: 'run', run_id: selectedOption.dataset.runId, relative_path: selectedOption.dataset.relativePath }
       : { field, asset_id: assetId };
     const result = await apiPost('/api/library/select', selection);
-    const meta = { name: result.name, size: result.size, library: true, asset_id: result.asset_id, category: result.category, rule_count: result.rule_count };
+    const meta = { name: result.name, size: result.size, library: true, asset_id: result.asset_id, category: result.category, rule_count: result.rule_count, candidate_count: result.candidate_count };
     uploadStateRevision[field] += 1;
     if (field in MULTI_FILE_FIELDS) {
       if (!result.already_selected) uploadState[field] = [...(uploadState[field] || []), meta];
@@ -337,6 +337,7 @@ async function selectLibraryAsset(field, assetId, select) {
       if (field === 'seed') setSeedFileStatus(`✓ ${result.name} · ${humanSize(result.size)} · saved`);
       else if (field === 'celf_seed') setCelfSeedFileStatus(`✓ ${result.name} · ${humanSize(result.size)} · saved`);
       else setUploadCard(field, meta);
+      if (field === 'ranker_source_rules' || field === 'ranker_source_csv') updateCandidateLimitCount();
     }
     renderConcentratorCelfInputState();
     if (field === 'base' || field === 'target' || field === 'seed' || field === 'celf_seed' || field === 'a_string_payloads') scheduleRulestVramEstimate();
@@ -780,6 +781,7 @@ function clearUploadField(field) {
     stateEl.append(dot, text);
   }
   if (field === 'aether_files') updateAetherRuleCountHint();
+  if (field === 'ranker_source_rules' || field === 'ranker_source_csv') updateCandidateLimitCount();
   renderConcentratorCelfInputState();
   const progress = $(`${field}-progress`);
   if (progress) progress.style.width = '0%';
@@ -818,7 +820,7 @@ function uploadFile(field, file) {
     if (xhr.status === 401) { await handleUnauthorizedResponse(); return; }
     if (xhr.status >= 200 && xhr.status < 300 && result.ok) {
       uploadStateRevision[field] += 1;
-      uploadState[field] = { name: result.name, size: result.size, library: !!result.library, asset_id: result.asset_id, category: result.category };
+      uploadState[field] = { name: result.name, size: result.size, library: !!result.library, asset_id: result.asset_id, category: result.category, rule_count: result.rule_count, candidate_count: result.candidate_count };
       if (field === 'seed') {
         setSeedFileStatus(`✓ ${result.name} · ${humanSize(result.size)}`);
       } else if (field === 'celf_seed') {
@@ -826,6 +828,7 @@ function uploadFile(field, file) {
       } else setUploadCard(field, file);
       renderConcentratorCelfInputState();
       if (field === 'target') updateTopNFromTargetSize(result.size);
+      if (field === 'ranker_source_rules' || field === 'ranker_source_csv') updateCandidateLimitCount();
       if (field === 'base' || field === 'target' || field === 'seed' || field === 'celf_seed' || field === 'a_string_payloads') scheduleRulestVramEstimate();
       if (progress) progress.style.width = '100%';
       const uploadLabels = { base: 'BASE', target: 'TARGET', seed: 'Stage S seed rules', celf_seed: 'CELF seed rules', ranker_wordlist: 'Base wordlist', ranker_cracked: 'Cracked-password list', ranker_rules: 'Candidate rules', ranker_source_csv: 'Ranking CSV', ranker_source_rules: 'Optimization ruleset', ranker_analysis_csv: 'Analysis CSV', rulestripper_base: 'Rulestripper BASE', rulestripper_target: 'Rulestripper TARGET', minimizer_rules: 'Minimizer rules', minimizer_probe: 'Minimizer probe wordlist', a_string_payloads: 'A-string payload file' };
@@ -860,23 +863,65 @@ function renderMultiFileState(field) {
 }
 function updateAetherRuleCountHint() {
   const hint = $('aether-max-test-rules-hint');
+  const countBadge = $('aether-max-test-rules-count');
   const summaryEl = $('aether-validation-summary');
   const files = uploadState.aether_files || [];
   if (!files.length) {
-    if (hint) hint.textContent = 'Caps the number of active rules sampled per file. Select a rule file to show its line count.';
+    if (countBadge) { countBadge.textContent = ''; countBadge.removeAttribute('title'); }
+    if (hint) hint.textContent = 'Caps the number of active rules sampled per file. Select a rule file to show its active rule count inside this field.';
     if (summaryEl) summaryEl.textContent = 'Aether checks rule syntax and kernel compatibility before benchmarking, then validates the optimized ruleset again before saving it.';
     return;
   }
+  const knownCounts = files.map((file) => file.rule_count).filter((count) => Number.isInteger(count) && count >= 0);
   const counts = files.map((file) => {
     const ruleCount = Number.isInteger(file.rule_count) && file.rule_count >= 0
       ? `${file.rule_count.toLocaleString()} active rules`
       : 'rule count unavailable';
     return `${file.name}: ${ruleCount}`;
   });
-  if (hint) hint.textContent = `${counts.join(' · ')}. Max test rules limits rules benchmarked per file.`;
+  if (countBadge) {
+    if (knownCounts.length === files.length) {
+      const minCount = Math.min(...knownCounts);
+      const maxCount = Math.max(...knownCounts);
+      countBadge.textContent = minCount === maxCount
+        ? `${minCount.toLocaleString()} available`
+        : `${minCount.toLocaleString()}–${maxCount.toLocaleString()}/file`;
+      countBadge.title = files.map((file) => `${file.name}: ${Number(file.rule_count).toLocaleString()} active rule lines`).join('\n');
+    } else {
+      countBadge.textContent = 'counting…';
+      countBadge.title = 'The server is counting active rule lines.';
+    }
+  }
+  if (hint) hint.textContent = `${counts.join(' · ')}. Max test rules is a per-file benchmark cap; the count is shown inside this field.`;
   if (summaryEl) {
     summaryEl.textContent = 'Aether checks rule syntax and kernel compatibility before benchmarking. The optimized output is validated again before it is saved; rejected rules are listed in the optimization report.';
   }
+}
+
+function updateCandidateLimitCount() {
+  const badge = $('opt-candidates-count');
+  const hint = $('opt-candidates-hint');
+  if (!badge || !hint) return;
+  const source = document.querySelector('input[name="rank_source_type"]:checked')?.value || 'rules';
+  const file = source === 'csv' ? uploadState.ranker_source_csv : uploadState.ranker_source_rules;
+  if (!file) {
+    badge.textContent = '';
+    badge.removeAttribute('title');
+    hint.textContent = 'Top-scored rules fed into CELF. Select a ruleset or ranking CSV to show its available candidate count inside this field.';
+    return;
+  }
+  const count = Number.isInteger(file.candidate_count) && file.candidate_count >= 0
+    ? file.candidate_count
+    : Number.isInteger(file.rule_count) && file.rule_count >= 0 ? file.rule_count : null;
+  if (count == null) {
+    badge.textContent = 'counting…';
+    badge.title = 'The server is counting candidate entries.';
+    hint.textContent = `${file.name}: candidate count is not available yet.`;
+    return;
+  }
+  badge.textContent = `${count.toLocaleString()} available`;
+  badge.title = `${count.toLocaleString()} ${source === 'csv' ? 'non-empty Rule_Data rows' : 'active rule lines'} in ${file.name}`;
+  hint.textContent = `${count.toLocaleString()} ${source === 'csv' ? 'Rule_Data rows' : 'active rule lines'} available in ${file.name}. Candidate limit caps how many are passed to CELF.`;
 }
 // Kept as a thin alias: older call sites refer to this name directly.
 function renderConcentratorFileState() { renderMultiFileState('concentrator_files'); }
@@ -2655,6 +2700,8 @@ async function pollStatus() {
       });
     }
     renderConcentratorCelfInputState();
+    updateAetherRuleCountHint();
+    updateCandidateLimitCount();
     const terminalConcentratorStatus = ['completed', 'failed', 'stopped'].includes(data.status);
     const terminalConcentratorJobId = data.job_id == null ? '' : String(data.job_id);
     if (data.tool === 'concentrator' && terminalConcentratorStatus && terminalConcentratorJobId === activeConcentratorJobId) {
@@ -3096,6 +3143,7 @@ function updateOptimizeSourceVisibility() {
   const csv = document.querySelector('input[name="rank_source_type"][value="csv"]').checked;
   $('opt-csv-upload').hidden = !csv;
   $('opt-rules-upload').hidden = csv;
+  updateCandidateLimitCount();
 }
 function valueOf(id) { return $(id).value.trim(); }
 function integerOrBlank(id, label, minimum = 0) {

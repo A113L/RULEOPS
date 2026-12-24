@@ -479,7 +479,7 @@
               </div>
               <div class="form-grid three-col ranker-fields">
                 <label class="field"><span>Output rules filename</span><input id="opt_output_name" type="text" value="ranker_optimized.rule"></label>
-                <label class="field"><span>Candidate limit</span><input id="opt_candidates" type="number" min="1" value="20000"><small>Top-scored rules fed into CELF.</small></label>
+                <label class="field"><span>Candidate limit</span><div class="input-suffix rule-count-field"><input id="opt_candidates" type="number" min="1" value="20000" aria-describedby="opt-candidates-hint"><b id="opt-candidates-count" class="rule-count-indicator" aria-live="polite" title="Available candidate rules in the selected source"></b></div><small id="opt-candidates-hint">Top-scored rules fed into CELF. Select a ruleset or ranking CSV to show its candidate count.</small></label>
                 <label class="field"><span>Selection budget</span><input id="opt_budget" type="number" min="0" value="0"><small>0 = no selection-count cap; continue until remaining candidates add no new cracked entries. Saturation is limited to the Candidate limit pool; Budget sweep caps the run at its largest cutoff.</small></label>
                 <label class="field field-wide"><span>Budget sweep</span><input id="opt_budgets" type="text" placeholder="64, 250, 5000"><small>Optional comma-separated cutoffs; exports multiple prefixes.</small></label>
                 <label class="field"><span>Rule batch size</span><input id="opt_rule_batch_size" type="number" min="1" value="1024"></label>
@@ -826,7 +826,7 @@
                 <label class="field"><span>Iterations</span><input id="aether-iterations" type="number" min="1" max="100000" value="50"></label>
                 <label class="field"><span>Test runs</span><input id="aether-test-runs" type="number" min="1" max="50" value="3"><small>Repeats per rule, for stable timing.</small></label>
                 <label class="field"><span>Max words</span><input id="aether-max-words" type="number" min="1" max="1000000" value="1000"><small>Exact number of GPU work-items per rule in both dictionary modes.</small></label>
-                <label class="field"><span>Max test rules</span><input id="aether-max-test-rules" type="number" min="1" max="2000000" value="1000"><small id="aether-max-test-rules-hint">Caps rules sampled per file. Select a rule file to show its active rule count.</small></label>
+                <label class="field"><span>Max test rules</span><div class="input-suffix rule-count-field"><input id="aether-max-test-rules" type="number" min="1" max="2000000" value="1000" aria-describedby="aether-max-test-rules-hint"><b id="aether-max-test-rules-count" class="rule-count-indicator" aria-live="polite" title="Active rules available in the selected files"></b></div><small id="aether-max-test-rules-hint">Caps rules sampled per file. Select a rule file to show its active rule count.</small></label>
                 <label class="field"><span>Chart DPI</span><input id="aether-dpi" type="number" min="50" max="600" value="150"><small>Lower = lighter PNGs for the gallery/zip.</small></label>
                 <label class="field"><span>GPU platform index</span><input id="aether-platform" type="number" min="0" max="64" value="0"></label>
                 <label class="field"><span>GPU device index</span><input id="aether-device" type="number" min="0" max="64" value="0"></label>

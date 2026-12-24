@@ -283,11 +283,24 @@ RULEOPS/
 
 ## Documentation
 
-Start at the [documentation index](docs/README.md), organized into [user guides](docs/README.md#user-guides), [engineering references](docs/README.md#engineering-references), and [operations](docs/README.md#operations-and-maintenance).
+The complete documentation index lists **every maintained user guide,
+engineering reference, operations note and release-history page**:
 
-- [User guide for all tools (CLI + UI)](docs/guides/USER_GUIDE.md) — practical workflows
+- [Full documentation index — all links](docs/README.md)
+- [User guide — all tools, UI + CLI](docs/guides/USER_GUIDE.md)
+- [Aether GPU benchmarking methodology](docs/engineering/AETHER_BENCHMARKING.md) — OpenCL kernel timing, throughput, measurement interpretation and optimization
+- [Rule Ranker guide](docs/guides/RANKER.md) · [Rule Ranker CELF engineering](docs/engineering/CELF_RANKER.md)
+- [Concentrator bigrams and CELF](docs/engineering/CONCENTRATOR_BIGRAM_CELF.md)
+- [Rulestripper quick decomposition](docs/engineering/RULESTRIPPER_QUICK_DECOMPOSITION.md)
+- [Hashcat validation and CI](docs/engineering/HASHCAT_VALIDATION_AND_CI.md)
+- [Rule Minimizer guide](docs/guides/MINIMIZER.md)
+- [Security hardening](docs/operations/SECURITY_HARDENING.md) · [systemd deployment](docs/operations/SYSTEMD_SERVICE.md)
 - [CHANGELOG](docs/CHANGELOG.md) — chronological record of project changes
-- [Ruleset quality benchmark](docs/engineering/RULESET_QUALITY_BENCHMARK.md) — compares RULEOPS-attributed outputs (including Concentrator-derived Sapphire rules) against other benchmark entries
+
+**Aether update:** Aether is shipped as part of RULEOPS. To use the latest
+bug-fixed Aether implementation, use the current build from the [official
+RULEOPS GitHub repository](https://github.com/A113L/RULEOPS). The fixes and
+measurement notes are summarized in the [Aether benchmarking methodology](docs/engineering/AETHER_BENCHMARKING.md).
 
 ## Testing
 

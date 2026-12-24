@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import csv
 import heapq
 import os
 import codecs
@@ -4835,6 +4836,36 @@ def count_aether_rules(path: Path) -> int | None:
     return count
 
 
+def count_ranker_candidate_rules(path: Path) -> int | None:
+    """Count active non-no-op rule lines offered to Ranker CELF from a .rule file."""
+    count = 0
+    try:
+        with Path(path).open("r", encoding="utf-8", errors="surrogateescape", newline="") as stream:
+            for line in stream:
+                rule = line.rstrip("\r\n").strip()
+                if not rule or rule == ":" or rule.startswith("#"):
+                    continue
+                count += 1
+    except (OSError, UnicodeError):
+        return None
+    return count
+
+
+def count_ranker_csv_candidates(path: Path) -> int | None:
+    """Count non-empty Rule_Data rows in a Ranker CSV without loading it all into memory."""
+    try:
+        with Path(path).open("r", encoding="utf-8-sig", errors="replace", newline="") as stream:
+            reader = csv.DictReader(stream)
+            if not reader.fieldnames:
+                return None
+            rule_column = next((name for name in reader.fieldnames if str(name).strip().lower() == "rule_data"), None)
+            if rule_column is None:
+                return None
+            return sum(1 for row in reader if str(row.get(rule_column) or "").strip())
+    except (OSError, UnicodeError, csv.Error):
+        return None
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "RULEOPS"
     sys_version = ""
@@ -5178,7 +5209,7 @@ class Handler(BaseHTTPRequestHandler):
                 def _upload_status(item):
                     if not item:
                         return None
-                    return {key: item[key] for key in ("name", "size", "library", "asset_id", "category", "rule_count") if key in item}
+                    return {key: item[key] for key in ("name", "size", "library", "asset_id", "category", "rule_count", "candidate_count") if key in item}
                 data["uploads"] = {
                     k: ([_upload_status(item) for item in v] if isinstance(v, list)
                         else _upload_status(v))
@@ -5839,6 +5870,10 @@ class Handler(BaseHTTPRequestHandler):
                 }
             if aether and field == "aether_files":
                 meta["rule_count"] = count_aether_rules(stored)
+            if field == "ranker_source_rules":
+                meta["candidate_count"] = count_ranker_candidate_rules(stored)
+            elif field == "ranker_source_csv":
+                meta["candidate_count"] = count_ranker_csv_candidates(stored)
             replaced = []
             with LOCK:
                 multi_file_limits = MULTI_FILE_UPLOAD_LIMITS.get(field)
@@ -5867,6 +5902,8 @@ class Handler(BaseHTTPRequestHandler):
                         "library": bool(category), "asset_id": asset_id, "category": category}
             if "rule_count" in meta:
                 response["rule_count"] = meta["rule_count"]
+            if "candidate_count" in meta:
+                response["candidate_count"] = meta["candidate_count"]
             self.send_json(response)
         except Exception as exc:
             with LOCK:
@@ -5935,6 +5972,8 @@ class Handler(BaseHTTPRequestHandler):
                 meta = upload_meta_for_library_asset(category, data.get("asset_id"))
             if field == "aether_files":
                 meta["rule_count"] = count_aether_rules(meta["path"])
+            if field == "ranker_source_rules":
+                meta["candidate_count"] = count_ranker_candidate_rules(meta["path"])
             if field == "a_string_payloads":
                 from rulest.a_string_family import load_a_string_payload_file
                 load_a_string_payload_file(meta["path"])
@@ -5960,7 +5999,7 @@ class Handler(BaseHTTPRequestHandler):
                 if any(item.get("asset_id") == meta["asset_id"] for item in current):
                     self.send_json({"ok": True, "field": field, "name": meta["name"],
                                     "size": meta["size"], "asset_id": meta["asset_id"],
-                                    "rule_count": meta.get("rule_count"), "already_selected": True})
+                                    "rule_count": meta.get("rule_count"), "candidate_count": meta.get("candidate_count"), "already_selected": True})
                     return
                 current_total = sum(int(item.get("size", 0)) for item in current)
                 if len(current) >= max_files:
@@ -5988,6 +6027,8 @@ class Handler(BaseHTTPRequestHandler):
                     "size": meta["size"], "asset_id": meta["asset_id"], "category": category}
         if "rule_count" in meta:
             response["rule_count"] = meta["rule_count"]
+        if "candidate_count" in meta:
+            response["candidate_count"] = meta["candidate_count"]
         self.send_json(response)
 
     def handle_rulest_memory_estimate(self):

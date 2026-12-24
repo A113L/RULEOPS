@@ -526,10 +526,17 @@ class VisualizationEngine:
         ops_sec = [data.get('gpu_operations_per_sec', data.get('operations_per_sec', 0.0)) / 1000
                    for _, data in top_rules]
         cv_values = [data['metrics']['cv_percent'] for _, data in top_rules]
+        # Convert every metric to a relative 0-100 score where 100 is always
+        # better. Scores are normalized across the rules visible in this chart:
+        # lower kernel time and lower CV are better; higher throughput is better.
         times_norm = self.normalize_data(times, invert=True)
         ops_norm = self.normalize_data(ops_sec)
         cv_norm = self.normalize_data(cv_values, invert=True)
-        categories = ['GPU Kernel Time\n(μs)', 'GPU Throughput\n(K ops/sec)', 'Consistency\n(CV %)']
+        categories = [
+            'GPU Kernel Time (μs)\n(quality score, 0-100)',
+            'GPU Throughput (K ops/sec)\n(quality score, 0-100)',
+            'Consistency (CV %)\n(quality score, 0-100)',
+        ]
 
         # Reserve a dedicated right-hand area for 20 complete rule commands.
         # A wider figure keeps the full Hashcat syntax readable without clipping.
@@ -537,17 +544,33 @@ class VisualizationEngine:
         angles = np.linspace(0, 2*np.pi, len(categories), endpoint=False).tolist()
         angles += angles[:1]
         for rule, time_n, ops_n, cv_n in zip(rules, times_norm, ops_norm, cv_norm):
-            values = [time_n, ops_n, cv_n]
-            values += values[:1]
-            ax.plot(angles, values, 'o-', linewidth=2, label=rule, markersize=6, alpha=0.7)
+            metric_scores = [time_n, ops_n, cv_n]
+            # Equal-weight arithmetic mean provides an explicit overall score.
+            # Polygon area is useful for visual shape comparison, but is not
+            # mathematically equivalent to this mean and must not rank rules.
+            mean_score = float(np.mean(metric_scores))
+            values = metric_scores + metric_scores[:1]
+            ax.plot(
+                angles, values, 'o-', linewidth=2,
+                label=f'{rule}  [mean {mean_score:.0f}/100]',
+                markersize=6, alpha=0.7,
+            )
             ax.fill(angles, values, alpha=0.1)
 
         ax.set_xticks(angles[:-1])
         ax.set_xticklabels(categories)
-        ax.set_ylim(0, 1)
-        ax.set_yticks([])
+        ax.set_ylim(0, 100)
+        ax.set_yticks([0, 20, 40, 60, 80, 100])
+        ax.set_yticklabels(['0', '20', '40', '60', '80', '100'])
         ax.grid(True, alpha=0.3)
-        ax.set_title('Rule Performance Radar Chart\n(Top 20 Rules)', size=16, pad=20)
+        ax.set_title('Rule Performance Radar Chart\n(Top 20 Rules · Relative Scores)', size=16, pad=20)
+        ax.text(
+            0.5, -0.10,
+            '100 = best and 0 = worst among the displayed Top 20 rules.\n'
+            'Lower is better for time and CV; higher is better for throughput. '
+            'Axes have equal weight; compare legend mean scores, not polygon area.',
+            transform=ax.transAxes, ha='center', va='top', fontsize=9,
+        )
 
         legend = ax.legend(
             bbox_to_anchor=(1.06, 1.0),
@@ -1033,12 +1056,40 @@ Q3: {np.percentile(times, 75):.2f}μs"""
             print(f"{Colors.RED}Error creating performance distribution: {e}{Colors.END}")
     
     def normalize_data(self, data: List[float], invert: bool = False) -> List[float]:
-        if not data: return []
-        min_val, max_val = min(data), max(data)
-        if max_val == min_val: return [0.5] * len(data)
-        norm = [(x - min_val) / (max_val - min_val) for x in data]
-        if invert: norm = [1 - x for x in norm]
-        return norm
+        """Normalize values to relative 0-100 quality scores (100 is best).
+
+        Scores are relative to the values passed in (the visible Top 20 rules),
+        not an absolute hardware-independent performance grade. Non-finite
+        measurements receive 0; if all finite values tie, all receive 100.
+        """
+        if not data:
+            return []
+
+        numeric_values = []
+        for value in data:
+            try:
+                numeric_values.append(float(value))
+            except (TypeError, ValueError):
+                numeric_values.append(float('nan'))
+
+        finite_values = [value for value in numeric_values if np.isfinite(value)]
+        if not finite_values:
+            return [0.0] * len(numeric_values)
+
+        min_val, max_val = min(finite_values), max(finite_values)
+        if max_val == min_val:
+            return [100.0 if np.isfinite(value) else 0.0 for value in numeric_values]
+
+        scores = []
+        for value in numeric_values:
+            if not np.isfinite(value):
+                scores.append(0.0)
+                continue
+            score = (value - min_val) / (max_val - min_val)
+            if invert:
+                score = 1.0 - score
+            scores.append(float(np.clip(score * 100.0, 0.0, 100.0)))
+        return scores
     
     def generate_dashboard(self, performance_data: Dict, filename: str):
         print(f"{Colors.CYAN}Generating comprehensive visualization dashboard...{Colors.END}")

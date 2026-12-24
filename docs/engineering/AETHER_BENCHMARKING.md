@@ -170,12 +170,14 @@ For each successfully benchmarked input file, Aether can write:
 | `<name>_sorted.rule` | Original rule commands sorted from lowest to highest GPU Kernel Time. Diagnostic timing comments are placed on standalone comment lines before each rule. |
 | `<name>_operator_costs.json` | Isolated operator GPU Kernel Time in microseconds, plus the separately reported no-op baseline and no-op-adjusted diagnostic values. |
 | `<name>_interactive.html` | Standalone interactive report, when visualization is enabled. |
-| `<name>_radar.png` | Radar chart of the fastest 20 rules, using normalized GPU time, GPU throughput and CV. |
+| `<name>_radar.png` | Radar chart of the fastest 20 rules. Each axis is normalized to a relative 0–100 quality score across the rules shown: 100 is best and 0 is worst. Lower GPU Kernel Time and lower CV receive higher scores; higher GPU throughput receives a higher score. The legend includes the equal-weight arithmetic mean of the three axis scores. |
 | `<name>_heatmap.png` | Isolated operator GPU Kernel Time heatmap, when operator measurements are available. |
 | `<name>_statistical.png` | Statistical summary: timing distribution, time-versus-CV view, fastest commands and relative tiers. |
 | `<name>_distribution.png` | GPU Kernel Time distribution plots, including histogram, box plot, cumulative distribution and violin plot (with a histogram fallback). |
 
 The interactive HTML report shows the number of benchmarked rules, mean and median GPU Kernel Time, and mean GPU throughput. Its table includes the exact Hashcat rule command, GPU Kernel Time, GPU operations/second, End-to-End Time and CV. It supports command search, pagination, downloading the selected category, and exporting a chosen number of the fastest measured rules.
+
+Radar scores are relative to the Top 20 rules in that chart, not absolute or hardware-independent grades. Kernel Time and CV are inverted so that higher scores are always better; throughput is scored in the normal direction. The three axes have equal weight in the legend's arithmetic mean. Polygon area is only a visual shape cue and must not be used as the overall ranking—compare the displayed mean scores instead. If all visible values for an axis tie, all tied rules receive 100 for that axis.
 
 ### Relative performance tiers
 

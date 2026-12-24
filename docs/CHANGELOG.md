@@ -5,6 +5,7 @@
 ### Concentrator Combo, CELF and live diagnostics
 
 - Update Aether operator heatmaps to show raw isolated GPU Kernel Time from OpenCL event timestamps; retain the no-op benchmark and its baseline as a separate diagnostic instead of subtracting it from the heatmap value. Rename the RULEST item to Rulest in the sidebar navigation.
+- Normalize Aether's radar chart to relative 0–100 quality scores across the displayed Top 20 rules; invert GPU Kernel Time and CV so 100 always means better, retain throughput's higher-is-better direction, and show the equal-weight mean score in the legend. Document that polygon area is not an overall ranking.
 
 - Remove the parent-folder / subfolder-checklist picker. Keep multi-select individual rule files and recursive directory drag-and-drop, including nested rule files.
 - Display full-length terminal lines by default with horizontal scrolling; render each ordered status-poll log delta immediately instead of throttling the UI at 20 rows per 500 ms. Keep the visible terminal as an 800-line rolling tail and persist complete stdout in `engine.log`.

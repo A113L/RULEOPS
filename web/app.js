@@ -30,21 +30,19 @@ let lastConcentratorPreviewFingerprint = '';
 let activeConcentratorJobId = null;
 let activeConcentratorJobInputRevision = null;
 let lastClearedConcentratorJobId = null;
-// The terminal stores complete event text, but renders it in small batches.
-// This keeps large Combo/CELF streams from creating thousands of DOM nodes in
-// one polling callback while preserving downloadable log history.
+// Keep a bounded rolling terminal view. Each status poll renders its ordered
+// stdout delta immediately; the complete run output is persisted in engine.log.
 const MAX_RENDERED_LOG_LINES = 800;
 const MAX_STORED_LOG_ENTRIES = 20000;
-const LOG_RENDER_INTERVAL_MS = 500;
-const LOG_LINES_PER_FLUSH = 20;
 let pendingLogEntries = [];
 let pendingLogDropped = 0;
-let logFlushTimer = null;
 let lastLogId = 0;
 let logGeneration = null;
 let totalLogEvents = 0;
 let logEntries = [];
 let pollTimer = null;
+// Prevent overlapping snapshots from replaying log events or moving the live view backward.
+let statusPollInFlight = false;
 let appInitialized = false;
 let toastTimer = null;
 let currentStatus = 'idle';
@@ -1141,15 +1139,27 @@ function flushLogQueue() {
   const placeholder = body.querySelector('.terminal-placeholder');
   if (placeholder) placeholder.remove();
   const fragment = document.createDocumentFragment();
-  if (pendingLogDropped) {
+
+  // Status polling returns a complete ordered snapshot of new stdout events.
+  // Render that snapshot in one pass instead of throttling it at 20 lines / 500 ms;
+  // otherwise a fast Aether benchmark can leave the terminal minutes behind the
+  // actual process. The live panel is a rolling tail, while engine.log keeps the
+  // complete output on disk.
+  if (pendingLogEntries.length > MAX_RENDERED_LOG_LINES - 1) {
+    const skipped = pendingLogEntries.length - (MAX_RENDERED_LOG_LINES - 1);
+    pendingLogEntries.splice(0, skipped);
+    pendingLogDropped += skipped;
+  }
+  if (pendingLogDropped > 0) {
     const dropped = pendingLogDropped;
     pendingLogDropped = 0;
     fragment.append(createLogRow({
-      text: `[UI] ${dropped.toLocaleString()} older pending log event(s) were skipped to protect browser responsiveness. The complete run log remains in engine.log.`,
+      text: `[UI] ${dropped.toLocaleString()} older live log line(s) are outside the visible tail. The current stage/progress panel follows the latest engine state; the complete run output remains in engine.log.`,
       time: Date.now() / 1000,
+      level: 'info',
     }));
   }
-  const batch = pendingLogEntries.splice(0, LOG_LINES_PER_FLUSH);
+  const batch = pendingLogEntries.splice(0);
   batch.forEach((entry) => fragment.append(createLogRow(entry)));
   body.append(fragment);
   while (body.children.length > MAX_RENDERED_LOG_LINES) body.removeChild(body.firstChild);
@@ -2481,7 +2491,7 @@ function renderStatus(data) {
   const utilityTools = {
     rulestripper: { label: 'Rulestripper', start: 'rulestripper-start', cancel: 'rulestripper-cancel', stage: 'rulestripper-current-stage', detail: 'rulestripper-stage-detail', runtime: 'rulestripper-runtime', pid: 'rulestripper-pid', pill: 'rulestripper-live-pill', waiting: 'Waiting for Rulestripper' },
     minimizer: { label: 'Rule Minimizer', start: 'minimizer-start', cancel: 'minimizer-cancel', stage: 'minimizer-current-stage', detail: 'minimizer-stage-detail', runtime: 'minimizer-runtime', pid: 'minimizer-pid', pill: 'minimizer-live-pill', waiting: 'Waiting for Rule Minimizer' },
-    aether: { label: 'Aether', start: 'aether-start', cancel: 'aether-cancel', stage: 'aether-current-stage', detail: 'aether-stage-detail', runtime: 'aether-runtime', pid: 'aether-pid', pill: 'aether-live-pill', waiting: 'Waiting for Aether' },
+    aether: { label: 'Aether', start: 'aether-start', cancel: 'aether-cancel', stage: 'aether-current-stage', detail: 'aether-stage-detail', runtime: 'aether-runtime', pid: 'aether-pid', pill: 'aether-live-pill', progress: 'aether-stage-progress', waiting: 'Waiting for Aether' },
   };
   Object.entries(utilityTools).forEach(([tool, ids]) => {
     const active = data.tool === tool;
@@ -2494,6 +2504,20 @@ function renderStatus(data) {
     $(ids.pill).innerHTML = `<i></i> ${toolRunning ? (data.status === 'stopping' ? 'CANCELLING' : 'RUNNING') : active && data.status === 'completed' ? 'COMPLETE' : active && data.status === 'stopped' ? 'CANCELLED' : active && data.status === 'failed' ? 'FAILED' : 'STANDBY'}`;
     $(ids.start).disabled = running;
     $(ids.cancel).disabled = !toolRunning || data.status === 'stopping';
+    if (ids.progress) {
+      const progressPanel = $(ids.progress);
+      const completed = Number(data.progress_completed);
+      const total = Number(data.progress_total);
+      const hasProgress = active && running && Number.isFinite(completed)
+        && Number.isFinite(total) && total > 0 && completed >= 0;
+      progressPanel.hidden = !hasProgress;
+      if (hasProgress) {
+        const percent = Math.max(0, Math.min(100, Math.round(completed * 100 / total)));
+        $('aether-stage-progress-label').textContent = `${formatCount(completed)} / ${formatCount(total)} completed`;
+        $('aether-stage-progress-value').textContent = `${percent}%`;
+        $('aether-stage-progress-bar').style.width = `${percent}%`;
+      }
+    }
   });
   if (data.tool === 'ranker') {
     $('terminal-tool-label').textContent = 'rule-ranker / stdout';
@@ -2553,6 +2577,8 @@ function resetLogView(title = 'Log history cleared', subtitle = 'New engine even
   $('log-line-count').textContent = '0 EVENTS';
 }
 async function pollStatus() {
+  if (statusPollInFlight) return;
+  statusPollInFlight = true;
   try {
     // Snapshot local upload revisions before starting the request. If a user
     // upload/library selection completes while this poll is in flight, its
@@ -2573,9 +2599,18 @@ async function pollStatus() {
         resetLogView('Log history reset', 'Showing events from the current log session.');
       }
     }
-    (data.logs || []).forEach((entry) => { addLog(entry); lastLogId = Math.max(lastLogId, entry.id); });
-    if (data.logs && data.logs.length) $('log-line-count').textContent = `${totalLogEvents.toLocaleString()} EVENTS`;
+    // Ignore replayed log IDs even if an older response was already in flight.
+    let receivedNewLogEntries = false;
+    (data.logs || []).forEach((entry) => {
+      const entryId = Number(entry && entry.id);
+      if (!Number.isFinite(entryId) || entryId <= lastLogId) return;
+      addLog(entry);
+      lastLogId = entryId;
+      receivedNewLogEntries = true;
+    });
     if (data.log_seq > lastLogId) lastLogId = data.log_seq;
+    if (receivedNewLogEntries || pendingLogDropped) flushLogQueue();
+    $('log-line-count').textContent = `${Number(data.log_seq || totalLogEvents).toLocaleString()} EVENTS`;
     let estimatorInputsChanged = false;
     if (data.uploads) {
       Object.keys(uploadState).forEach((field) => {
@@ -2660,6 +2695,8 @@ async function pollStatus() {
       card.setAttribute('aria-label', 'Local engine status: offline');
       card.title = 'The web interface cannot reach the local engine server.';
     }
+  } finally {
+    statusPollInFlight = false;
   }
 }
 async function apiGet(path) {
@@ -3481,7 +3518,6 @@ async function cancelUtilityRun(tool) {
 function initializeApp() {
   initDepthOverrides(); setDefaults(); configureFileInputs(); configureLibrarySelectors();
   renderConcentratorCelfInputState();
-  if (!logFlushTimer) logFlushTimer = window.setInterval(flushLogQueue, LOG_RENDER_INTERVAL_MS);
   const soundToggle = $('completion-sound');
   if (soundToggle) {
     soundToggle.checked = completionSoundEnabled;

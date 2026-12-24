@@ -1898,6 +1898,7 @@ def main() -> None:
             depth_dist[len(_rule_atoms(r))] += 1
     depth_summary = '  '.join(f"d{d}:{depth_dist[d]:,}" for d in sorted(depth_dist))
 
+    log_info(f"[OUT] Writing {max(0, len(all_rules) - int(':' in all_rules)):,} rules to: {args.output}")
     with open(args.output, 'w', encoding='utf-8', errors='surrogateescape') as fh:
         fh.write("# stripper — Hashcat Rule Extractor (Enhanced v1.2)\n")
         fh.write("# Generated      : " + datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S') + "\n")
@@ -1919,6 +1920,7 @@ def main() -> None:
             if rule != ':':
                 fh.write(rule + "\n")
 
+    log_info(f"[OUT] Written to: {args.output}")
     elapsed = time.time() - t_start
     print("")
     log_info(sep)

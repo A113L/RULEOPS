@@ -185,7 +185,9 @@ def test_concentrator_drop_folder_import_and_dedup_preview_are_exposed():
     assert 'The previous Concentrator input set was cleared after the task finished.' in js
     assert 'LOG_RENDER_INTERVAL_MS = 500' in js
     assert 'LOG_LINES_PER_FLUSH = 20' in js
-    assert 'function flushLogQueue()' in js and 'document.createDocumentFragment()' in js
+    assert 'function flushLogQueue(forceDrain = false)' in js and 'document.createDocumentFragment()' in js
+    assert 'if (terminalJobStatus) flushLogQueue(true)' in js
+    assert 'if (statusPollInFlight) return' in js
     assert 'class="terminal-body no-wrap" id="log-output"' in html
     assert 'aria-pressed="false">Wrap: OFF' in html
     assert 'LOG_RENDER_INTERVAL_MS' in js

@@ -1524,6 +1524,7 @@ def main() -> None:
     print(f"[MIN]  Removed     : {bold(red(str(n_removed))):>12s}  ({pct:.1f}%)")
 
     # ── write output ─────────────────────────────────────────────────
+    print(f"[OUT]  Writing {n_kept:,} rules to: {args.output}")
     with open(args.output, 'w', encoding='utf-8') as fh:
         fh.write("# minimizer — Standalone Hashcat Rule Minimizer\n")
         fh.write(f"# Generated  : {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")

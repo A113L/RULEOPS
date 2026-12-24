@@ -3072,8 +3072,32 @@ ANSI_ESCAPE_RE = re.compile(
 )
 PROGRESS_PERCENT_RE = re.compile(r"(?<!\d)(\d{1,3})%\s*\|")
 PROGRESS_COUNT_RE = re.compile(r"\|\s*([\d,]+)\s*/\s*([\d,]+)\s*\[")
+# Rule Ranker uses its own in-place ProgressBar format rather than tqdm:
+# ``MAB sampling [...]  20.0% 2/10 | 00:01 | ETA 00:04 | 0.5 sample/s``.
+# Parse this separately so its dashboard reports completed batches instead of
+# leaving the progress card indeterminate for the whole Ranker run.
+CUSTOM_PROGRESS_BAR_RE = re.compile(
+    r"(?<!\d)(\d{1,3}(?:\.\d+)?)%\s+([\d,]+)\s*/\s*([\d,]+)\s*\|"
+)
+CUSTOM_PROGRESS_RATE_RE = re.compile(
+    r"\|\s*(?:ETA\s+[^|]+\|\s*)?([\d,.]+)\s*([KMGT]?)\s*([A-Za-z][A-Za-z_-]*)/s\b",
+    re.IGNORECASE,
+)
 CELF_SELECTED_PROGRESS_RE = re.compile(r"\bselected\s*=\s*([\d,]+)\s*/\s*([\d,]+)", re.IGNORECASE)
 PROGRESS_RULES_RE = re.compile(r"\brules\s*=\s*([\d,]+)", re.IGNORECASE)
+# Aether emits discrete stdout milestones rather than tqdm bars. Keep current
+# item announcements separate from completed-item milestones so the dashboard
+# never counts work as finished before the GPU measurement has returned.
+AETHER_RULE_CURRENT_PROGRESS_RE = re.compile(r"\bTESTING RULE\s+(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+AETHER_RULE_COMPLETED_PROGRESS_RE = re.compile(
+    r"\bRULE BENCHMARK PROGRESS\s*:\s*([\d,]+)\s*/\s*([\d,]+)", re.IGNORECASE
+)
+AETHER_OPERATOR_START_PROGRESS_RE = re.compile(
+    r"\bSTARTING VARIANT\s+(\d+)\s*/\s*(\d+)\b", re.IGNORECASE
+)
+AETHER_OPERATOR_DONE_PROGRESS_RE = re.compile(
+    r"\bVARIANT\s+(\d+)\s*/\s*(\d+)\b", re.IGNORECASE
+)
 # rulest uses tqdm-style bars with an additional ``spd=12.0K words/s`` or
 # ``spd=812.4M combos/s`` field. Keep this independent of the bar glyphs so
 # Windows consoles, ANSI color, and different Unicode progress characters all
@@ -3140,6 +3164,12 @@ def classify_log_level(line: str) -> str:
     ):
         return "warn"
 
+    # RULEST's DONE banner precedes its final summary and the parent process's
+    # cleanup/manifest phase. Keep it informational so the terminal does not
+    # visually claim the complete web job has already finished.
+    if re.match(r"^DONE\s+RULEST FINISHED\b", upper):
+        return "info"
+
     if (
         tag in {"SUCCESS", "DONE", "OUT", "PASS", "COMPLETE", "COMPLETED"}
         or re.match(r"^(?:DONE|COMPLETED|SUCCESSFULLY FINISHED|FINISHED IN)(?:\b|:)", upper)
@@ -3182,9 +3212,14 @@ def detect_active_stage(line: str):
     # Section headings are emitted exactly when a phase starts. Progress bars
     # also contain the stage name and a percentage marker.
     if "DONE" in upper and "RULEST FINISHED" in upper:
-        return "Completed"
+        # The CLI still prints its final summary (and may flush other output)
+        # after this pipeline banner. Only run_worker may mark the job complete
+        # after the child exits and output/history finalization has succeeded.
+        return "Finalizing run summary"
     if "POST-PROCESSING" in upper or "[MINIMIZE]" in upper or "[MIN]" in upper or "MINIMIZING" in upper:
         return "Minimization"
+    if "[OUT]" in upper and ("WRITTEN" in upper or "SAVED" in upper):
+        return "Finalizing run summary"
     if "SELECTION — CELF" in upper or "SELECTION - CELF" in upper or "[CELF]" in upper or "[SELECT]" in upper:
         return "Rule Selection · CELF"
     if "TOP-N" in upper or "[TOPN]" in upper:
@@ -3202,6 +3237,8 @@ def detect_active_stage(line: str):
         return "Stage 2 · Rule-chain search"
     if "[OUT]" in upper:
         return "Writing output"
+    if "PROCESSING COMPLETE" in upper or ("SAVED" in upper and "RULES" in upper):
+        return "Concentrator · Finalizing outputs"
     if "CONCENTRATOR" in upper and "PROCESSING MODE" in upper:
         return "Concentrator · Processing"
     if "RULE EXTRACTION AND VALIDATION" in upper or "EXTRACTED" in upper:
@@ -3281,30 +3318,51 @@ def detect_aether_active_stage(line: str):
     upper = clean_terminal_text(line).upper()
     if not upper:
         return None
-    if "RULE PERFORMANCE TESTING COMPLETED" in upper:
-        return "Completed"
+    # This message is printed before Aether's final summaries, report writes,
+    # and optional optimization output. Only the parent process may mark the
+    # run Completed after the subprocess exits successfully.
+    if "RULE PERFORMANCE TESTING COMPLETED" in upper or "ALL RESULTS SAVED TO:" in upper or "VISUALIZATIONS SAVED TO:" in upper:
+        return "Aether · Finalizing outputs"
     if any(marker in upper for marker in (
-        "USING DEVICE:", "DEVICE MEMORY:", "OPENCL KERNEL COMPILED",
-        "OPENCL INITIALIZATION", "KERNEL COMPILATION FAILED", "NO GPU DEVICES FOUND",
+        "INITIALIZING OPENCL GPU", "USING DEVICE:", "DEVICE MEMORY:",
+        "OPENCL KERNEL COMPILED", "OPENCL INITIALIZATION",
+        "KERNEL COMPILATION FAILED", "NO GPU DEVICES FOUND",
+        "VISUALIZATION ENGINE INITIALIZED",
     )):
         return "Aether · GPU initialization"
+    if "PREPARING BENCHMARK WORD CORPUS" in upper or "TEST WORDS LOADED:" in upper:
+        return "Aether · Preparing benchmark corpus"
+    if "CONFIGURATION SUMMARY:" in upper or "DICTIONARY MODE:" in upper:
+        return "Aether · Configuring benchmark"
     if "FOUND" in upper and "RULE FILES TO TEST" in upper:
         return "Aether · Preparing rule files"
     if "TESTING RULE FILE:" in upper:
-        return "Aether · Benchmarking rule file"
-    if re.search(r"\bTESTING RULE\s+\d+\s*/\s*\d+", upper):
+        return "Aether · Preparing rule file"
+    if "AETHER VALIDATION:" in upper or "VALIDATING RULE FILE" in upper:
+        return "Aether · Validating rule file"
+    if "MEASURING NO-OP BASELINE" in upper or "NO-OP BASELINE GPU KERNEL TIME:" in upper or "COULD NOT MEASURE NO-OP BASELINE" in upper:
+        return "Aether · Measuring no-op baseline"
+    if "OPERATOR" in upper and ("VARIANT" in upper or "MEASURING" in upper):
+        return "Aether · Profiling operator kernels"
+    if "RULE BENCHMARK PROGRESS:" in upper or re.search(r"\bTESTING RULE\s+\d+\s*/\s*\d+", upper):
         return "Aether · Benchmarking rules"
+    if re.search(r"\bCOMPLETED:\s*[\d,]+\s*/\s*[\d,]+\s+RULES\s+SUCCESSFUL", upper):
+        return "Aether · Summarizing benchmark results"
     if any(marker in upper for marker in (
         "GENERATING COMPREHENSIVE VISUALIZATION DASHBOARD", "DASHBOARD GENERATION COMPLETE",
         "RADAR CHART SAVED:", "HEATMAP SAVED:", "STATISTICAL SUMMARY SAVED:",
         "INTERACTIVE HTML REPORT SAVED:", "PERFORMANCE DISTRIBUTION SAVED:",
+        "INDIVIDUAL OPERATOR GPU-KERNEL-TIME REPORT SAVED:",
     )):
         return "Aether · Generating dashboards"
     if "CREATING OPTIMIZED RULE SET" in upper:
         return "Aether · Optimizing rule set"
     if "OPTIMIZED RULE SET CREATED:" in upper or "OPTIMIZATION REPORT:" in upper:
         return "Aether · Writing optimized rules"
-    if "SORTED RULES SAVED:" in upper or "PERFORMANCE REPORT SAVED:" in upper:
+    if any(marker in upper for marker in (
+        "SAVING SORTED BENCHMARK RULES:", "SAVING PERFORMANCE REPORT:",
+        "SORTED RULES SAVED:", "PERFORMANCE REPORT SAVED:",
+    )):
         return "Aether · Saving benchmark results"
     if "READ " in upper and " RULES FROM " in upper:
         return "Aether · Loading rules"
@@ -3320,7 +3378,11 @@ def update_stage(line: str):
     stage = detect_aether_active_stage(clean) if active_tool == "aether" else detect_active_stage(clean)
     if active_tool == "ranker" and stage is None:
         upper = clean.upper()
-        if "CELF" in upper or "GREEDY" in upper or "POST-PROCESS" in upper:
+        if "WRITING" in upper or "SAVING" in upper or ("SAVED" in upper and "OUTPUT" in upper):
+            stage = "Rule Ranker · Saving outputs"
+        elif "RANKING COMPLETE" in upper or "ANALYSIS COMPLETE" in upper or "OUTPUT FILES CREATED" in upper:
+            stage = "Rule Ranker · Finalizing outputs"
+        elif "CELF" in upper or "GREEDY" in upper or "POST-PROCESS" in upper:
             stage = "Rule Ranker · CELF optimization"
         elif "ANALYSIS" in upper or "EXTRACTING" in upper or "SUMMARY" in upper:
             stage = "Rule Ranker · CSV analysis"
@@ -3330,12 +3392,16 @@ def update_stage(line: str):
             stage = "Rule Ranker"
     elif active_tool == "rulestripper" and stage is None:
         upper = clean.upper()
-        if "[LOAD]" in upper or "SHARED RAM" in upper:
+        if "DONE" in upper and "FINISHED IN" in upper:
+            stage = "Rulestripper · Finalizing run summary"
+        elif "WRITING OUTPUT" in upper or "SAVING OUTPUT" in upper:
+            stage = "Rulestripper · Writing output"
+        elif "[LOAD]" in upper or "SHARED RAM" in upper:
             stage = "Rulestripper · Loading shared wordlists"
         elif "EXTRACTING" in upper or "TARGET WORDS" in upper or "RULES EXTRACTED" in upper:
             stage = "Rulestripper · Rule extraction"
         elif "TOGGLE SEEDS" in upper or "[P0]" in upper:
-            stage = "Rulestripper · Finalizing rules"
+            stage = "Rulestripper · Preparing output"
     elif active_tool == "minimizer" and stage is None:
         upper = clean.upper()
         if "PROBE" in upper or "SIGNATURE" in upper or "COMPUT" in upper:
@@ -3360,16 +3426,35 @@ def update_stage(line: str):
             stage = "Concentrator · Processing"
     pct_match = PROGRESS_PERCENT_RE.search(clean)
     count_match = PROGRESS_COUNT_RE.search(clean)
+    custom_progress_match = CUSTOM_PROGRESS_BAR_RE.search(clean)
     celf_selected_match = CELF_SELECTED_PROGRESS_RE.search(clean)
     rate_match = PROGRESS_RATE_RE.search(clean)
     rules_match = PROGRESS_RULES_RE.search(clean)
+    aether_rule_current_match = AETHER_RULE_CURRENT_PROGRESS_RE.search(clean) if active_tool == "aether" else None
+    aether_rule_completed_match = AETHER_RULE_COMPLETED_PROGRESS_RE.search(clean) if active_tool == "aether" else None
+    aether_operator_start_match = AETHER_OPERATOR_START_PROGRESS_RE.search(clean) if active_tool == "aether" else None
+    aether_operator_done_match = AETHER_OPERATOR_DONE_PROGRESS_RE.search(clean) if active_tool == "aether" else None
     progress = None
     progress_completed = progress_total = None
     progress_rate = None
     progress_rules = None
     if pct_match:
         progress = min(100, int(pct_match.group(1)))
-    if count_match:
+    if active_tool == "aether" and aether_operator_start_match:
+        current = int(aether_operator_start_match.group(1))
+        progress_completed = max(0, current - 1)
+        progress_total = int(aether_operator_start_match.group(2))
+    elif active_tool == "aether" and aether_operator_done_match:
+        progress_completed = int(aether_operator_done_match.group(1))
+        progress_total = int(aether_operator_done_match.group(2))
+    elif active_tool == "aether" and aether_rule_current_match:
+        current = int(aether_rule_current_match.group(1))
+        progress_completed = max(0, current - 1)
+        progress_total = int(aether_rule_current_match.group(2))
+    elif active_tool == "aether" and aether_rule_completed_match:
+        progress_completed = int(aether_rule_completed_match.group(1).replace(",", ""))
+        progress_total = int(aether_rule_completed_match.group(2).replace(",", ""))
+    elif count_match:
         progress_completed = int(count_match.group(1).replace(",", ""))
         progress_total = int(count_match.group(2).replace(",", ""))
         if progress is None and progress_total > 0:
@@ -3379,11 +3464,26 @@ def update_stage(line: str):
         progress_total = int(celf_selected_match.group(2).replace(",", ""))
         if progress_total > 0:
             progress = min(100, round(progress_completed * 100 / progress_total))
+    elif custom_progress_match:
+        progress = min(100, max(0, round(float(custom_progress_match.group(1)))))
+        progress_completed = int(custom_progress_match.group(2).replace(",", ""))
+        progress_total = int(custom_progress_match.group(3).replace(",", ""))
+        if progress_total > 0:
+            progress = min(100, round(progress_completed * 100 / progress_total))
     if rate_match:
         progress_rate = (
             f"{rate_match.group(1)}{rate_match.group(2).upper()} "
             f"{rate_match.group(3).lower()}/s"
         )
+    else:
+        custom_rate_match = CUSTOM_PROGRESS_RATE_RE.search(clean)
+        if custom_rate_match:
+            progress_rate = (
+                f"{custom_rate_match.group(1)}{custom_rate_match.group(2).upper()} "
+                f"{custom_rate_match.group(3).lower()}/s"
+            )
+    if progress_completed is not None and progress_total and progress_total > 0:
+        progress = min(100, round(progress_completed * 100 / progress_total))
     if rules_match:
         progress_rules = int(rules_match.group(1).replace(",", ""))
 
@@ -4525,8 +4625,8 @@ def run_worker(cmd, run_id, run_dir, control_file=None, tool="rulest", storage_b
                 add_log(line)
         pending += decoder.decode(b"", final=True)
         if pending.strip():
-            add_log(pending)
             update_stage(pending)
+            add_log(pending)
         code = proc.wait()
         if storage_guard["error"]:
             error = storage_guard["error"]

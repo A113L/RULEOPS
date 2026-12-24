@@ -40,9 +40,18 @@ def test_live_subphase_markers_are_detected():
     assert app.detect_active_stage("[MINIMIZE] Candidates : 20,000") == "Minimization"
 
 
-def test_minimization_done_message_is_not_misread_as_run_completion():
+def test_pipeline_done_banner_is_not_misread_as_web_job_completion():
     assert app.detect_active_stage("[MINIMIZE] Done") == "Minimization"
-    assert app.detect_active_stage("DONE  rulest finished in 32.1s") == "Completed"
+    assert app.detect_active_stage("DONE  rulest finished in 32.1s") == "Finalizing run summary"
+    assert app.classify_log_level("DONE  rulest finished in 32.1s") == "info"
+
+    reset_stage_state()
+    with app.LOCK:
+        app.STATE["tool"] = "rulest"
+    app.update_stage("DONE  rulest finished in 32.1s")
+    assert app.STATE["status"] == "running"
+    assert app.STATE["stage"] == "Finalizing run summary"
+    assert app.STATE["progress"] is None
 
 
 def test_progress_percent_updates_active_phase_and_detail():
@@ -82,6 +91,49 @@ def test_celf_selected_count_is_exposed_as_stage_progress_for_eta():
     assert app.STATE["progress"] == 25
     assert app.STATE["progress_completed"] == 25
     assert app.STATE["progress_total"] == 100
+
+
+def test_ranker_custom_progress_bar_reports_completed_batches_and_rate():
+    reset_stage_state()
+    with app.LOCK:
+        app.STATE["tool"] = "ranker"
+    line = (
+        "MAB sampling [####--------------------] 20.0% 2/10 "
+        "| 00:12 | ETA 00:48 | 0.5 sample/s"
+    )
+    app.update_stage(line)
+    assert app.STATE["stage"] == "Rule Ranker · GPU scoring"
+    assert app.STATE["progress"] == 20
+    assert app.STATE["progress_completed"] == 2
+    assert app.STATE["progress_total"] == 10
+    assert app.STATE["progress_rate"] == "0.5 sample/s"
+
+
+def test_ranker_output_progress_is_not_mislabeled_as_gpu_scoring():
+    reset_stage_state()
+    with app.LOCK:
+        app.STATE["tool"] = "ranker"
+    app.update_stage(
+        "Write Writing clean rules [##########----------] 50.0% 5/10 "
+        "| 00:01 | ETA 00:01 | 4.0 rules/s"
+    )
+    assert app.STATE["stage"] == "Rule Ranker · Saving outputs"
+    assert app.STATE["progress"] == 50
+    assert app.STATE["progress_completed"] == 5
+    assert app.STATE["progress_total"] == 10
+
+
+def test_concentrator_output_save_moves_monitor_to_finalization():
+    reset_stage_state()
+    with app.LOCK:
+        app.STATE["tool"] = "concentrator"
+    app.update_stage("Saved 150,000 rules (+1 ':' passthrough) -> output.rule")
+    assert app.STATE["stage"] == "Concentrator · Finalizing outputs"
+
+
+def test_output_written_marker_means_final_summary_not_active_file_write():
+    assert app.detect_active_stage("[OUT] Writing output.rule") == "Writing output"
+    assert app.detect_active_stage("[OUT] Written to: output.rule") == "Finalizing run summary"
 
 
 def test_terminal_cleaner_preserves_full_long_line_and_removes_ansi():
@@ -158,6 +210,77 @@ def test_progress_counts_reset_when_stage_changes():
     assert app.STATE["progress_rules"] is None
 
 
+def test_aether_initialization_validation_and_output_phases_are_explicit():
+    assert app.detect_aether_active_stage("Initializing OpenCL GPU device...") == "Aether · GPU initialization"
+    assert app.detect_aether_active_stage("Preparing benchmark word corpus...") == "Aether · Preparing benchmark corpus"
+    assert app.detect_aether_active_stage("Validating rule file: candidate.rule") == "Aether · Validating rule file"
+    assert app.detect_aether_active_stage("Saving performance report: candidate_performance_report.json") == "Aether · Saving benchmark results"
+
+
+def test_aether_completion_banner_is_not_mistaken_for_process_exit():
+    assert app.detect_aether_active_stage("Rule performance testing completed!") == "Aether · Finalizing outputs"
+
+    reset_stage_state()
+    with app.LOCK:
+        app.STATE["tool"] = "aether"
+    app.update_stage("Rule performance testing completed!")
+    assert app.STATE["status"] == "running"
+    assert app.STATE["stage"] == "Aether · Finalizing outputs"
+    assert app.STATE["progress"] is None
+
+
+def test_aether_operator_and_rule_progress_counts_only_completed_work():
+    reset_stage_state()
+    with app.LOCK:
+        app.STATE["tool"] = "aether"
+
+    app.update_stage("Measuring no-op baseline (:) ...")
+    assert app.STATE["stage"] == "Aether · Measuring no-op baseline"
+
+    app.update_stage("Operator 'l': starting variant 3/8 ('l')")
+    assert app.STATE["stage"] == "Aether · Profiling operator kernels"
+    assert app.STATE["progress_completed"] == 2
+    assert app.STATE["progress_total"] == 8
+    assert app.STATE["progress"] == 25
+
+    app.update_stage("Operator 'l': variant 3/8, GPU kernel time 12.5 µs")
+    assert app.STATE["progress_completed"] == 3
+    assert app.STATE["progress_total"] == 8
+    assert app.STATE["progress"] == 38
+
+    app.update_stage("Testing rule 4/10 (source line 14): l")
+    assert app.STATE["stage"] == "Aether · Benchmarking rules"
+    assert app.STATE["progress_completed"] == 3
+    assert app.STATE["progress_total"] == 10
+    assert app.STATE["progress"] == 30
+
+    app.update_stage("Rule benchmark progress: 4/10 rules completed")
+    assert app.STATE["progress_completed"] == 4
+    assert app.STATE["progress_total"] == 10
+    assert app.STATE["progress"] == 40
+
+
+def test_terminal_log_delta_renders_without_a_slow_fixed_batch_queue():
+    js = (app.WEB / "app.js").read_text(encoding="utf-8")
+    assert "if (statusPollInFlight) return" in js
+    assert "entryId <= lastLogId" in js
+    assert "if (receivedNewLogEntries || pendingLogDropped) flushLogQueue()" in js
+    assert "pendingLogEntries.splice(0)" in js
+    assert "LOG_RENDER_INTERVAL_MS" not in js
+    assert "LOG_LINES_PER_FLUSH" not in js
+    assert "statusPollInFlight = false" in js
+    assert "aether-stage-progress-bar" in js
+
+
+def test_aether_live_monitor_shows_stage_progress_counter():
+    html = (app.WEB / "index.html").read_text(encoding="utf-8")
+    css = (app.WEB / "styles.css").read_text(encoding="utf-8")
+    assert 'id="aether-stage-progress"' in html
+    assert 'id="aether-stage-progress-label"' in html
+    assert 'id="aether-stage-progress-value"' in html
+    assert '.utility-tool-grid .aether-stage-progress-track span' in css
+
+
 def test_shared_log_palette_classifies_severity_across_all_tools():
     cases = {
         "[ERROR] OpenCL kernel compilation failed": "error",
@@ -167,7 +290,7 @@ def test_shared_log_palette_classifies_severity_across_all_tools():
         "WARNING: memory pressure is high": "warn",
         "[SECURITY] Storage quota reached": "warn",
         "[SUCCESS] Output saved": "success",
-        "DONE rulest finished in 25.2s": "success",
+        "DONE rulest finished in 25.2s": "info",
         "[OUT] Written to output.rule": "success",
         "[WEB] Starting Rule Ranker workflow": "info",
         "[GPU] NVIDIA device initialized": "info",

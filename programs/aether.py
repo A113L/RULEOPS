@@ -1397,6 +1397,7 @@ class RulePerformanceTester:
         # Preserve the no-op benchmark as a diagnostic baseline. Its result is
         # recorded in the operator report, but never changes the primary raw
         # kernel-time measurement used by the heatmap.
+        print(f"{Colors.CYAN}Measuring no-op baseline (:) ...{Colors.END}")
         baseline = self.test_single_rule_performance(b':', test_runs=test_runs)
         baseline_seconds = None
         if baseline.get('success'):
@@ -1430,9 +1431,18 @@ class RulePerformanceTester:
             variant_errors = []
             for command in sampled_commands[operator]:
                 completed += 1
+                print(
+                    f"{Colors.CYAN}  Operator {operator!r}: starting variant "
+                    f"{completed}/{total_variants} ({command!r}){Colors.END}"
+                )
                 measured = self.test_single_rule_performance(command.encode('utf-8', errors='surrogateescape'), test_runs=test_runs)
                 if not measured.get('success'):
-                    variant_errors.append({'command': command, 'error': measured.get('error', 'benchmark failed')})
+                    error_message = measured.get('error', 'benchmark failed')
+                    variant_errors.append({'command': command, 'error': error_message})
+                    print(
+                        f"{Colors.YELLOW}  Operator {operator!r}: variant "
+                        f"{completed}/{total_variants} failed: {error_message}{Colors.END}"
+                    )
                     continue
                 raw_seconds = float(measured['gpu_kernel_time_seconds'])
                 kernel_time_us = raw_seconds * 1_000_000.0
@@ -1527,6 +1537,7 @@ class RulePerformanceTester:
                       f"{Colors.CYAN}Runs:{Colors.END} {performance_data['test_runs']}")
             else:
                 print(f"    {Colors.RED}FAILED: {performance_data.get('error', 'Unknown error')}{Colors.END}")
+            print(f"{Colors.CYAN}  Rule benchmark progress: {i + 1}/{total_rules} rules completed{Colors.END}")
         rule_performance.sort(key=lambda x: x[1]['execution_time'])
         success_color = Colors.GREEN if successful_tests == total_rules else Colors.YELLOW if successful_tests > total_rules * 0.8 else Colors.RED
         print(f"\n{success_color}Completed: {successful_tests}/{total_rules} rules successful{Colors.END}")

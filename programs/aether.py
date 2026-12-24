@@ -625,7 +625,7 @@ class VisualizationEngine:
             measured_us = kernel_times[idx]
             raw_us = entry.get('raw_single_operator_kernel_us')
             if baseline_adjusted and raw_us is not None:
-                cell_text = f"{char_labels[row, col]}\nΔ {measured_us:.3f}μs\nraw {float(raw_us):.3f}μs"
+                cell_text = f"{char_labels[row, col]}\nΔ {measured_us:.3f}μs\nraw mean {float(raw_us):.3f}μs"
             else:
                 cell_text = f"{char_labels[row, col]}\n{measured_us:.3f}μs\n(raw; no baseline)"
             ax.text(col, row, cell_text,
@@ -637,11 +637,12 @@ class VisualizationEngine:
         if baseline_adjusted and baseline_us is not None:
             title = (
                 'Incremental Operator GPU Kernel Time\n'
-                f'(max(0, operator event − no-op (:) baseline); baseline {baseline_us:.3f} μs; lower = faster)'
+                f'(max(0, mean raw operator event − no-op (:) baseline); baseline {baseline_us:.3f} μs; lower = faster)'
             )
             note = (
-                'Δ = max(0, measured one-command OpenCL event START..END − empty-rule (:) baseline). '
-                'Device-side baseline correction; it does not measure host/API launch overhead.'
+                'Δ = max(0, mean(raw one-command OpenCL event START..END) − empty-rule (:) baseline). '
+                'Aggregation is performed before subtraction, so displayed raw and Δ reconcile exactly. '
+                'Device-side baseline correction; not host/API launch overhead.'
             )
         else:
             title = 'Raw Individual Operator GPU Kernel Time\n(no-op baseline unavailable; no subtraction applied)'
@@ -1459,8 +1460,8 @@ class RulePerformanceTester:
         Each distinct (operator, arguments) signature found in the validated rule
         file is benchmarked as a one-command rule. The same kernel is benchmarked
         with the no-op rule (:) using the same corpus and launch geometry. The
-        heatmap metric is max(0, raw operator event time - no-op event time).
-        Raw values and the baseline remain in the JSON report. This is a
+        heatmap metric is max(0, mean(raw sampled-variant event times) - no-op
+        event time). Raw values and the baseline remain in the JSON report. This is a
         device-side baseline correction, not host/API launch overhead.
         """
         signatures = {}
@@ -1511,7 +1512,6 @@ class RulePerformanceTester:
         completed = 0
         for operator in sorted(sampled_commands):
             variant_kernel_times = []
-            variant_incremental_costs = []
             variant_signed_deltas = []
             variant_errors = []
             for command in sampled_commands[operator]:
@@ -1535,12 +1535,12 @@ class RulePerformanceTester:
                 if baseline_seconds is not None:
                     signed_delta_us = (raw_seconds - baseline_seconds) * 1_000_000.0
                     variant_signed_deltas.append(signed_delta_us)
-                    # Negative deltas can occur from run-to-run noise or timer
-                    # quantization. Report at/below-baseline values as 0 µs.
-                    adjusted_delta_us = max(0.0, signed_delta_us)
-                    variant_incremental_costs.append(adjusted_delta_us)
+                    # Keep per-variant signed deltas for diagnostics. The
+                    # heatmap aggregates raw variants first, then applies the
+                    # published max(0, mean(raw) - baseline) formula once.
+                    diagnostic_delta_us = max(0.0, signed_delta_us)
                     diagnostic = (
-                        f", baseline-adjusted {adjusted_delta_us:.3f} µs"
+                        f", per-variant baseline-adjusted {diagnostic_delta_us:.3f} µs"
                         + (" (at/below baseline)" if signed_delta_us < 0 else "")
                     )
                 else:
@@ -1549,9 +1549,16 @@ class RulePerformanceTester:
                       f"GPU kernel time {kernel_time_us:.3f} µs{diagnostic}{Colors.END}")
             if variant_kernel_times:
                 mean_raw_kernel_time_us = float(np.mean(variant_kernel_times))
-                baseline_adjustment_applied = baseline_seconds is not None and bool(variant_incremental_costs)
+                baseline_adjustment_applied = baseline_seconds is not None and bool(variant_kernel_times)
+                mean_signed_delta_us = (
+                    mean_raw_kernel_time_us - baseline_seconds * 1_000_000.0
+                    if baseline_adjustment_applied else None
+                )
+                # Match the heatmap's displayed formula exactly: aggregate the
+                # raw argument-variant timings first, then subtract the shared
+                # no-op baseline and clamp once at the operator level.
                 mean_adjusted_kernel_time_us = (
-                    float(np.mean(variant_incremental_costs))
+                    max(0.0, mean_signed_delta_us)
                     if baseline_adjustment_applied else mean_raw_kernel_time_us
                 )
                 results[operator] = {
@@ -1565,10 +1572,7 @@ class RulePerformanceTester:
                         mean_adjusted_kernel_time_us if baseline_adjustment_applied else None
                     ),
                     'raw_single_operator_kernel_us': mean_raw_kernel_time_us,
-                    'raw_minus_baseline_us': (
-                        float(np.mean(variant_signed_deltas))
-                        if baseline_adjustment_applied else None
-                    ),
+                    'raw_minus_baseline_us': mean_signed_delta_us,
                     'baseline_noop_kernel_us': (
                         baseline_seconds * 1_000_000.0
                         if baseline_seconds is not None else None
@@ -1580,13 +1584,14 @@ class RulePerformanceTester:
                     'variant_count': len(signatures[operator]),
                     'errors': variant_errors,
                     'measurement': (
-                        'mean(max(0, single_operator_gpu_kernel_event_time - noop_gpu_kernel_event_time))'
+                        'max(0, mean(single_operator_gpu_kernel_event_time) - noop_gpu_kernel_event_time)'
                         if baseline_adjustment_applied else
                         'mean(single_operator_gpu_kernel_time_from_opencl_event_start_end; raw_fallback_no_baseline)'
                     ),
                     'raw_measurement': 'mean(single_operator_gpu_kernel_time_from_opencl_event_start_end)',
+                    'variant_aggregation': 'arithmetic_mean_of_successfully_measured_raw_variant_times_before_baseline_subtraction',
                     'baseline_adjustment': (
-                        'max(0, raw single-operator OpenCL event START..END - no-op (:) OpenCL event START..END)'
+                        'max(0, mean(raw single-operator OpenCL event START..END) - no-op (:) OpenCL event START..END)'
                         if baseline_adjustment_applied else None
                     ),
                 }
@@ -1616,9 +1621,9 @@ class RulePerformanceTester:
                     'measurement': 'no-op-adjusted isolated one-command operator kernel time',
                     'time_unit': 'microseconds',
                     'baseline_noop_kernel_us': first_operator.get('baseline_noop_kernel_us'),
-                    'baseline_role': 'empty-rule (:) device-side kernel baseline subtracted from each raw operator event duration; not host/API launch overhead',
-                    'baseline_adjustment': 'max(0, raw single-operator OpenCL event START..END - no-op (:) OpenCL event START..END)',
-                    'heatmap_metric': 'baseline_adjusted_kernel_time_us; raw_single_operator_kernel_us and baseline_noop_kernel_us are retained',
+                    'baseline_role': 'empty-rule (:) device-side kernel baseline subtracted from the mean raw operator event duration; not host/API launch overhead',
+                    'baseline_adjustment': 'max(0, mean(raw single-operator OpenCL event START..END) - no-op (:) OpenCL event START..END)',
+                    'heatmap_metric': 'max(0, raw_single_operator_kernel_us - baseline_noop_kernel_us); raw_single_operator_kernel_us stores the mean across sampled variants',
                     'operators': operator_performance,
                 }, operator_report, indent=2, ensure_ascii=False)
             print(f"{Colors.GREEN}Individual operator GPU-kernel-time report saved: {operator_report_path}{Colors.END}")

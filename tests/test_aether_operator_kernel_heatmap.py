@@ -165,6 +165,37 @@ def test_operator_benchmark_subtracts_noop_baseline_and_retains_raw_times():
     assert result["u"]["raw_measurement"].startswith("mean(single_operator_gpu_kernel_time")
 
 
+def test_operator_heatmap_subtracts_baseline_from_mean_raw_time_not_mean_of_clipped_variants():
+    def parse_rule(rule_text):
+        parsed = [(rule_text[0], rule_text[1:])] if rule_text else []
+        return "valid", None, len(parsed), parsed
+
+    harness = _operator_benchmark_harness(parse_rule)
+    tester = harness()
+    # The two sampled variants average to 6.841 µs. Their individual clipped
+    # deltas would average to 0.293 µs, which does not match the chart formula
+    # max(0, displayed raw mean - shared baseline).
+    timings = {
+        b":": 7.001e-6,
+        b"'": 6.095e-6,
+        b"'1": 7.587e-6,
+    }
+    tester.test_single_rule_performance = lambda command, test_runs: {
+        "success": True, "gpu_kernel_time_seconds": timings[command]
+    }
+
+    result = tester.benchmark_individual_operators([b"'", b"'1"], test_runs=1)["'"]
+
+    assert np.isclose(result["raw_single_operator_kernel_us"], 6.841)
+    assert np.isclose(result["baseline_noop_kernel_us"], 7.001)
+    assert np.isclose(result["raw_minus_baseline_us"], -0.160)
+    assert result["baseline_adjusted_kernel_time_us"] == 0.0
+    assert result["gpu_kernel_time_us"] == 0.0
+    assert result["incremental_cost_us"] == 0.0
+    assert result["baseline_clipped_variants"] == 1
+    assert result["measurement"].startswith("max(0, mean(")
+
+
 def test_operator_baseline_subtraction_clamps_negative_delta_to_zero():
     def parse_rule(rule_text):
         parsed = [(rule_text[0], rule_text[1:])] if rule_text else []
@@ -236,6 +267,7 @@ def test_heatmap_plots_baseline_adjusted_kernel_time_and_explains_formula():
     assert "no-op (:) baseline" in captured["title"]
     assert "lower = faster" in captured["title"]
     assert any("host/API launch overhead" in note for note in captured["texts"])
+    assert any("Aggregation is performed before subtraction" in note for note in captured["texts"])
 
 
 def test_sidebar_navigation_uses_title_case_rulest_label():

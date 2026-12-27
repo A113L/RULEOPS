@@ -32,6 +32,7 @@ measurement definitions and interpretation notes.
 | Review performance measurements and profiling output | [Performance diagnostics](engineering/PERFORMANCE_DIAGNOSTICS.md) |
 | Secure or deploy the web application | [Security hardening](operations/SECURITY_HARDENING.md) · [systemd deployment](operations/SYSTEMD_SERVICE.md) |
 | Find the dated record of changes | [Changelog](CHANGELOG.md) |
+| Review the origin and scope of RULEOPS OpenCL kernels | [Kernel provenance statement](KERNEL_PROVENANCE.md) |
 
 ## User guides
 

@@ -123,7 +123,7 @@ static int hex_value(unsigned char c) {
     if (c >= 'A' && c <= 'F') return c - 'A' + 10;
     return -1;
 }
-// Return 0 on success, -2 on output-length overflow.
+// Return 1 when the word changes, 0 for a no-op, or -2 on output overflow.
 static int duplicate_front(const unsigned char* in, int in_len,
                            unsigned char* out, int* out_len, int* changed, int n) {
     if (n > in_len) n = in_len;
@@ -131,18 +131,25 @@ static int duplicate_front(const unsigned char* in, int in_len,
     if (new_len > MAX_OUTPUT_LEN) return -2;
     for (int i = 0; i < n; i++) out[i] = in[i];
     for (int i = 0; i < in_len; i++) out[n + i] = in[i];
-    *out_len = new_len; *changed = 1;
-    return 0;
+    *out_len = new_len;
+    *changed = (n > 0 && in_len > 0);
+    return *changed;
 }
 static int duplicate_back(const unsigned char* in, int in_len,
                           unsigned char* out, int* out_len, int* changed, int n) {
-    if (n > in_len) n = in_len;
+    if (n > in_len) {
+        *out_len = in_len;
+        for (int i = 0; i < in_len; i++) out[i] = in[i];
+        *changed = 0;
+        return 0;
+    }
     int new_len = in_len + n;
     if (new_len > MAX_OUTPUT_LEN) return -2;
     for (int i = 0; i < in_len; i++) out[i] = in[i];
     for (int i = 0; i < n; i++) out[in_len + i] = in[in_len - n + i];
-    *out_len = new_len; *changed = 1;
-    return 0;
+    *out_len = new_len;
+    *changed = (n > 0 && in_len > 0);
+    return *changed;
 }
 static int duplicate_word(const unsigned char* in, int in_len,
                           unsigned char* out, int* out_len, int* changed, int times) {
@@ -150,8 +157,9 @@ static int duplicate_word(const unsigned char* in, int in_len,
     if (new_len > MAX_OUTPUT_LEN) return -2;
     for (int rep = 0; rep <= times; rep++)
         for (int i = 0; i < in_len; i++) out[rep * in_len + i] = in[i];
-    *out_len = new_len; *changed = 1;
-    return 0;
+    *out_len = new_len;
+    *changed = (times > 0 && in_len > 0);
+    return *changed;
 }
 static void rotate_left(const unsigned char* in, int in_len,
                         unsigned char* out, int* out_len, int* changed, int n) {

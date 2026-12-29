@@ -959,32 +959,32 @@ inline int lookup_cracked_fingerprint(__global const ulong* hashes,
 // Operation helpers (take input buffer, output buffer, lengths, and arguments)
 // ----------------------------------------------------------------------------
 static int duplicate_front(const unsigned char* in, int in_len,
-                            unsigned char* out, int* out_len, int* changed, int n) {{
-    // BUG FIX: 'y' operator prepends first N chars to the FRONT of the word.
-    // Old code appended them to the back (which is what 'Y'/duplicate_back does).
-    // Correct: out = in[0..n) + in[0..in_len)
+                           unsigned char* out, int* out_len, int* changed, int n) {{
     if (n > in_len) n = in_len;
     int new_len = in_len + n;
     if (new_len > MAX_OUTPUT_LEN) return -2;
     for (int i = 0; i < n; i++) out[i] = in[i];
     for (int i = 0; i < in_len; i++) out[n + i] = in[i];
     *out_len = new_len;
-    *changed = 1;
-    return 0;
+    *changed = (n > 0 && in_len > 0);
+    return *changed;
 }}
-
 static int duplicate_back(const unsigned char* in, int in_len,
-                           unsigned char* out, int* out_len, int* changed, int n) {{
-    if (n > in_len) n = in_len;
+                          unsigned char* out, int* out_len, int* changed, int n) {{
+    if (n > in_len) {{
+        *out_len = in_len;
+        for (int i = 0; i < in_len; i++) out[i] = in[i];
+        *changed = 0;
+        return 0;
+    }}
     int new_len = in_len + n;
     if (new_len > MAX_OUTPUT_LEN) return -2;
     for (int i = 0; i < in_len; i++) out[i] = in[i];
     for (int i = 0; i < n; i++) out[in_len + i] = in[in_len - n + i];
     *out_len = new_len;
-    *changed = 1;
-    return 0;
+    *changed = (n > 0 && in_len > 0);
+    return *changed;
 }}
-
 static int duplicate_word(const unsigned char* in, int in_len,
                            unsigned char* out, int* out_len, int* changed, int times) {{
     int new_len = in_len * (times + 1);
@@ -995,10 +995,9 @@ static int duplicate_word(const unsigned char* in, int in_len,
         }}
     }}
     *out_len = new_len;
-    *changed = 1;
-    return 0;
+    *changed = (times > 0 && in_len > 0);
+    return *changed;
 }}
-
 static void rotate_left(const unsigned char* in, int in_len,
                         unsigned char* out, int* out_len, int* changed, int n) {{
     if (in_len <= 0) {{ *out_len = 0; *changed = 0; return; }}

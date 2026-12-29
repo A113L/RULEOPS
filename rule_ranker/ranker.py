@@ -987,6 +987,8 @@ static int duplicate_back(const unsigned char* in, int in_len,
 }}
 static int duplicate_word(const unsigned char* in, int in_len,
                            unsigned char* out, int* out_len, int* changed, int times) {{
+    *out_len = in_len;
+    if (times == 0 || in_len <= 0) {{ *changed = 0; return 0; }}
     int new_len = in_len * (times + 1);
     if (new_len > MAX_OUTPUT_LEN) return -2;
     for (int rep = 0; rep <= times; rep++) {{
@@ -1041,7 +1043,7 @@ static int apply_single_command(const unsigned char* in, int in_len,
                                 unsigned char* out, int* out_len,
                                 const unsigned char* cmd, int cmd_len) {{
     int changed = 0;
-    *out_len = 0;
+    *out_len = in_len;
 
     // --- Single‑character commands ---
     if (cmd_len == 1) {{
@@ -1334,7 +1336,7 @@ static int apply_single_command(const unsigned char* in, int in_len,
                 if (n >= 0) return duplicate_back(in, in_len, out, out_len, &changed, n);
                 break;
             case 'z':
-                if (n > 0) {{
+                if (n > 0 && in_len > 0) {{
                     if (in_len + n > MAX_OUTPUT_LEN) return -2;
                     out[0] = in[0];
                     for (int i = 0; i < n; i++) out[i+1] = in[0];
@@ -1344,7 +1346,7 @@ static int apply_single_command(const unsigned char* in, int in_len,
                 }}
                 break;
             case 'Z':
-                if (n > 0) {{
+                if (n > 0 && in_len > 0) {{
                     if (in_len + n > MAX_OUTPUT_LEN) return -2;
                     for (int i = 0; i < in_len; i++) out[i] = in[i];
                     for (int i = 0; i < n; i++) out[in_len + i] = in[in_len-1];
@@ -1588,33 +1590,29 @@ static int apply_single_command(const unsigned char* in, int in_len,
 void apply_hashcat_rule(const unsigned char* word, int word_len,
                         const unsigned char* rule, int rule_len,
                         unsigned char* output, int* out_len, int* changed) {{
-    // Two working buffers
     unsigned char buf0[MAX_OUTPUT_LEN];
     unsigned char buf1[MAX_OUTPUT_LEN];
     unsigned char* in_buf = (unsigned char*)word;
+    unsigned char* out_buf = buf0;
     int in_len = word_len;
-    int cur_changed = 0;
     int final_changed = 0;
-
     int pos = 0;
     while (pos < rule_len) {{
-        // Determine command length. Whitespace separates commands only at
-        // command boundaries; whitespace inside an A-string is consumed below.
         unsigned char cmd_char = rule[pos];
         if (cmd_char == ' ' || cmd_char == '\\t' || cmd_char == '\\r' || cmd_char == '\\n') {{
             pos++;
             continue;
         }}
-        int cmd_len = (cmd_char == 'N') ? 4 : 1;
+        int cmd_len = 1;
         if (cmd_char == 'A') {{
             if (pos + 2 >= rule_len) break;
             unsigned char delimiter = rule[pos + 2];
             int end = pos + 3;
             int closed = 0;
             while (end < rule_len) {{
-                if (rule[end] == '\\\\' && end + 3 < rule_len && rule[end + 1] == 'x' &&
-                    hex_value(rule[end + 2]) >= 0 && hex_value(rule[end + 3]) >= 0) {{
-                    int escaped_byte = (hex_value(rule[end + 2]) << 4) | hex_value(rule[end + 3]);
+                if (rule[end] == '\\\\' && end + 3 < rule_len && rule[end+1] == 'x' &&
+                    hex_value(rule[end+2]) >= 0 && hex_value(rule[end+3]) >= 0) {{
+                    int escaped_byte = (hex_value(rule[end+2]) << 4) | hex_value(rule[end+3]);
                     end += 4;
                     if (delimiter < 0x80 && escaped_byte == delimiter) {{ closed = 1; break; }}
                     continue;
@@ -1624,60 +1622,39 @@ void apply_hashcat_rule(const unsigned char* word, int word_len,
             }}
             if (!closed) break;
             cmd_len = end - pos;
-        }} else if (cmd_char != 'N' && (cmd_char == 's' || cmd_char == 'x' || cmd_char == 'O' || cmd_char == 'i' ||
-            cmd_char == 'o' || cmd_char == '*' || cmd_char == '3' || cmd_char == 'v' || cmd_char == 'B' || cmd_char == '%' || cmd_char == '=')) {{
+        }} else if (cmd_char == 'N') {{
+            cmd_len = 4;
+        }} else if (cmd_char=='s'||cmd_char=='x'||cmd_char=='O'||cmd_char=='i'||cmd_char=='o'||
+            cmd_char=='*'||cmd_char=='3'||cmd_char=='v'||cmd_char=='B'||cmd_char=='%'||cmd_char=='=') {{
             cmd_len = 3;
-        }} else if (pos + 1 < rule_len && (cmd_char == 'T' || cmd_char == 'D' || cmd_char == 'L' ||
-                                         cmd_char == 'R' || cmd_char == '+' || cmd_char == '-' ||
-                                         cmd_char == '.' || cmd_char == ',' || cmd_char == '\\'' ||
-                                         cmd_char == '^' || cmd_char == '$' || cmd_char == '@' ||
-                                         cmd_char == '!' || cmd_char == '/' || cmd_char == '(' ||
-                                         cmd_char == ')' || cmd_char == 'y' || cmd_char == 'Y' ||
-                                         cmd_char == 'z' || cmd_char == 'Z' || cmd_char == 'p' ||
-                                         cmd_char == '{{' || cmd_char == '}}' || cmd_char == '[' ||
-                                         cmd_char == ']' || cmd_char == '_' || cmd_char == 'e')) {{
+        }} else if (pos+1 < rule_len && (cmd_char=='T'||cmd_char=='D'||cmd_char=='L'||cmd_char=='R'||
+                    cmd_char=='+'||cmd_char=='-'||cmd_char=='.'||cmd_char==','||cmd_char=='\\''||
+                    cmd_char=='^'||cmd_char=='$'||cmd_char=='@'||cmd_char=='!'||cmd_char=='/'||
+                    cmd_char=='('||cmd_char==')'||cmd_char=='y'||cmd_char=='Y'||cmd_char=='z'||
+                    cmd_char=='Z'||cmd_char=='p'||cmd_char=='_'||cmd_char=='e'||cmd_char=='{{'||cmd_char=='}}')) {{
             cmd_len = 2;
         }}
-        // Ensure we don't go beyond rule length
-        if (pos + cmd_len > rule_len) {{
-            // Partial command at end – treat as identity
-            break;
-        }}
+        if (pos + cmd_len > rule_len) break;
 
-        // Apply the command to the current input buffer
-        int result = apply_single_command(in_buf, in_len, buf0, out_len, rule + pos, cmd_len);
+        int out_len_local = in_len;
+        int result = apply_single_command(in_buf, in_len, out_buf, &out_len_local, rule+pos, cmd_len);
         if (result < 0) {{
-            // Reject or overflow: the entire rule is invalid for this word.
-            // Never continue the rule chain with an empty intermediate.
             *out_len = 0;
             *changed = result;
             return;
         }}
+        // A no-op is an identity operation. Keep the existing input pointer and
+        // avoid copying an unchanged word through the scratch buffers.
         if (result == 1) {{
             final_changed = 1;
+            in_buf = out_buf;
+            in_len = out_len_local;
+            out_buf = (out_buf == buf0) ? buf1 : buf0;
         }}
-
-        // Swap buffers for next iteration
-        // New input becomes output of this command
-        unsigned char* temp = (unsigned char*)in_buf;
-        in_buf = buf0;
-        in_len = *out_len;
-        // Copy result to buf1 for next iteration if needed (we'll swap)
-        // For now, we'll use two buffers and swap pointers
-        // But we need to copy to buf1 if we want to reuse buf0 for next output
-        // Simpler: after applying, copy from buf0 to buf1 and swap
-        for (int i = 0; i < in_len; i++) {{
-            buf1[i] = buf0[i];
-        }}
-        in_buf = buf1;
         pos += cmd_len;
     }}
-
-    // Final result is in in_buf
     *out_len = in_len;
-    for (int i = 0; i < in_len; i++) {{
-        output[i] = in_buf[i];
-    }}
+    for (int i = 0; i < in_len; i++) output[i] = in_buf[i];
     *changed = final_changed;
 }}
 

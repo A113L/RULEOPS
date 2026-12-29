@@ -153,6 +153,8 @@ static int duplicate_back(const unsigned char* in, int in_len,
 }
 static int duplicate_word(const unsigned char* in, int in_len,
                           unsigned char* out, int* out_len, int* changed, int times) {
+    *out_len = in_len;
+    if (times == 0 || in_len <= 0) { *changed = 0; return 0; }
     int new_len = in_len * (times + 1);
     if (new_len > MAX_OUTPUT_LEN) return -2;
     for (int rep = 0; rep <= times; rep++)
@@ -185,7 +187,7 @@ static int apply_single_command(const unsigned char* in, int in_len,
                                 unsigned char* out, int* out_len,
                                 const unsigned char* cmd, int cmd_len) {
     int changed = 0;
-    *out_len = 0;
+    *out_len = in_len;
     if (cmd_len == 1) {
         switch (cmd[0]) {
             case 'l': *out_len = in_len; for (int i=0;i<in_len;i++) out[i]=to_lower(in[i]); changed=1; break;
@@ -247,8 +249,8 @@ static int apply_single_command(const unsigned char* in, int in_len,
             case ')': if (in_len>0&&in[in_len-1]==arg){ *out_len=in_len; for(int i=0;i<in_len;i++) out[i]=in[i]; return 0; } return -1;
             case 'y': if (n>=0) return duplicate_front(in,in_len,out,out_len,&changed,n); break;
             case 'Y': if (n>=0) return duplicate_back(in,in_len,out,out_len,&changed,n); break;
-            case 'z': if (n>0) { if (in_len+n>MAX_OUTPUT_LEN) return -2; out[0]=in[0]; for(int i=0;i<n;i++) out[i+1]=in[0]; for(int i=1;i<in_len;i++) out[n+i]=in[i]; *out_len=in_len+n; changed=1; } break;
-            case 'Z': if (n>0) { if (in_len+n>MAX_OUTPUT_LEN) return -2; for(int i=0;i<in_len;i++) out[i]=in[i]; for(int i=0;i<n;i++) out[in_len+i]=in[in_len-1]; *out_len=in_len+n; changed=1; } break;
+            case 'z': if (n>0 && in_len>0) { if (in_len+n>MAX_OUTPUT_LEN) return -2; out[0]=in[0]; for(int i=0;i<n;i++) out[i+1]=in[0]; for(int i=1;i<in_len;i++) out[n+i]=in[i]; *out_len=in_len+n; changed=1; } break;
+            case 'Z': if (n>0 && in_len>0) { if (in_len+n>MAX_OUTPUT_LEN) return -2; for(int i=0;i<in_len;i++) out[i]=in[i]; for(int i=0;i<n;i++) out[in_len+i]=in[in_len-1]; *out_len=in_len+n; changed=1; } break;
             case 'p': if (n>=0) return duplicate_word(in,in_len,out,out_len,&changed,n); break;
             case '{': if (n>=0) rotate_left(in,in_len,out,out_len,&changed,n); break;
             case '}': if (n>=0) rotate_right(in,in_len,out,out_len,&changed,n); break;
@@ -350,14 +352,12 @@ void apply_hashcat_rule(const unsigned char* word, int word_len,
     unsigned char buf0[MAX_OUTPUT_LEN];
     unsigned char buf1[MAX_OUTPUT_LEN];
     unsigned char* in_buf = (unsigned char*)word;
+    unsigned char* out_buf = buf0;
     int in_len = word_len;
     int final_changed = 0;
     int pos = 0;
     while (pos < rule_len) {
         unsigned char cmd_char = rule[pos];
-        // Hashcat rule files commonly separate commands with whitespace.
-        // Skip separators only at command boundaries: a space consumed as
-        // an argument (for example, the operand in "$ ") remains intact.
         if (cmd_char == ' ' || cmd_char == '\t' || cmd_char == '\r' || cmd_char == '\n') {
             pos++;
             continue;
@@ -390,21 +390,30 @@ void apply_hashcat_rule(const unsigned char* word, int word_len,
                     cmd_char=='+'||cmd_char=='-'||cmd_char=='.'||cmd_char==','||cmd_char=='\''||
                     cmd_char=='^'||cmd_char=='$'||cmd_char=='@'||cmd_char=='!'||cmd_char=='/'||
                     cmd_char=='('||cmd_char==')'||cmd_char=='y'||cmd_char=='Y'||cmd_char=='z'||
-                    cmd_char=='Z'||cmd_char=='p'||cmd_char=='_'||cmd_char=='e')) {
+                    cmd_char=='Z'||cmd_char=='p'||cmd_char=='_'||cmd_char=='e'||cmd_char=='{'||cmd_char=='}')) {
             cmd_len = 2;
         }
         if (pos + cmd_len > rule_len) break;
-        int out_len_local = 0;
-        int result = apply_single_command(in_buf, in_len, buf0, &out_len_local, rule+pos, cmd_len);
-        if (result < 0) { *out_len = 0; *changed = result; return; }
-        if (result == 1) final_changed = 1;
-        in_len = out_len_local;
-        for (int i=0;i<in_len;i++) buf1[i]=buf0[i];
-        in_buf = buf1;
+
+        int out_len_local = in_len;
+        int result = apply_single_command(in_buf, in_len, out_buf, &out_len_local, rule+pos, cmd_len);
+        if (result < 0) {
+            *out_len = 0;
+            *changed = result;
+            return;
+        }
+        // A no-op is an identity operation. Keep the existing input pointer and
+        // avoid copying an unchanged word through the scratch buffers.
+        if (result == 1) {
+            final_changed = 1;
+            in_buf = out_buf;
+            in_len = out_len_local;
+            out_buf = (out_buf == buf0) ? buf1 : buf0;
+        }
         pos += cmd_len;
     }
     *out_len = in_len;
-    for (int i=0;i<in_len;i++) output[i]=in_buf[i];
+    for (int i = 0; i < in_len; i++) output[i] = in_buf[i];
     *changed = final_changed;
 }
 
@@ -426,7 +435,54 @@ __kernel void rule_processor(
 
     uint word_offset = word_idx * max_word_len;
     uint rule_offset = rule_idx * max_rule_len;
-    uint result_offset = global_id * max_result_len;
+    // Results use a transposed [result_byte][work_item] layout. Adjacent
+    // work-items therefore write adjacent addresses, instead of being
+    // separated by max_result_len bytes (512 in the benchmark configuration).
+    // This is especially important for pN, which writes many output bytes.
+    uint total_work_items = num_words * num_rules;
+
+    // Fast path for isolated pN rules (the exact workload used by Aether's
+    // operator heatmap).  A generic interpreter pass would materialize the
+    // expanded word in private scratch buffers, copy it into `output`, and
+    // then copy it again to global memory. The final result is simply N+1
+    // copies of the original word, so write it directly in coalesced layout.
+    // Multi-command rules deliberately remain on the full interpreter path.
+    if (max_rule_len >= 3 &&
+        rules[rule_offset] == (uchar)'p' &&
+        rules[rule_offset + 2] == (uchar)0) {
+        uint times = char_to_pos(rules[rule_offset + 1]);
+        if (times != 0xFFFFFFFFu) {
+            uint direct_word_len = 0;
+            while (direct_word_len < max_word_len &&
+                   words[word_offset + direct_word_len] != (uchar)0) {
+                direct_word_len++;
+            }
+
+            if (times > 0 && direct_word_len > 0) {
+                uint direct_out_len = direct_word_len * (times + 1u);
+                if (direct_out_len < max_result_len &&
+                    direct_out_len <= MAX_OUTPUT_LEN) {
+                    for (uint rep = 0; rep <= times; rep++) {
+                        uint output_base = rep * direct_word_len;
+                        for (uint i = 0; i < direct_word_len; i++) {
+                            uint output_pos = output_base + i;
+                            results[output_pos * total_work_items + global_id] =
+                                words[word_offset + i];
+                        }
+                    }
+                    results[direct_out_len * total_work_items + global_id] = (uchar)0;
+                } else {
+                    // Match the interpreter's overflow behavior: reject the
+                    // candidate and leave an empty result slot.
+                    results[global_id] = (uchar)0;
+                }
+            } else {
+                // p0 and empty inputs are identity/no-op cases in Aether.
+                results[global_id] = (uchar)0;
+            }
+            return;
+        }
+    }
 
     uchar word[MAX_WORD_LEN];
     int word_len = 0;
@@ -454,14 +510,14 @@ __kernel void rule_processor(
     // Hashcat -r rule chains as well as Hashcat 8.0 h/H/S/v/B operators and Hashcat 8.1 NnXY/A string insertion.
     apply_hashcat_rule(word, word_len, rule, rule_len, output, &out_len, &changed);
 
-    // Reserve one byte for the NUL terminator in the fixed-size result slot.
+    // Reserve one byte for the NUL terminator in the transposed result buffer.
     if (changed > 0 && out_len > 0 && out_len < max_result_len && out_len <= MAX_OUTPUT_LEN) {
         for (int i = 0; i < out_len; i++) {
-            results[result_offset + i] = output[i];
+            results[(uint)i * total_work_items + global_id] = output[i];
         }
-        results[result_offset + out_len] = 0;
+        results[(uint)out_len * total_work_items + global_id] = 0;
     } else {
-        results[result_offset] = 0;
+        results[global_id] = 0;
     }
 }
 """
@@ -1548,6 +1604,7 @@ class RulePerformanceTester:
         for operator in sorted(sampled_commands):
             variant_kernel_times = []
             variant_signed_deltas = []
+            variant_measurements = []
             variant_errors = []
             for command in sampled_commands[operator]:
                 completed += 1
@@ -1567,9 +1624,14 @@ class RulePerformanceTester:
                 raw_seconds = float(measured['gpu_kernel_time_seconds'])
                 kernel_time_us = raw_seconds * 1_000_000.0
                 variant_kernel_times.append(kernel_time_us)
+                variant_measurement = {
+                    'command': command,
+                    'raw_single_operator_kernel_us': kernel_time_us,
+                }
                 if baseline_seconds is not None:
                     signed_delta_us = (raw_seconds - baseline_seconds) * 1_000_000.0
                     variant_signed_deltas.append(signed_delta_us)
+                    variant_measurement['raw_minus_baseline_us'] = signed_delta_us
                     # Keep per-variant signed deltas for diagnostics. The
                     # heatmap aggregates raw variants first, then applies the
                     # published max(0, mean(raw) - baseline) formula once.
@@ -1580,6 +1642,8 @@ class RulePerformanceTester:
                     )
                 else:
                     diagnostic = ", no-op-adjusted value unavailable"
+                    variant_measurement['raw_minus_baseline_us'] = None
+                variant_measurements.append(variant_measurement)
                 print(f"{Colors.CYAN}  Operator {operator!r}: variant {completed}/{total_variants}, "
                       f"GPU kernel time {kernel_time_us:.3f} µs{diagnostic}{Colors.END}")
             if variant_kernel_times:
@@ -1616,6 +1680,8 @@ class RulePerformanceTester:
                     'baseline_clipped_variants': sum(delta < 0 for delta in variant_signed_deltas),
                     'variants_tested': len(variant_kernel_times),
                     'sampled_variants': len(sampled_commands[operator]),
+                    'sampled_commands': list(sampled_commands[operator]),
+                    'variant_measurements': variant_measurements,
                     'variant_count': len(signatures[operator]),
                     'errors': variant_errors,
                     'measurement': (

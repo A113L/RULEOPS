@@ -138,11 +138,11 @@ def test_gpu_duplicate_helpers_return_real_change_status(source_name, tmp_path):
 
     # Hashcat pN: append N additional copies of the original word.
     duplicate_word = library.call_duplicate_word
-    assert _run_helper(duplicate_word, b"abc", 0) == (0, 0, b"abc")
+    assert _run_helper(duplicate_word, b"abc", 0)[:2] == (0, 0)
     assert _run_helper(duplicate_word, b"abc", 1) == (1, 1, b"abcabc")
     assert _run_helper(duplicate_word, b"abc", 2) == (1, 1, b"abcabcabc")
     assert _run_helper(duplicate_word, b"abc", 35) == (1, 1, b"abc" * 36)
-    assert _run_helper(duplicate_word, b"", 2) == (0, 0, b"")
+    assert _run_helper(duplicate_word, b"", 2)[:2] == (0, 0)
     assert _run_helper(duplicate_word, b"x" * 20, 35)[0] == -2
 
     # The adjacent y/Y helpers share the same return-status contract.
@@ -155,3 +155,107 @@ def test_gpu_duplicate_helpers_return_real_change_status(source_name, tmp_path):
     assert _run_helper(duplicate_back, b"abc", 0) == (0, 0, b"abc")
     assert _run_helper(duplicate_back, b"abc", 2) == (1, 1, b"abcbc")
     assert _run_helper(duplicate_back, b"abc", 4) == (0, 0, b"abc")
+
+
+
+def _kernel_transform_prefix(source: str) -> str:
+    """Return the host-callable rule interpreter before the OpenCL kernels."""
+    start = source.index("int is_lower")
+    if "__kernel void rule_processor" in source:
+        end = source.index("__kernel void rule_processor", start)
+        return source[start:end]
+
+    # Ranker and CELF put device-side hashing helpers between the byte/string
+    # helpers and the rule interpreter. Keep only the CPU-callable functions.
+    hash_start = source.index("ulong fnv1a_hash_64", start)
+    helper_start = source.index("static int duplicate_front", hash_start)
+    if "// Independent per-rule scoring kernel" in source:
+        end = source.index("// Independent per-rule scoring kernel", helper_start)
+    else:
+        end = source.index("// Open-addressed lookup", helper_start)
+    return source[start:hash_start] + source[helper_start:end]
+
+
+def _compile_rule_interpreter(source: str, output_path: Path, compiler: str) -> ctypes.CDLL:
+    prefix = _kernel_transform_prefix(source)
+    c_source = r"""
+#include <stdint.h>
+typedef unsigned char uchar;
+#define MAX_OUTPUT_LEN 512
+#define MAX_RULE_LEN 256
+""" + prefix + r"""
+void call_apply_rule(const unsigned char *in, int in_len,
+                     const unsigned char *rule, int rule_len,
+                     unsigned char *out, int *out_len, int *changed) {
+    apply_hashcat_rule(in, in_len, rule, rule_len, out, out_len, changed);
+}
+"""
+    result = subprocess.run(
+        [compiler, "-shared", "-fPIC", "-std=c99", "-x", "c", "-", "-o", str(output_path)],
+        input=c_source,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, f"Could not compile extracted GPU rule interpreter:\n{result.stderr}"
+    library = ctypes.CDLL(str(output_path))
+    function = library.call_apply_rule
+    function.argtypes = [
+        ctypes.POINTER(ctypes.c_ubyte), ctypes.c_int,
+        ctypes.POINTER(ctypes.c_ubyte), ctypes.c_int,
+        ctypes.POINTER(ctypes.c_ubyte), ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    function.restype = None
+    return library
+
+
+def _run_rule(function, word: bytes, rule: bytes):
+    input_buffer = (ctypes.c_ubyte * max(1, len(word)))()
+    for index, value in enumerate(word):
+        input_buffer[index] = value
+    rule_buffer = (ctypes.c_ubyte * max(1, len(rule)))()
+    for index, value in enumerate(rule):
+        rule_buffer[index] = value
+    output_buffer = (ctypes.c_ubyte * 512)()
+    out_len = ctypes.c_int(-1)
+    changed = ctypes.c_int(-99)
+    function(
+        input_buffer, len(word), rule_buffer, len(rule), output_buffer,
+        ctypes.byref(out_len), ctypes.byref(changed),
+    )
+    return changed.value, out_len.value, bytes(output_buffer[:max(0, out_len.value)])
+
+
+@pytest.mark.parametrize("source_name", ["Aether", "Rule Ranker", "CELF Recompute"])
+def test_gpu_rule_chains_keep_identity_for_noop_commands_and_skip_redundant_copies(
+    source_name, tmp_path
+):
+    compiler = shutil.which("cc") or shutil.which("clang")
+    if not compiler:
+        pytest.skip("A C compiler is required to exercise the actual GPU rule interpreter")
+
+    if source_name == "Aether":
+        source = _literal_assignment(ROOT / "programs" / "aether.py", "OPENCL_KERNEL_SOURCE")
+    elif source_name == "Rule Ranker":
+        source = _ranker_source()
+    else:
+        source = _literal_assignment(
+            ROOT / "rule_ranker" / "celf_recompute_gpu.py", "_COMMON_KERNEL_BODY"
+        )
+
+    library = _compile_rule_interpreter(
+        source, tmp_path / f"{source_name.lower().replace(' ', '_')}_interpreter.so", compiler
+    )
+    apply_rule = library.call_apply_rule
+
+    assert _run_rule(apply_rule, b"abc", b"p0") == (0, 3, b"abc")
+    assert _run_rule(apply_rule, b"abc", b"p1") == (1, 6, b"abcabc")
+    assert _run_rule(apply_rule, b"abc", b"p2") == (1, 9, b"abcabcabc")
+    assert _run_rule(apply_rule, b"abc", b"p0$!") == (1, 4, b"abc!")
+    assert _run_rule(apply_rule, b"abc", b"p1$!") == (1, 7, b"abcabc!")
+    assert _run_rule(apply_rule, b"abc", b"T9$!") == (1, 4, b"abc!")
+    assert _run_rule(apply_rule, b"abc", b"p1T9") == (1, 6, b"abcabc")
+    assert _run_rule(apply_rule, b"abc", b"D9$!") == (1, 4, b"abc!")
+    assert _run_rule(apply_rule, b"", b"z1") == (0, 0, b"")
+    assert _run_rule(apply_rule, b"", b"Z1") == (0, 0, b"")

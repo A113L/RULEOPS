@@ -2804,3 +2804,10 @@ body{
 .aether-chart-description{display:block;width:100%;color:#9aa8a0;font-size:9px;line-height:1.45;margin-top:5px;text-align:left;}
 .aether-chart-thumb{height:auto;align-content:start;}
 .aether-chart-thumb small{display:block;text-align:left;}
+
+
+/* Aether: make the derived raw OpenCL sample count explicit in the benchmark form. */
+.aether-sample-summary{padding:9px 11px;border:1px solid #2d3a43;border-radius:8px;background:#121b22;justify-content:center}
+.aether-sample-summary output{display:block;color:var(--accent);font:700 18px var(--mono);line-height:1.2;letter-spacing:-.03em}
+.aether-sample-summary small{line-height:1.5}
+.aether-sample-summary .is-invalid{color:#ff9a9e}

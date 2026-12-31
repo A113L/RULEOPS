@@ -95,7 +95,7 @@ For each OpenCL event:
 
 `event GPU time = (event.profile.end − event.profile.start) / 1,000,000,000`
 
-This is device-side kernel execution time in seconds. Aether adds the event durations from the measured iterations in one test run and divides by the number of iterations. It then summarizes the resulting per-run averages across `test_runs`.
+This is device-side kernel execution time in seconds. Aether retains every event duration from every independent test run. With the default `--iterations 50 --test-runs 3`, the primary full-rule metric is calculated from all 150 raw OpenCL event samples, grouped by the three independent runs for uncertainty estimation. The reported primary time is the median of those raw samples.
 
 This is the primary metric used to sort rules, rank them in reports and build an optimized ruleset. The JSON field `execution_time_seconds` is retained as a compatibility alias for `gpu_kernel_time_seconds`; both represent GPU-only kernel time.
 
@@ -113,7 +113,7 @@ For each rule:
 
 `operations_per_kernel = test_words × rules_in_kernel_batch`
 
-`GPU operations/second = operations_per_kernel / mean GPU Kernel Time`
+`GPU operations/second = operations_per_kernel / median GPU Kernel Time`
 
 `End-to-End operations/second = operations_per_kernel / mean End-to-End Time`
 
@@ -125,26 +125,27 @@ These rates count Aether word/rule work-items per second. They must not be repor
 
 ## 7. Statistical summary
 
-Aether first calculates one average duration per test run. For each metric separately, it then:
+For the primary full-rule GPU metric, Aether pools **all raw OpenCL event durations** from the configured iterations while retaining their independent-run grouping for the confidence interval. The default CLI/UI configuration (`--iterations 50 --test-runs 3`) therefore produces 150 raw device-event observations per rule. `--test-runs` means independent groups (1–50), not the total raw sample count; the UI labels this as “Independent runs (groups)” and displays the computed total. To request 150 raw observations, use 50 iterations per run × 3 independent groups. It does not reduce each run to one average before calculating the primary median, CV or IQR.
 
-1. Calculates the initial mean and population standard deviation of the per-run averages.
-2. Retains samples whose absolute distance from the initial mean is no greater than two standard deviations.
-3. Uses the original sample list if filtering would leave no samples.
-4. Calculates summary statistics over the retained samples.
+Aether retains every finite raw event sample. IQR fences are used to count possible outliers, not to discard them. The 95% confidence interval for the median is computed with a deterministic hierarchical bootstrap: first resample independent run groups, then resample event observations within each selected run. This respects the fact that events from the same run may share clock, temperature and queue conditions. Three run groups provide limited cluster-level information, so confidence intervals should still be interpreted with that limitation in mind.
 
-The JSON statistics include:
+The full-rule JSON statistics include:
 
 | Field | Meaning |
 |---|---|
-| `mean_time` | Mean per-run average after the outlier filter. |
-| `median_time` | Median of the retained per-run averages. |
-| `std_time` | Population standard deviation of the retained values. |
-| `min_time` / `max_time` | Minimum and maximum retained per-run averages. |
-| `cv_percent` | Coefficient of variation: `std_time / mean_time × 100`. |
-| `sample_size` | Number of retained per-run averages. |
-| `outliers_removed` | Number of samples excluded by the filter. |
+| `mean_time` / `median_time` | Mean and median over all retained raw OpenCL event samples; the median is the primary ranking time. |
+| `std_time` | Sample standard deviation (`ddof=1`) over raw event samples. |
+| `min_time` / `max_time` | Minimum and maximum raw event durations. |
+| `cv_percent` | Coefficient of variation: `std_time / mean_time × 100`, calculated from raw events. |
+| `sample_size` | Number of finite raw event samples (normally 150 with default settings). |
+| `q1_time`, `q3_time`, `iqr_time` | Quartiles and interquartile range over raw events. |
+| `p10_time`, `p90_time`, `p95_time` | Raw event duration percentiles. |
+| `ci95_low_time`, `ci95_high_time` | Hierarchical-bootstrap 95% confidence interval for the median. |
+| `independent_run_count` | Number of run clusters used by the bootstrap. |
+| `outlier_count_iqr` | Number of observations outside 1.5×IQR fences; none are removed. |
+| `outliers_removed` | Always zero; all raw event samples are retained. |
 
-A low CV indicates that the retained per-run averages varied less relative to their mean in this particular test. It is a descriptive consistency measure, not a confidence interval or a guarantee that the result will repeat on another device or software stack.
+The interactive report exposes median, 95% CI, P95, IQR, sample count and CV for each rule. GPU operations/second uses the median GPU Kernel Time, matching the primary timing statistic. End-to-End statistics remain a separate summary of per-run host-plus-completion measurements.
 
 ## 8. Isolated operator profiling and adaptive heatmaps
 
@@ -152,7 +153,7 @@ Isolated operator profiling is an optional operation and is **OFF by default**. 
 
 The full-rule benchmark retains its original default of **1,000 words** (`--max-words 1000`). The isolated-operator profiler also retains 1,000 work-items as its first/reference workload tier, then adaptively increases the workload through 25,000, 100,000, 500,000 and up to 1,000,000 work-items. The selected workload is the first tier whose raw operator event reaches the target duration (default 200 µs), or the largest safe tier if the target is not reached. The maximum is bounded by the device-reported global memory budget and maximum single-allocation size. The word corpus is profiled at 8, 16, 32 and 64 input bytes; 65 bytes are reserved in the packed input stride for up to 64 data bytes plus a NUL terminator.
 
-Each final point uses 50 warm-up launches by default (configurable from the Aether UI or `--operator-warmup-launches`) and at least 100 paired operator/no-op samples. When the optional operation is enabled, the UI exposes the target event duration, minimum/maximum paired sample counts, warm-up launches and the maximum profiling work-item count. The profiler can increase sampling up to 1,000 pairs when the 95% confidence interval still overlaps zero or sample variability remains high. The summary retains mean, median, P10, P90, P95, standard deviation, coefficient of variation, sample size and a 95% normal-approximation confidence interval. Calibration launches are not included in the reported measurement sample.
+Each final point uses 50 warm-up launches by default (configurable from the Aether UI or `--operator-warmup-launches`) and at least 100 paired operator/no-op samples. When the optional operation is enabled, the UI exposes the target event duration, minimum/maximum paired sample counts, warm-up launches and the maximum profiling work-item count. The profiler can increase sampling up to 1,000 pairs when the 95% confidence interval still overlaps zero or sample variability remains high. The isolated-operator summary retains mean, median, P10, P90, P95, standard deviation, coefficient of variation, sample size and paired-delta confidence intervals. Calibration launches are not included in the reported measurement sample. Full-rule timing statistics use a separate hierarchical bootstrap over raw event samples and independent runs.
 
 For each sampled variant, Aether records: (1) raw operator event latency, (2) paired signed incremental cost `operator_event_ns − no_op_event_ns`, and (3) an estimated useful-payload rate derived from input plus estimated output bytes divided by raw event time. The payload rate is an estimate, **not** a hardware DRAM-bandwidth counter. It does not account for caches, transaction granularity, compression, write allocation, or hidden driver traffic.
 
@@ -164,7 +165,7 @@ Aether preserves the compact classic **RULEOPS 2.9.2-style operator heatmap** (`
 - **Normalized Operator Cost:** adaptive signed delta divided by selected work-items (ns/word); ns/input-byte is also available in JSON.
 - **Estimated Payload Throughput:** estimated useful input/output bytes per second in GB/s; this is a comparative estimate, not physical VRAM bandwidth.
 
-Every operator/input-length cell includes a fixed 1,000-word paired reference. A second adaptive measurement increases the number of work-items through 25k/100k/500k/1M tiers until the requested event duration is reached or the VRAM limit is encountered. The adaptive delta is normalized to ns/word and ns/input-byte; the fixed reference is used for directly comparable raw-latency and signed-delta heatmaps.
+Every operator/input-length cell includes a fixed 1,000-word paired reference. A second adaptive measurement increases the number of work-items through 25k/100k/500k/1M tiers until the requested event duration is reached or the VRAM limit is encountered. The adaptive delta is normalized to ns/word and ns/input-byte; the fixed reference is used for directly comparable raw-latency and signed-delta heatmaps. Diagnostic rows are sorted by observed effect, and rows unresolved at every input length are grouped in the PNG for scanability; every individual command and value remains available in operator JSON and the interactive HTML report. Heatmap color limits use the 2nd–98th percentiles (symmetric around zero for signed metrics) to reduce outlier domination, while cell annotations and JSON retain unclipped values. Raw Hashcat commands are paired with readable semantic descriptions based on Aether’s implemented command behavior.
 
 Measurement statuses are intentionally distinct: `not_significant` means the paired 95% confidence interval crosses zero after sampling; `below_timer_resolution` means the estimated effect is within ten times the device's advertised OpenCL profiling timer resolution while the interval excludes zero; `uncertain` means variation or relative confidence-interval width remains high; `measurable` means the interval excludes zero and the configured precision targets are met. None of these statuses means the operator has exactly zero cost. Time labels automatically scale between nanoseconds, microseconds and milliseconds.
 
@@ -200,18 +201,16 @@ For each successfully benchmarked input file, Aether can write:
 | `<name>_operator_incremental_heatmap.png` | Signed paired operator-minus-no-op delta by operator and input length at the fixed 1,000-word reference workload, with measurement status. |
 | `<name>_operator_normalized_heatmap.png` | Adaptive signed incremental cost normalized to ns/word for comparisons across workload sizes. |
 | `<name>_operator_throughput_heatmap.png` | Estimated input/output payload throughput by operator and input length; not a hardware DRAM counter. |
-| `<name>_statistical.png` | Statistical summary: timing distribution, time-versus-CV view, fastest commands and relative tiers. |
+| `<name>_statistical.png` | Statistical summary: timing distribution, time-versus-CV view, fastest commands and a fixed-threshold latency histogram (≤10 µs / >10–15 µs / >15 µs). |
 | `<name>_distribution.png` | GPU Kernel Time distribution plots, including histogram, box plot, cumulative distribution and violin plot (with a histogram fallback). |
 
-The interactive HTML report shows the number of benchmarked rules, mean and median GPU Kernel Time, and mean GPU throughput. Its table includes the exact Hashcat rule command, GPU Kernel Time, GPU operations/second, End-to-End Time and CV. It supports command search, pagination, downloading the selected category, and exporting a chosen number of the fastest measured rules.
+The interactive HTML report shows the number of benchmarked rules, mean and median GPU Kernel Time across rules, and mean GPU throughput. Its rule table includes the exact Hashcat command and semantic description, per-rule median GPU Kernel Time, hierarchical-bootstrap 95% CI for the median, P95, IQR, raw sample count, GPU operations/second, End-to-End Time and CV. It supports command search, pagination, downloading the selected category, and exporting a chosen number of the fastest measured rules. The embedded operator table retains exact variants, descriptions, fixed-reference and adaptive timings, statuses, sample counts and workload-selection reasons.
 
 The rule radar uses raw full-rule OpenCL event times; it does not use the operator heatmap's no-op correction. Radar scores are relative to the Top 20 rules in that chart, not absolute or hardware-independent grades. Kernel Time and CV are inverted so that higher scores are always better; throughput is scored in the normal direction. The three axes have equal weight in the legend's arithmetic mean. Polygon area is only a visual shape cue and must not be used as the overall ranking—compare the displayed mean scores instead. If all visible values for an axis tie, all tied rules receive 100 for that axis.
 
-### Relative performance tiers
+### Absolute GPU Kernel Latency bands
 
-The **Fastest**, **Middle** and **Slowest** categories are relative to the rules in the current input file—not fixed universal timing bands. Aether places boundaries near one-third and two-thirds of the sample, and only between distinct timing values. Rules with exactly equal GPU timings remain in the same category, even if that makes category sizes less evenly balanced.
-
-Do not compare a category label from one report with the same label from another report as if it represented the same absolute time threshold.
+The statistical summary and interactive report replace the previous tercile-based pie chart with a histogram using fixed descriptive bands: **≤10 µs**, **>10–15 µs**, and **>15 µs**. Counts reflect the actual rule-level median GPU Kernel Time in each band; the proportions are not forced to one-third each. These thresholds are useful for quickly reading one report but are not hardware-independent grades. Compare reports only when device, workload size, kernel build and benchmark settings are equivalent, and always inspect the actual latency values as well as the histogram.
 
 ## 10. Fastest-first optimization
 
@@ -220,7 +219,7 @@ When `--optimize` is enabled, Aether reads the generated per-file performance re
 - `--max-optimize-rules`: maximum number of selected rules (default 500).
 - `--max-time`: maximum cumulative GPU Kernel Time in **seconds** (default 30 seconds).
 
-The optimizer adds each selected rule's measured mean GPU Kernel Time to the cumulative budget. It writes `optimized_rules.rule` and `optimized_rules_optimization_report.json`, including the selected records, applied limits and validation rejections.
+The optimizer adds each selected rule's median GPU Kernel Time to the cumulative budget. It writes `optimized_rules.rule` and `optimized_rules_optimization_report.json`, including the selected records, applied limits and validation rejections.
 
 The cumulative budget is the sum of Aether's per-rule kernel-time measurements under the benchmark workload. It is **not** a prediction of complete Hashcat attack time. The optimizer does not evaluate hash recovery, target coverage, functional equivalence, or password-strength effectiveness. It does not establish that the selected rules reproduce the behavior or coverage of the original input set, and it does not deduplicate repeated rule records. It is a fastest-first timing-based selector, not a coverage-preserving ruleset minimizer.
 
@@ -264,7 +263,7 @@ python programs/aether.py --rules candidates.rule \
 | `--rules` / `-r` | Required | One or more rule files or directories. Supported extensions: `.rule`, `.rules`, `.hr`, `.hashcat`, `.txt`. Directory search is recursive. |
 | `--output` / `-o` | `./benchmark_results` | Output directory. |
 | `--iterations` / `-i` | 50 | Measured kernel launches per test run, per rule. |
-| `--test-runs` | 3 | Repeated measurement runs per rule. |
+| `--test-runs` | 3 | Independent measurement groups per rule (1–50), not total raw samples. |
 | `--max-words` | 1,000 | Exact test-corpus size and GPU work-items per rule. |
 | `--max-test-rules` | 1,000 | Maximum number of benchmarkable rules tested from each file. |
 | `--identical-dicts` | Off | Repeat the 16-word seed dictionary instead of generating diverse variants. |

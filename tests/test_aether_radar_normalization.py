@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+from utilities.aether_validation import _parse_rule
+
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +17,7 @@ def _visualization_harness():
         node for node in tree.body
         if isinstance(node, ast.ClassDef) and node.name == "VisualizationEngine"
     )
-    wanted = {"_literal_rule_command", "create_performance_radar", "normalize_data"}
+    wanted = {"_literal_rule_command", "_rule_base36", "_describe_operator_signature", "_describe_hashcat_rule", "create_performance_radar", "normalize_data"}
     methods = [
         node for node in original_class.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in wanted
@@ -110,6 +112,7 @@ def _visualization_harness():
         "plt": FakePlot,
         "os": os,
         "Colors": SimpleNamespace(GREEN="", END=""),
+        "_parse_rule": _parse_rule,
     }
     exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
     return namespace["RadarHarness"], captured

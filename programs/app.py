@@ -4075,6 +4075,8 @@ def build_aether_command(options: dict, run_dir: Path):
 
     for key, flag, default, minimum, maximum in (
         ("iterations", "--iterations", 50, 1, 100_000),
+        # test_runs is the count of independent groups, not the total raw event count.
+        # Default 50 iterations × 3 independent runs = 150 raw samples per rule.
         ("test_runs", "--test-runs", 3, 1, 50),
         # Keep the original full-rule benchmark baseline at exactly 1,000 words.
         ("max_words", "--max-words", 1000, 1, 1_000_000),
@@ -4086,7 +4088,16 @@ def build_aether_command(options: dict, run_dir: Path):
         ("platform", "--platform", 0, 0, 64),
         ("device", "--device", 0, 0, 64),
     ):
-        value = _int_option(options, key, default, minimum, maximum)
+        try:
+            value = _int_option(options, key, default, minimum, maximum)
+        except ValueError as exc:
+            if key == "test_runs":
+                raise ValueError(
+                    "Independent runs (groups) must be 1–50; this is not the total raw sample count. "
+                    "The default 150 raw samples per rule are 50 iterations × 3 independent runs. "
+                    "Increase --iterations to raise the total sample count."
+                ) from exc
+            raise
         cmd += [flag, str(value)]
 
     # Isolated operator profiling is a separate, optional operation. Do not

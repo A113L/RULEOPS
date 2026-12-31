@@ -54,6 +54,13 @@ def test_aether_ui_exposes_adaptive_operator_profiler_settings_and_baseline():
     ):
         assert f'id="{element_id}"' in html
     assert 'id="aether-max-words" type="number" min="1" max="1000000" value="1000"' in html
+    assert 'id="aether-iterations" type="number" min="1" max="100000" value="50"' in html
+    assert 'id="aether-raw-sample-count" aria-live="polite">150</output>' in html
+    assert 'id="aether-raw-sample-plan"' in html
+    assert '<span>Independent runs (groups)</span>' in html
+    assert 'id="aether-test-runs" type="number" min="1" max="50" value="3"' in html
+    assert '150 raw OpenCL event samples per rule' in html
+    assert 'Enter 150 here conceptually as the total; do not enter it into Independent runs.' in html
     assert "8 / 16 / 32 / 64 bytes" in html or "8 / 16 / 32 / 64-byte inputs" in html
     assert "1k / 25k / 100k / 500k / 1M" in html
     assert "4 standard charts · optional operator profiler" in html
@@ -62,6 +69,7 @@ def test_aether_ui_exposes_adaptive_operator_profiler_settings_and_baseline():
 
 
 def test_aether_ui_submits_profile_settings_and_gallery_knows_all_operator_heatmaps():
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     for field in (
         "profile_operators: $('aether-profile-operators').checked",
@@ -87,6 +95,13 @@ def test_aether_ui_submits_profile_settings_and_gallery_knows_all_operator_heatm
     assert "aether-chart-description" in js
     assert "Classic operator heatmap (v2.9.2)" in js
     assert "function updateAetherOperatorProfileControls()" in js
+    assert "function updateAetherRawSamplePlan()" in js
+    assert "iterations × ${runs} independent run" in js
+    assert "aether-raw-sample-count" in js
+    assert "Raw samples per rule" in js or "raw OpenCL event samples per rule" in js
+    assert "This is not the total raw sample count" in html
+    assert "150 raw samples per rule" in js
+    assert "change “Iterations per run”" in js
 
 
 def test_aether_web_command_passes_profile_options_and_preserves_full_rule_1000_word_default(tmp_path):
@@ -143,3 +158,25 @@ def test_aether_web_command_skips_operator_profiling_unless_explicitly_enabled(t
     assert "--max-words" in command and command[command.index("--max-words") + 1] == "1000"
     assert "--profile-operators" not in command
     assert not any(arg.startswith("--operator-") for arg in command)
+
+
+def test_aether_ui_explains_150_raw_samples_and_rejects_150_as_independent_groups(tmp_path):
+    builder = _build_command_harness(tmp_path)
+    try:
+        builder({"test_runs": 150, "visualize": True}, tmp_path / "run")
+    except ValueError as exc:
+        message = str(exc)
+        assert "Independent runs (groups) must be 1–50" in message
+        assert "150 raw samples per rule are 50 iterations × 3 independent runs" in message
+    else:
+        raise AssertionError("Expected 150 independent groups to be rejected with a semantic explanation")
+
+
+def test_aether_default_command_produces_150_raw_samples_per_rule(tmp_path):
+    builder = _build_command_harness(tmp_path)
+    command, _ = builder({"visualize": True}, tmp_path / "run")
+    iterations = int(command[command.index("--iterations") + 1])
+    groups = int(command[command.index("--test-runs") + 1])
+    assert iterations == 50
+    assert groups == 3
+    assert iterations * groups == 150

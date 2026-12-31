@@ -3469,7 +3469,10 @@ function readUtilityNumber(id, label) {
   const min = element.min === '' ? 0 : Number(element.min);
   const max = element.max === '' ? Infinity : Number(element.max);
   if (!Number.isInteger(value) || value < min || value > max) {
-    throw new Error(`${label} must be a valid integer in the displayed range.`);
+    if (id === 'aether-test-runs') {
+      throw new Error('Independent runs (groups) must be between 1 and 50. This is not the total raw sample count: the default is 3 independent runs × 50 iterations = 150 raw samples per rule. To increase total samples, change “Iterations per run”.');
+    }
+    throw new Error(`${label} must be a valid integer in the displayed range (${min}–${max === Infinity ? 'no maximum' : max}).`);
   }
   return value;
 }
@@ -3483,6 +3486,28 @@ function readUtilityFloat(id, label) {
   }
   return value;
 }
+function updateAetherRawSamplePlan() {
+  const iterationsInput = $('aether-iterations');
+  const runsInput = $('aether-test-runs');
+  const hint = $('aether-raw-sample-plan');
+  const countOutput = $('aether-raw-sample-count');
+  if (!iterationsInput || !runsInput || !hint || !countOutput) return;
+  const iterations = Number(iterationsInput.value);
+  const runs = Number(runsInput.value);
+  const validIterations = Number.isInteger(iterations) && iterations >= 1 && iterations <= 100000;
+  const validRuns = Number.isInteger(runs) && runs >= 1 && runs <= 50;
+  if (!validIterations || !validRuns) {
+    countOutput.textContent = '—';
+    hint.textContent = 'Total raw samples = iterations per run × independent runs. Independent runs must be 1–50.';
+    hint.classList.add('is-invalid');
+    return;
+  }
+  const total = iterations * runs;
+  countOutput.textContent = total.toLocaleString();
+  hint.textContent = `${iterations.toLocaleString()} iterations × ${runs} independent run${runs === 1 ? '' : 's'} = ${total.toLocaleString()} raw OpenCL event samples per rule. Do not enter the total into Independent runs.`;
+  hint.classList.remove('is-invalid');
+}
+
 function updateAetherCorpusModeHint() {
   const wordsInput = $('aether-max-words');
   const identicalToggle = $('aether-identical-dicts');
@@ -3515,7 +3540,7 @@ function utilityOptions(tool) {
     if (!(uploadState.aether_files || []).length) throw new Error('Upload at least one Hashcat rules file for Aether.');
     const options = {
       iterations: readUtilityNumber('aether-iterations', 'Iterations'),
-      test_runs: readUtilityNumber('aether-test-runs', 'Test runs'),
+      test_runs: readUtilityNumber('aether-test-runs', 'Independent runs'),
       max_words: readUtilityNumber('aether-max-words', 'Max words'),
       max_test_rules: readUtilityNumber('aether-max-test-rules', 'Max test rules'),
       profile_operators: $('aether-profile-operators').checked,
@@ -3633,9 +3658,12 @@ function initializeApp() {
   $('aether-cancel').addEventListener('click', () => cancelUtilityRun('aether'));
   $('aether-max-words').addEventListener('input', updateAetherCorpusModeHint);
   $('aether-identical-dicts').addEventListener('change', updateAetherCorpusModeHint);
+  $('aether-iterations').addEventListener('input', updateAetherRawSamplePlan);
+  $('aether-test-runs').addEventListener('input', updateAetherRawSamplePlan);
   $('aether-profile-operators').addEventListener('change', updateAetherOperatorProfileControls);
   updateAetherOperatorProfileControls();
   updateAetherCorpusModeHint();
+  updateAetherRawSamplePlan();
   const navigateTo = (href) => {
     const target = href && href.startsWith('#') ? document.getElementById(href.slice(1)) : null;
     if (!target) return;

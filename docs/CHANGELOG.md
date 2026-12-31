@@ -2,6 +2,19 @@
 
 ## 2.9.3 — 2026-12-31
 
+### Aether profiling statistics and chart interpretation refinements
+
+- Calculate full-rule GPU Kernel Time from every raw OpenCL event sample (default 3 runs × 50 iterations = 150 samples) instead of reducing each run to a single average before calculating the primary statistic.
+- Use the median of raw event durations as the primary timing value and GPU operations/second denominator; report mean, sample standard deviation, CV, min/max, Q1/Q3/IQR, P10/P90/P95, sample count and a hierarchical-bootstrap 95% CI grouped by independent run and event.
+- Retain all finite event samples. Count IQR-fence outliers for diagnostics, but do not discard them from the primary distribution. Store raw nanosecond samples grouped by run in the full-rule JSON report.
+- Extend the interactive rule table with median, 95% CI, P95, IQR, sample count and CV.
+- Replace the equal-sized relative-tercile pie with a fixed-threshold latency histogram (≤10 µs, >10–15 µs, >15 µs); counts now reflect the actual timing distribution.
+- Apply percentile-clipped (2nd–98th) heatmap color limits while preserving unclipped cell values in annotations and JSON; use symmetric limits for signed metrics.
+- Sort diagnostic operator heatmaps by measured effect, group operators unresolved across every input length, and retain every per-operator measurement in JSON/interactive HTML.
+- Add readable semantic descriptions for supported Aether Hashcat operations alongside exact source commands; compact heatmap labels and status legends improve scanability.
+- Document the fixed 1,000-word reference as a low-load diagnostic, not a production-scale crack-rate prediction, and distinguish it from adaptive large-workload measurements.
+
+
 ### Aether chart sizing and saved-run path cleanup
 
 - Size Aether gallery previews from each PNG's intrinsic width and height instead of forcing all chart types into a shared square or 16:9 frame; wider charts receive more gallery columns while portrait charts retain their natural proportions.

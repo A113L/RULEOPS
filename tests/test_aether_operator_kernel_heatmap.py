@@ -5,6 +5,8 @@ import ast
 from pathlib import Path
 from types import SimpleNamespace
 
+from utilities.aether_validation import _parse_rule
+
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,6 +84,9 @@ def _heatmap_harness():
         def set_xlabel(self, label):
             pass
 
+        def set_ylabel(self, label):
+            captured.setdefault("yaxis_labels", []).append(label)
+
     class FakeFigure:
         def colorbar(self, image, ax, label):
             captured.setdefault("colorbar_labels", []).append(label)
@@ -111,10 +116,13 @@ def _heatmap_harness():
         "plt": FakePlot,
         "os": __import__("os"),
         "Colors": SimpleNamespace(GREEN="", END=""),
+        "_parse_rule": _parse_rule,
     }
     harness = _method_harness(
         "VisualizationEngine",
-        ["_format_operator_duration_ns", "_create_classic_operator_heatmap", "create_performance_heatmap"],
+        ["_format_operator_duration_ns", "_describe_operator_signature", "_describe_hashcat_rule",
+         "_rule_base36", "_robust_color_limits", "_operator_row_is_unresolved",
+         "_create_classic_operator_heatmap", "create_performance_heatmap"],
         namespace,
     )
     return harness, captured
@@ -567,18 +575,21 @@ def test_heatmaps_generate_latency_signed_delta_and_payload_throughput():
     assert len(captured["matrices"]) == 5
     assert captured["matrices"][0].shape == (1, 2)  # classic RULEOPS 2.9.2 compact grid
     assert captured["matrices"][1].shape == (2, 4)  # new operator × input-length matrix
-    # Signed negative deltas are not clipped to zero.
-    assert captured["matrices"][2][1, 2] == -3.0
-    assert captured["matrices"][2][1, 3] == -5.0
-    assert captured["matrices"][3][1, 2] == -0.003
+    # Diagnostic rows sort by effect, and signed negative deltas are not clipped.
+    incremental = captured["matrices"][2]
+    assert -3.0 in incremental and -5.0 in incremental
+    assert -0.003 in captured["matrices"][3]
+    assert any("duplicate the whole word" in str(label) or "lowercase every character" in str(label)
+               for labels in captured.get("ylabels", []) for label in labels)
     assert len(captured["save_paths"]) == 5
     assert any(item.endswith("sample_heatmap.png") for item in captured["save_paths"])
     assert any("latency" in item for item in captured["save_paths"])
     assert any("incremental" in item for item in captured["save_paths"])
     assert any("normalized" in item for item in captured["save_paths"])
     assert any("throughput" in item for item in captured["save_paths"])
-    assert any("negative Δ (faster than no-op)" in str(text) for text in captured["texts"])
-    assert any("NOT negative execution time" in note for note in captured["notes"])
+    assert any("NEG" in str(text) for text in captured["texts"])
+    assert any("not negative work" in note for note in captured["notes"])
+    assert any("2nd–98th percentile" in note for note in captured["notes"])
     assert any("not a physical VRAM/DRAM counter" in note for note in captured["notes"])
     assert any("Classic RULEOPS 2.9.2 grid layout" in text for text in captured["texts"])
 
@@ -645,3 +656,34 @@ def test_operator_word_buffer_supports_exact_64_byte_words():
     assert "self.max_word_len = 65" in source
     assert "word_data[:, :word_length] = pattern" in source
     assert "'word_lengths_bytes': word_lengths" in source
+
+
+def test_robust_heatmap_color_limits_clip_outliers_but_keep_signed_centered_scale():
+    harness, _captured = _heatmap_harness()
+    limits = harness._robust_color_limits(np.array([1.0, 2.0, 3.0, 4.0, 1000.0]))
+    assert limits[0] >= 1.0
+    assert limits[1] < 1000.0
+    signed = harness._robust_color_limits(np.array([-2.0, -1.0, 0.0, 1.0, 100.0]), signed=True)
+    assert signed[0] == -signed[1]
+    assert signed[1] < 100.0
+
+
+def test_operator_descriptions_cover_common_hashcat_commands_and_rule_chains():
+    harness, _captured = _heatmap_harness()
+    assert "overwrite position 7" in harness._describe_operator_signature("o", "7e")
+    assert "append 1 additional" in harness._describe_operator_signature("p", "1")
+    assert "duplicate every character" in harness._describe_operator_signature("q", "")
+    assert "overwrite a selected position" in harness._describe_operator_signature("o", "")
+    assert "extract a selected range" in harness._describe_operator_signature("x", "")
+    assert "duplicate the whole word" in harness._describe_operator_signature("p", "")
+    description = harness._describe_hashcat_rule("o7e$!")
+    assert "overwrite position 7" in description and "append character" in description
+
+
+def test_unresolved_operator_rows_are_detected_only_when_all_lengths_are_unresolved():
+    harness, _captured = _heatmap_harness()
+    unresolved = {"by_word_length": {str(length): {"measurement_status": "not_significant"} for length in (8, 16, 32, 64)}}
+    mixed = {"by_word_length": {str(length): {"measurement_status": "not_significant"} for length in (8, 16, 32, 64)}}
+    mixed["by_word_length"]["64"]["measurement_status"] = "measurable"
+    assert harness._operator_row_is_unresolved(unresolved, [8, 16, 32, 64], "measurement_status")
+    assert not harness._operator_row_is_unresolved(mixed, [8, 16, 32, 64], "measurement_status")

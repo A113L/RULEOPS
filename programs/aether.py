@@ -571,6 +571,206 @@ class VisualizationEngine:
                        .replace('\r', r'\r')
                        .replace('\n', r'\n'))
 
+    @staticmethod
+    def _rule_base36(value: str):
+        if not value:
+            return None
+        char = value[0]
+        if '0' <= char <= '9':
+            return ord(char) - ord('0')
+        if 'A' <= char <= 'Z':
+            return ord(char) - ord('A') + 10
+        if 'a' <= char <= 'z':
+            return ord(char) - ord('a') + 10
+        return None
+
+    @classmethod
+    def _describe_operator_signature(cls, opcode: str, args: str = '') -> str:
+        """Describe an operator using the transformations implemented by Aether."""
+        no_arg = {
+            ':': 'no operation (leave the word unchanged)',
+            'l': 'lowercase every character',
+            'u': 'uppercase every character',
+            'c': 'capitalize the first character and lowercase the rest',
+            'C': 'lowercase the first character and uppercase the rest',
+            't': 'toggle the case of every character',
+            'r': 'reverse the word',
+            'd': 'duplicate the whole word',
+            'f': 'reflect the word by appending its reverse',
+            'h': 'encode the word as lowercase hexadecimal',
+            'H': 'encode the word as uppercase hexadecimal',
+            'S': 'apply the keyboard-shift character mapping',
+            'k': 'swap the first two characters',
+            'K': 'swap the last two characters',
+            'q': 'duplicate every character',
+            'E': 'apply title case using space, hyphen and underscore as separators',
+            '{': 'rotate the word left by one character',
+            '}': 'rotate the word right by one character',
+            '[': 'remove the first character',
+            ']': 'remove the last character',
+        }
+        if opcode in no_arg and not args:
+            return no_arg[opcode]
+
+        n = cls._rule_base36(args[:1])
+        # Generic opcode descriptions are used for operator-level heatmap
+        # rows, where no argument is available. Exact argument-aware forms
+        # below are used in the interactive command table and rule radar.
+        generic = {
+            'p': 'duplicate the whole word N additional times',
+            'y': 'prepend the first N characters',
+            'Y': 'append the last N characters',
+            'z': 'repeat the first character N additional times',
+            'Z': 'repeat the last character N additional times',
+            'T': 'toggle the character at a selected position',
+            'D': 'delete the character at a selected position',
+            'L': 'keep the suffix from a selected position',
+            'R': 'keep the prefix through a selected position',
+            '+': 'increment a selected byte by 1',
+            '.': 'increment a selected byte by 1',
+            '-': 'decrement a selected byte by 1',
+            ',': 'decrement a selected byte by 1',
+            "'": 'truncate the word to a selected length',
+            '$': 'append a selected character',
+            '^': 'prepend a selected character',
+            '@': 'remove all occurrences of a selected character',
+            'e': 'apply a character-separator transformation',
+            's': 'replace one character with another',
+            'x': 'extract a selected range of characters',
+            'O': 'remove a selected range of characters',
+            '*': 'swap two selected character positions',
+            'i': 'insert a character at a selected position',
+            'o': 'overwrite a selected position with a character',
+            'v': 'insert a character at a repeated interval',
+            'B': 'add a byte value at a selected position',
+            '3': 'toggle a character after a selected occurrence',
+            'N': 'replace a selected occurrence of one character',
+            'A': 'insert a literal string at a selected position',
+        }
+        if opcode in generic and not args:
+            return generic[opcode]
+        if opcode == 'p' and n is not None:
+            return f'append {n} additional copy/copies of the whole word'
+        if opcode == 'y' and n is not None:
+            return f'prepend the first {n} character(s) to the word'
+        if opcode == 'Y' and n is not None:
+            return f'append the last {n} character(s) to the word'
+        if opcode == 'z' and n is not None:
+            return f'repeat the first character {n} additional time(s)'
+        if opcode == 'Z' and n is not None:
+            return f'repeat the last character {n} additional time(s)'
+        if opcode == 'T' and n is not None:
+            return f'toggle the character at position {n}'
+        if opcode == 'D' and n is not None:
+            return f'delete the character at position {n}'
+        if opcode == 'L' and n is not None:
+            return f'keep the suffix starting at position {n}'
+        if opcode == 'R' and n is not None:
+            return f'keep the prefix through position {n}'
+        if opcode in {'+', '.'} and n is not None:
+            return f'increment the byte at position {n} by 1'
+        if opcode in {'-', ','} and n is not None:
+            return f'decrement the byte at position {n} by 1'
+        if opcode == "'" and n is not None:
+            return f'truncate the word to at most {n} characters'
+        if opcode == '{' and n is not None:
+            return f'rotate the word left by {n} position(s)'
+        if opcode == '}' and n is not None:
+            return f'rotate the word right by {n} position(s)'
+        if opcode == '[' and n is not None:
+            return f'remove the first {n} character(s)'
+        if opcode == ']' and n is not None:
+            return f'remove the last {n} character(s)'
+        if opcode in {'$', '^', '@', 'e'} and args:
+            char = repr(args[0])
+            return {
+                '$': f'append character {char}',
+                '^': f'prepend character {char}',
+                '@': f'remove every occurrence of character {char}',
+                'e': f'apply the e transformation with separator {char}',
+            }[opcode]
+        if opcode == 's' and len(args) >= 2:
+            return f'replace every {args[0]!r} with {args[1]!r}'
+        if opcode in {'x', 'O', '*'} and len(args) >= 2:
+            first = cls._rule_base36(args[0])
+            second = cls._rule_base36(args[1])
+            if first is not None and second is not None:
+                if opcode == 'x':
+                    return f'extract {second} character(s) starting at position {first}'
+                if opcode == 'O':
+                    return f'remove {second} character(s) starting at position {first}'
+                return f'swap the characters at positions {first} and {second}'
+        if opcode in {'i', 'o', 'v', 'B', '3'} and len(args) >= 2:
+            position = cls._rule_base36(args[0])
+            char = repr(args[1])
+            if opcode == 'i' and position is not None:
+                return f'insert character {char} at position {position}'
+            if opcode == 'o' and position is not None:
+                return f'overwrite position {position} with character {char}'
+            if opcode == 'v' and position is not None:
+                return f'insert character {char} after each {position} characters'
+            if opcode == 'B' and position is not None:
+                return f'add byte value {ord(args[1])} to position {position} (modulo 256)'
+            if opcode == '3' and position is not None:
+                return f'toggle the character after the {position + 1}th occurrence of {char}'
+        if opcode == 'N' and len(args) >= 3:
+            occurrence = cls._rule_base36(args[0])
+            if occurrence is not None:
+                return f'replace occurrence {occurrence + 1} of {args[1]!r} with {args[2]!r}'
+        if opcode == 'A' and len(args) >= 3:
+            position = 'end' if args[0] == 'z' else str(n if n is not None else args[0])
+            return f'insert a literal string at position {position}'
+        if opcode:
+            raw_args = f' with arguments {args!r}' if args else ' (arguments required)'
+            return f'Hashcat operator {opcode!r}{raw_args}'
+        return 'unparsed rule operation'
+
+    @classmethod
+    def _describe_hashcat_rule(cls, rule: str) -> str:
+        """Return a readable operation chain while retaining the exact source command."""
+        command = str(rule)
+        try:
+            status, _reason, _count, signatures = _parse_rule(command)
+            if signatures:
+                return ' → '.join(cls._describe_operator_signature(op, args) for op, args in signatures)
+        except Exception:
+            pass
+        return 'Hashcat rule command; see the exact source syntax'
+
+    @staticmethod
+    def _robust_color_limits(matrix, *, signed: bool = False, low_percentile: float = 2.0,
+                             high_percentile: float = 98.0):
+        """Return percentile-clipped color limits; annotations retain exact values."""
+        values = np.asarray(matrix, dtype=float)
+        values = values[np.isfinite(values)]
+        if values.size == 0:
+            return (-1.0, 1.0) if signed else (0.0, 1.0)
+        if signed:
+            limit = float(np.percentile(np.abs(values), high_percentile))
+            if not np.isfinite(limit) or limit <= 0:
+                limit = max(float(np.max(np.abs(values))), 1e-6)
+            return -limit, limit
+        lower, upper = (float(value) for value in np.percentile(values, [low_percentile, high_percentile]))
+        if not upper > lower:
+            padding = max(abs(lower) * 0.05, 1e-6)
+            lower -= padding
+            upper += padding
+        return lower, upper
+
+    @classmethod
+    def _operator_row_is_unresolved(cls, operator_data: Dict[str, Any], word_lengths,
+                                    status_key: str) -> bool:
+        unresolved = {'below_timer_resolution', 'not_significant', 'not_measured', 'reference_unavailable'}
+        by_length = operator_data.get('by_word_length') or {}
+        statuses = []
+        for length in word_lengths:
+            entry = by_length.get(str(length))
+            if not isinstance(entry, dict):
+                statuses.append('not_measured')
+            else:
+                statuses.append(entry.get(status_key, 'not_measured'))
+        return bool(statuses) and all(status in unresolved for status in statuses)
+
 
     def create_performance_radar(self, rule_performance: List[Tuple[str, Dict]], filename: str):
         """Render the fastest rules with their exact source commands as legend labels.
@@ -585,6 +785,7 @@ class VisualizationEngine:
 
         top_rules = rule_performance[:20]
         rules = [self._literal_rule_command(rule) or '<empty rule>' for rule, _ in top_rules]
+        rule_descriptions = [self._describe_hashcat_rule(rule) for rule, _ in top_rules]
         times = [data.get('gpu_kernel_time_seconds', data.get('execution_time', float('inf'))) * 1_000_000
                  for _, data in top_rules]
         ops_sec = [data.get('gpu_operations_per_sec', data.get('operations_per_sec', 0.0)) / 1000
@@ -607,7 +808,7 @@ class VisualizationEngine:
         fig, ax = plt.subplots(figsize=(20, 12), subplot_kw=dict(projection='polar'))
         angles = np.linspace(0, 2*np.pi, len(categories), endpoint=False).tolist()
         angles += angles[:1]
-        for rule, time_n, ops_n, cv_n in zip(rules, times_norm, ops_norm, cv_norm):
+        for rule, description, time_n, ops_n, cv_n in zip(rules, rule_descriptions, times_norm, ops_norm, cv_norm):
             metric_scores = [time_n, ops_n, cv_n]
             # Equal-weight arithmetic mean provides an explicit overall score.
             # Polygon area is useful for visual shape comparison, but is not
@@ -616,7 +817,7 @@ class VisualizationEngine:
             values = metric_scores + metric_scores[:1]
             ax.plot(
                 angles, values, 'o-', linewidth=2,
-                label=f'{rule}  [mean {mean_score:.0f}/100]',
+                label=f'{rule} — {description[:72]}  [mean {mean_score:.0f}/100]',
                 markersize=6, alpha=0.7,
             )
             ax.fill(angles, values, alpha=0.1)
@@ -776,10 +977,12 @@ class VisualizationEngine:
         print(f"{Colors.GREEN}Classic RULEOPS 2.9.2-style operator heatmap saved: {output_path}{Colors.END}")
 
     def create_performance_heatmap(self, operator_performance: Dict[str, Dict], filename: str):
-        """Write latency, signed incremental-cost and payload-throughput heatmaps.
+        """Write operator heatmaps with robust color clipping and compact diagnostics.
 
-        New reports are operator × input-word-length matrices. Older flat
-        reports remain supported as a compatibility path and keep signed deltas.
+        The classic 2.9.2-style grid remains unchanged. Diagnostic matrices sort
+        rows by measured effect and collapse rows whose incremental effect is
+        unresolved across every input length; all individual values remain in
+        the operator JSON and interactive HTML report.
         """
         if not operator_performance:
             return
@@ -792,168 +995,210 @@ class VisualizationEngine:
         )
 
         if has_length_matrix:
-            # Keep the compact operator-grid heatmap from RULEOPS v2.9.2 as
-            # the familiar at-a-glance view. It uses the fixed 1,000-word,
-            # 16-byte reference point; the newer matrices below add detail.
             self._create_classic_operator_heatmap(operator_performance, filename)
             word_lengths = [8, 16, 32, 64]
             metrics = [
-                (
-                    'latency', 'Operator Kernel Latency (fixed 1k reference)', 'median_raw_kernel_ns',
-                    'ns', 'viridis', f'{filename}_operator_latency_heatmap.png',
-                ),
-                (
-                    'incremental', 'Incremental Operator Cost (fixed 1k reference, signed)', 'mean_delta_ns',
-                    'ns', 'coolwarm', f'{filename}_operator_incremental_heatmap.png',
-                ),
-                (
-                    'normalized', 'Normalized Incremental Cost (median ns/word)', 'median_delta_ns_per_word',
-                    'ns/word', 'coolwarm', f'{filename}_operator_normalized_heatmap.png',
-                ),
-                (
-                    'throughput', 'Estimated Input + Output Payload Rate (adaptive workload)', 'estimated_payload_gbps',
-                    'GB/s', 'magma', f'{filename}_operator_throughput_heatmap.png',
-                ),
+                ('latency', 'Operator Kernel Latency (fixed 1k reference)', 'median_raw_kernel_ns',
+                 'ns', 'viridis', f'{filename}_operator_latency_heatmap.png'),
+                ('incremental', 'Incremental Operator Cost (fixed 1k reference, signed)', 'mean_delta_ns',
+                 'ns', 'coolwarm', f'{filename}_operator_incremental_heatmap.png'),
+                ('normalized', 'Normalized Incremental Cost (median ns/word)', 'median_delta_ns_per_word',
+                 'ns/word', 'coolwarm', f'{filename}_operator_normalized_heatmap.png'),
+                ('throughput', 'Estimated Input + Output Payload Rate (adaptive workload)', 'estimated_payload_gbps',
+                 'GB/s', 'magma', f'{filename}_operator_throughput_heatmap.png'),
             ]
+            unresolved_statuses = {'not_significant', 'below_timer_resolution', 'not_measured', 'reference_unavailable'}
+
             for metric_key, title, field, unit, cmap, output_name in metrics:
-                matrix = np.full((len(operator_names), len(word_lengths)), np.nan, dtype=float)
-                annotations = [['' for _ in word_lengths] for _ in operator_names]
-                for row, operator in enumerate(operator_names):
+                rows = []
+                for operator in operator_names:
                     by_length = operator_performance[operator].get('by_word_length', {})
-                    for col, word_length in enumerate(word_lengths):
+                    values = []
+                    annotations = []
+                    statuses = []
+                    for word_length in word_lengths:
                         entry = by_length.get(str(word_length))
-                        if not isinstance(entry, dict):
-                            continue
+                        entry = entry if isinstance(entry, dict) else {}
                         value = entry.get(field)
                         try:
                             numeric = float(value)
+                            if not np.isfinite(numeric):
+                                numeric = float('nan')
                         except (TypeError, ValueError):
-                            continue
+                            numeric = float('nan')
+                        values.append(numeric)
+                        status_key = 'adaptive_measurement_status' if metric_key in {'normalized', 'throughput'} else 'measurement_status'
+                        statuses.append(entry.get(status_key, 'not_measured'))
+                        annotations.append((entry, numeric))
+
+                    finite = [value for value in values if np.isfinite(value)]
+                    if metric_key in {'incremental', 'normalized'}:
+                        score = max((abs(value) for value in finite), default=-1.0)
+                    else:
+                        score = max(finite, default=-1.0)
+                    rows.append({
+                        'operator': operator,
+                        'values': values,
+                        'annotations': annotations,
+                        'statuses': statuses,
+                        'score': score,
+                    })
+
+                # Sort visible operators by largest observed effect, with stable
+                # alphabetical tie-breaking for reproducible reports.
+                rows.sort(key=lambda row: (-row['score'], row['operator']))
+                can_group_unresolved = metric_key in {'incremental', 'normalized'}
+                grouped_rows = []
+                unresolved_rows = []
+                for row in rows:
+                    has_observation = any(np.isfinite(value) for value in row['values'])
+                    all_unresolved = all(status in unresolved_statuses for status in row['statuses'])
+                    if can_group_unresolved and all_unresolved and has_observation:
+                        unresolved_rows.append(row)
+                    else:
+                        grouped_rows.append(row)
+
+                display_rows = list(grouped_rows)
+                if unresolved_rows:
+                    display_rows.append({
+                        'operator': f'Unresolved / no significant effect ({len(unresolved_rows)})',
+                        'values': [float('nan')] * len(word_lengths),
+                        'annotations': [({}, float('nan')) for _ in word_lengths],
+                        'statuses': ['grouped_unresolved'] * len(word_lengths),
+                        'score': -1.0,
+                        'grouped_count': len(unresolved_rows),
+                    })
+                if not display_rows:
+                    continue
+
+                matrix = np.asarray([row['values'] for row in display_rows], dtype=float)
+                annotations = [['' for _ in word_lengths] for _ in display_rows]
+                for row_index, row in enumerate(display_rows):
+                    if row.get('grouped_count'):
+                        for col, word_length in enumerate(word_lengths):
+                            col_count = sum(
+                                1 for grouped in unresolved_rows
+                                if grouped['statuses'][col] in unresolved_statuses
+                            )
+                            annotations[row_index][col] = f'{col_count} operators\nno resolved effect\nfull detail in JSON/HTML'
+                        continue
+                    for col, (entry, numeric) in enumerate(row['annotations']):
                         if not np.isfinite(numeric):
                             continue
-                        matrix[row, col] = numeric
-                        status = (
-                            entry.get('adaptive_measurement_status', 'measured')
-                            if metric_key in {'normalized', 'throughput'}
-                            else entry.get('measurement_status', 'measured')
-                        )
+                        status_key = 'adaptive_measurement_status' if metric_key in {'normalized', 'throughput'} else 'measurement_status'
+                        status = entry.get(status_key, 'measured')
                         if metric_key == 'latency':
                             text_value = self._format_operator_duration_ns(numeric)
+                            text_value += f"\nN={int(entry.get('fixed_reference_workload_words', 1000)):,}"
                         elif metric_key in {'incremental', 'normalized'}:
-                            text_value = self._format_operator_duration_ns(numeric)
                             if metric_key == 'normalized':
-                                text_value += '/word'
-                            ci_low = entry.get('delta_ci95_low_ns')
-                            ci_high = entry.get('delta_ci95_high_ns')
-                            if metric_key == 'incremental' and ci_low is not None and ci_high is not None:
-                                text_value += (
-                                    '\n95% CI ['
-                                    + self._format_operator_duration_ns(float(ci_low))
-                                    + ', '
-                                    + self._format_operator_duration_ns(float(ci_high))
-                                    + ']'
-                                )
-                            status_labels = {
-                                'not_significant': 'not significant (CI crosses 0)',
-                                'below_timer_resolution': 'below timer resolution',
-                                'uncertain': 'uncertain (high variation)',
-                                'negative_delta': 'negative Δ (faster than no-op)',
-                                'mixed_sign': 'mixed Δ signs',
+                                text_value = f'{numeric:.4g} ns/word'
+                            else:
+                                text_value = self._format_operator_duration_ns(numeric)
+                            if entry.get('work_items'):
+                                text_value += f"\nN={int(entry['work_items']):,}"
+                            # Keep image cells compact. Full CI bounds, sample
+                            # distributions and status reasons remain in JSON/HTML.
+                            status_codes = {
+                                'not_significant': 'NS',
+                                'below_timer_resolution': 'TR',
+                                'uncertain': 'UNC',
+                                'negative_delta': 'NEG',
+                                'mixed_sign': 'MIX',
+                                'measurable': 'OK',
                             }
-                            if status in status_labels:
-                                text_value += '\n' + status_labels[status]
-                            if metric_key == 'normalized' and entry.get('work_items'):
-                                text_value += f"\nN≈{int(entry['work_items']):,}"
+                            if status in status_codes:
+                                text_value += '\n' + status_codes[status]
                         else:
                             text_value = f'{numeric:.2f} GB/s'
                             if entry.get('work_items'):
-                                text_value += f"\nN≈{int(entry['work_items']):,}"
-                        annotations[row][col] = text_value
+                                text_value += f"\nN={int(entry['work_items']):,}"
+                        annotations[row_index][col] = text_value
 
                 if not np.isfinite(matrix).any():
                     continue
+
                 if metric_key in {'latency', 'incremental', 'normalized'}:
                     finite_abs = np.abs(matrix[np.isfinite(matrix)])
-                    max_abs = float(np.max(finite_abs)) if finite_abs.size else 0.0
-                    divisor = 1.0 if max_abs < 1_000.0 else 1_000.0 if max_abs < 1_000_000.0 else 1_000_000.0
+                    unit_reference = float(np.percentile(finite_abs, 98)) if finite_abs.size else 0.0
+                    divisor = 1.0 if unit_reference < 1_000.0 else 1_000.0 if unit_reference < 1_000_000.0 else 1_000_000.0
                     display_unit = 'ns' if divisor == 1.0 else 'µs' if divisor == 1_000.0 else 'ms'
                     plot_matrix = matrix / divisor
                     colorbar_label = f'{title} ({display_unit}{"/word" if metric_key == "normalized" else ""})'
-                    if metric_key in {'incremental', 'normalized'}:
-                        limit = max(float(np.nanmax(np.abs(plot_matrix))), 0.001)
-                        vmin, vmax = -limit, limit
-                    else:
-                        vmin = None
-                        vmax = None
+                    vmin, vmax = self._robust_color_limits(
+                        plot_matrix, signed=metric_key in {'incremental', 'normalized'},
+                        low_percentile=2.0, high_percentile=98.0,
+                    )
                 else:
                     plot_matrix = matrix
                     colorbar_label = 'Estimated useful payload throughput (GB/s)'
-                    vmin = 0.0
-                    vmax = None
+                    vmin, vmax = self._robust_color_limits(plot_matrix, signed=False, low_percentile=2.0, high_percentile=98.0)
 
-                fig, ax = plt.subplots(figsize=(max(9.0, len(word_lengths) * 2.0 + 4.0), max(6.0, len(operator_names) * 0.43 + 2.5)))
-                im = ax.imshow(
-                    plot_matrix, cmap=cmap, aspect='auto', interpolation='nearest',
-                    vmin=vmin, vmax=vmax,
-                )
+                figure_height = max(6.0, len(display_rows) * 0.36 + 3.2)
+                fig, ax = plt.subplots(figsize=(12.5, figure_height))
+                im = ax.imshow(plot_matrix, cmap=cmap, aspect='auto', interpolation='nearest', vmin=vmin, vmax=vmax)
                 ax.set_xticks(range(len(word_lengths)))
                 ax.set_xticklabels([f'{length} B' for length in word_lengths])
-                ax.set_yticks(range(len(operator_names)))
-                ax.set_yticklabels(operator_names, fontfamily='DejaVu Sans Mono')
+                ax.set_yticks(range(len(display_rows)))
+                ylabels = []
+                for row in display_rows:
+                    if row.get('grouped_count'):
+                        ylabels.append(row['operator'])
+                    else:
+                        description = self._describe_operator_signature(row['operator'], '')
+                        if len(description) > 42:
+                            description = description[:39] + '…'
+                        ylabels.append(f"{row['operator']} — {description}")
+                ax.set_yticklabels(ylabels, fontfamily='DejaVu Sans Mono', fontsize=7)
                 ax.set_xlabel('Input word length')
-                for row in range(len(operator_names)):
+                ax.set_ylabel('Hashcat opcode — operation meaning')
+                annotation_font = 6.2 if len(display_rows) > 28 else 7.0
+                for row in range(len(display_rows)):
                     for col in range(len(word_lengths)):
                         if annotations[row][col]:
                             ax.text(
-                                col, row, annotations[row][col],
-                                ha='center', va='center', fontsize=7,
-                                color='black',
-                                bbox=dict(boxstyle='round,pad=0.22', facecolor='white', alpha=0.72),
+                                col, row, annotations[row][col], ha='center', va='center',
+                                fontsize=annotation_font, color='black',
+                                bbox=dict(boxstyle='round,pad=0.18', facecolor='white', alpha=0.76),
                             )
                 fig.colorbar(im, ax=ax, label=colorbar_label)
+                clip_note = 'Color scale clipped to the 2nd–98th percentile; in-cell numbers are unclipped.'
                 if metric_key == 'latency':
                     note = (
-                        'HOW TO READ: raw median OpenCL event duration (START→END), without no-op subtraction. '
-                        'Every column uses the same fixed 1,000-word workload; lower raw latency is faster. '
-                        'This measures the full isolated operator kernel, not its incremental cost.'
+                        'HOW TO READ: raw median OpenCL START→END duration at a fixed 1,000-word reference. '
+                        'This is a low-load diagnostic comparison, not a production-scale crack-rate prediction. ' + clip_note
                     )
                 elif metric_key == 'incremental':
                     note = (
-                        'HOW TO READ: Δ = operator − paired no-op at the fixed 1,000-word reference. '
-                        'Positive Δ = additional device time. Negative Δ = operator measured faster than paired no-op; '
-                        'it is NOT negative execution time or free work—treat it as a signed baseline/timing observation. '
-                        'Status/95% CI distinguish measurable, negative, not-significant, timer-limited and uncertain results.'
+                        'HOW TO READ: signed Δ = operator − paired no-op at exactly 1,000 words. Positive Δ adds measured device time; '
+                        'negative Δ means the operator event measured faster than its paired no-op, not negative work. '
+                        'Fixed-1k values are diagnostic and may not transfer linearly to million-word batches. ' + clip_note
                     )
                 elif metric_key == 'normalized':
                     note = (
-                        'HOW TO READ: signed adaptive Δ divided by selected work-items (ns/word); workload tier N is shown in each cell. '
-                        'Positive = added time per word. Negative = measured faster than paired no-op, NOT negative cost. '
-                        'Check status/95% CI; input-byte normalization is also stored in the JSON report.'
+                        'HOW TO READ: adaptive signed Δ divided by selected work-items (ns/word). Each cell shows its actual workload tier. '
+                        'Positive = added time per word; negative = faster than paired no-op, not negative cost. ' + clip_note
                     )
                 else:
                     note = (
                         'HOW TO READ: estimated logical payload rate = (input bytes + estimated output bytes) × work-items / raw operator time. '
-                        'This uses raw latency, not signed Δ, so negative Δ does not create negative bandwidth. '
-                        'It is an estimate—not a physical VRAM/DRAM counter; data-dependent operators may emit fewer bytes.'
+                        'This is not a physical VRAM/DRAM counter. Workload tiers adapt to the target event duration; data-dependent operators may emit fewer bytes. '
+                        + clip_note
                     )
                 ax.set_title(title, pad=15)
                 if metric_key in {'incremental', 'normalized'}:
                     status_legend = (
-                        'STATUS KEY: measurable = 95% CI above 0 with stable samples · '
-                        'negative Δ = faster than paired no-op (diagnostic only, not negative work) · '
-                        'not significant = CI crosses 0 · below timer resolution = effect within timer threshold · '
-                        'uncertain = sample variation remains high.'
+                        'STATUS LEGEND  OK: resolved +Δ · NEG: faster than no-op · MIX: variant signs differ · NS: CI crosses 0 · TR: timer threshold · UNC: high variation · Full CI in JSON/HTML.'
                     )
                 else:
                     status_legend = (
-                        'NOTE: confidence/status labels describe the paired operator−no-op delta on the incremental charts; '
-                        'they do not alter this raw-latency / estimated-payload metric.'
+                        'STATUS LEGEND  OK: resolved +Δ · NEG: faster than no-op · MIX: variant signs differ · NS: not significant · TR: timer threshold · UNC: uncertain. Diagnostic only for this raw metric.'
                     )
-                fig.text(0.5, 0.055, note, ha='center', va='bottom', fontsize=7.8, wrap=True)
-                fig.text(0.5, 0.012, status_legend, ha='center', va='bottom', fontsize=7.2, wrap=True)
-                fig.subplots_adjust(left=0.09, right=0.96, top=0.91, bottom=0.25)
+                fig.text(0.5, 0.055, note, ha='center', va='bottom', fontsize=7.4, wrap=True)
+                fig.text(0.5, 0.014, status_legend, ha='center', va='bottom', fontsize=6.8, wrap=True)
+                fig.subplots_adjust(left=0.25, right=0.96, top=0.92, bottom=0.19)
                 output_path = os.path.join(self.output_dir, output_name)
-                fig.savefig(output_path, dpi=300, bbox_inches='tight', pad_inches=0.04)
+                fig.savefig(output_path, dpi=300, bbox_inches='tight', pad_inches=0.05)
                 plt.close(fig)
                 print(f"{Colors.GREEN}Operator {metric_key} heatmap saved: {output_path}{Colors.END}")
             return
@@ -985,81 +1230,42 @@ class VisualizationEngine:
 
     @staticmethod
     def _relative_tier_specs(times_us: List[float]):
-        """Return tie-preserving relative tier definitions for one rule file."""
+        """Return fixed absolute latency bands; method name retained for compatibility.
+
+        These are descriptive bins for the current benchmark workload, not
+        hardware-independent performance grades or dataset-relative terciles.
+        """
         values = np.asarray(times_us, dtype=float)
         values = values[np.isfinite(values)]
         if values.size == 0:
             return []
-
-        unique_values, group_counts = np.unique(values, return_counts=True)
-        if unique_values.size == 1:
-            value = float(unique_values[0])
-            return [{
-                'id': 'comparable', 'label': f'Comparable (≈{value:.3f} µs)',
-                'color': '#3498db', 'min_us': value, 'max_us': value,
-            }]
-
-        cumulative = np.cumsum(group_counts)
-        total = int(values.size)
-        # Boundaries are placed near one-third and two-thirds of the sample,
-        # but only between distinct timings so equal measurements never split.
-        first_candidates = cumulative[:-2] if unique_values.size >= 3 else cumulative[:-1]
-        first_cut = int(np.argmin(np.abs(first_candidates - total / 3.0))) + 1
-        if unique_values.size >= 3:
-            remaining_cumulative = cumulative[first_cut:-1]
-            second_cut = first_cut + int(
-                np.argmin(np.abs(remaining_cumulative - (2.0 * total / 3.0)))
-            ) + 1
-            second_cut = min(max(second_cut, first_cut + 1), unique_values.size - 1)
-        else:
-            second_cut = unique_values.size
-
-        specs = [{
-            'id': 'fastest',
-            'label': f'Fastest (≤{unique_values[first_cut - 1]:.3f} µs)',
-            'color': '#2ecc71',
-            'min_us': None,
-            'max_us': float(unique_values[first_cut - 1]),
-        }]
-        if second_cut < unique_values.size:
-            specs.append({
-                'id': 'middle',
-                'label': f'Middle ({unique_values[first_cut]:.3f}–{unique_values[second_cut - 1]:.3f} µs)',
-                'color': '#f1c40f',
-                'min_us': float(unique_values[first_cut]),
-                'max_us': float(unique_values[second_cut - 1]),
-            })
-            slow_min = float(unique_values[second_cut])
-        else:
-            slow_min = float(unique_values[first_cut])
-        specs.append({
-            'id': 'slowest', 'label': f'Slowest (≥{slow_min:.3f} µs)',
-            'color': '#e74c3c', 'min_us': slow_min, 'max_us': None,
-        })
-        return specs
+        return [
+            {'id': 'fastest', 'label': '≤10 µs', 'color': '#2ecc71', 'min_us': None, 'max_us': 10.0},
+            {'id': 'middle', 'label': '>10–15 µs', 'color': '#f1c40f', 'min_us': 10.0, 'max_us': 15.0},
+            {'id': 'slowest', 'label': '>15 µs', 'color': '#e74c3c', 'min_us': 15.0, 'max_us': None},
+        ]
 
     @classmethod
     def _relative_performance_tiers(cls, times_us: List[float]):
-        """Build balanced, tie-preserving counts/labels/colors for the PNG pie."""
+        """Return counts for fixed absolute bands (legacy name retained)."""
         specs = cls._relative_tier_specs(times_us)
         values = np.asarray(times_us, dtype=float)
         values = values[np.isfinite(values)]
         counts = []
         for spec in specs:
-            if spec['id'] == 'comparable':
-                count = int(values.size)
-            elif spec['id'] == 'fastest':
-                count = int(np.count_nonzero(values <= spec['max_us']))
+            if spec['id'] == 'fastest':
+                count = int(np.count_nonzero(values <= 10.0))
             elif spec['id'] == 'middle':
-                count = int(np.count_nonzero((values >= spec['min_us']) & (values <= spec['max_us'])))
+                count = int(np.count_nonzero((values > 10.0) & (values <= 15.0)))
             else:
-                count = int(np.count_nonzero(values >= spec['min_us']))
+                count = int(np.count_nonzero(values > 15.0))
             counts.append(count)
         return counts, [spec['label'] for spec in specs], [spec['color'] for spec in specs]
 
     def create_interactive_report(self, rule_performance: List[Tuple[str, Dict]], filename: str,
                                   corpus_description: str = "", validation_summary: Dict[str, Any] | None = None,
-                                  default_export_rule_count: int = 500):
+                                  default_export_rule_count: int = 500,
+                                  operator_performance: Dict[str, Dict[str, Any]] | None = None):
         """Write a self-contained HTML report with interactive tier filtering/export."""
         valid_rows = []
         for rule, data in rule_performance:
@@ -1092,10 +1298,20 @@ class VisualizationEngine:
                 cv = None
             valid_rows.append({
                 'command': str(rule),
+                'description': self._describe_hashcat_rule(rule),
                 'gpu_kernel_time_us': kernel_seconds * 1_000_000,
+                'p95_gpu_kernel_time_us': (float(metrics['p95_time']) * 1_000_000
+                                           if metrics.get('p95_time') is not None else None),
+                'ci95_low_gpu_kernel_time_us': (float(metrics['ci95_low_time']) * 1_000_000
+                                                if metrics.get('ci95_low_time') is not None else None),
+                'ci95_high_gpu_kernel_time_us': (float(metrics['ci95_high_time']) * 1_000_000
+                                                 if metrics.get('ci95_high_time') is not None else None),
+                'iqr_gpu_kernel_time_us': (float(metrics['iqr_time']) * 1_000_000
+                                           if metrics.get('iqr_time') is not None else None),
+                'gpu_kernel_sample_count': int(metrics.get('sample_size', data.get('raw_kernel_sample_count', 0)) or 0),
+                'cv_percent': cv,
                 'end_to_end_time_us': e2e_us,
                 'gpu_ops_per_sec': ops_sec,
-                'cv_percent': cv,
             })
 
         if not valid_rows:
@@ -1106,14 +1322,12 @@ class VisualizationEngine:
         specs = self._relative_tier_specs([row['gpu_kernel_time_us'] for row in valid_rows])
         tiers = []
         for spec in specs:
-            if spec['id'] == 'comparable':
-                selected = list(valid_rows)
-            elif spec['id'] == 'fastest':
-                selected = [row for row in valid_rows if row['gpu_kernel_time_us'] <= spec['max_us']]
+            if spec['id'] == 'fastest':
+                selected = [row for row in valid_rows if row['gpu_kernel_time_us'] <= 10.0]
             elif spec['id'] == 'middle':
-                selected = [row for row in valid_rows if spec['min_us'] <= row['gpu_kernel_time_us'] <= spec['max_us']]
+                selected = [row for row in valid_rows if 10.0 < row['gpu_kernel_time_us'] <= 15.0]
             else:
-                selected = [row for row in valid_rows if row['gpu_kernel_time_us'] >= spec['min_us']]
+                selected = [row for row in valid_rows if row['gpu_kernel_time_us'] > 15.0]
             tiers.append({
                 **spec,
                 'count': len(selected),
@@ -1123,6 +1337,56 @@ class VisualizationEngine:
 
         kernel_times = [row['gpu_kernel_time_us'] for row in valid_rows]
         all_ops = [row['gpu_ops_per_sec'] for row in valid_rows]
+        operator_rows = []
+        for opcode, operator_data in sorted((operator_performance or {}).items()):
+            operator_description = self._describe_operator_signature(opcode, '')
+            for word_length, point in sorted((operator_data.get('by_word_length') or {}).items(), key=lambda item: int(item[0])):
+                if not isinstance(point, dict):
+                    continue
+                reference = point.get('reference_measurement') or {}
+                if reference.get('success'):
+                    operator_stats = reference.get('operator') or {}
+                    delta_stats = reference.get('paired_delta') or {}
+                    operator_rows.append({
+                        'operator': opcode, 'operator_description': operator_description,
+                        'command': point.get('reference_command', opcode),
+                        'description': self._describe_hashcat_rule(point.get('reference_command', opcode)),
+                        'word_length_bytes': int(word_length), 'mode': 'fixed 1k reference',
+                        'workload_words': int(reference.get('work_items', point.get('fixed_reference_workload_words', 1000))),
+                        'raw_median_ns': operator_stats.get('median_ns'),
+                        'delta_mean_ns': delta_stats.get('mean_ns'),
+                        'delta_median_ns': delta_stats.get('median_ns'),
+                        'ci95_low_ns': delta_stats.get('ci95_low_ns'),
+                        'ci95_high_ns': delta_stats.get('ci95_high_ns'),
+                        'ns_per_word': None, 'ns_per_input_byte': None,
+                        'payload_gbps': reference.get('estimated_payload_gbps'),
+                        'status': reference.get('measurement_status', point.get('measurement_status', 'unknown')),
+                        'samples': reference.get('sample_count', point.get('reference_sample_count', 0)),
+                        'selection_reason': reference.get('workload_selection_reason', 'fixed 1,000-word comparison reference'),
+                    })
+                for measurement in point.get('variant_measurements') or []:
+                    if not measurement.get('success'):
+                        continue
+                    command = str(measurement.get('command', opcode))
+                    delta_stats = measurement.get('paired_delta') or {}
+                    operator_stats = measurement.get('operator') or {}
+                    operator_rows.append({
+                        'operator': opcode, 'operator_description': operator_description,
+                        'command': command, 'description': self._describe_hashcat_rule(command),
+                        'word_length_bytes': int(word_length), 'mode': 'adaptive',
+                        'workload_words': int(measurement.get('selected_workload_tier', measurement.get('work_items', 0))),
+                        'raw_median_ns': operator_stats.get('median_ns'),
+                        'delta_mean_ns': delta_stats.get('mean_ns'),
+                        'delta_median_ns': delta_stats.get('median_ns'),
+                        'ci95_low_ns': delta_stats.get('ci95_low_ns'),
+                        'ci95_high_ns': delta_stats.get('ci95_high_ns'),
+                        'ns_per_word': measurement.get('delta_ns_per_word'),
+                        'ns_per_input_byte': measurement.get('delta_ns_per_input_byte'),
+                        'payload_gbps': measurement.get('estimated_payload_gbps'),
+                        'status': measurement.get('measurement_status', 'unknown'),
+                        'samples': measurement.get('sample_count', 0),
+                        'selection_reason': measurement.get('workload_selection_reason', ''),
+                    })
         payload = {
             'meta': {
                 'file_name': str(filename),
@@ -1134,10 +1398,19 @@ class VisualizationEngine:
                 'mean_gpu_ops_per_sec': float(np.mean(all_ops)) if all_ops else 0.0,
                 'profiling_enabled': bool(getattr(self, 'profiling_enabled', True)),
                 'primary_metric': 'GPU Kernel Time · OpenCL Event Profiling',
+                'rule_timing_statistic': 'median of every raw OpenCL event sample; confidence interval uses hierarchical bootstrap over independent runs and within-run events',
+                'rule_timing_sample_policy': 'all raw samples retained; IQR outliers are counted but never removed',
+                'default_rule_timing_samples': int(getattr(self, 'iterations', 50)) * int(rule_performance[0][1].get('test_runs', 3) if rule_performance else 3),
+                'raw_event_samples_per_rule': int(getattr(self, 'iterations', 50)) * int(rule_performance[0][1].get('test_runs', 3) if rule_performance else 3),
+                'independent_run_groups_per_rule': int(rule_performance[0][1].get('test_runs', 3) if rule_performance else 3),
+                'iterations_per_independent_run': int(getattr(self, 'iterations', 50)),
                 'validation_summary': dict(validation_summary or {}),
                 'default_export_rule_count': max(1, int(default_export_rule_count or 1)),
+                'latency_band_definition': 'absolute per-kernel event time bands: <=10 µs, >10–15 µs, >15 µs; descriptive for this workload/device, not universal grades',
+                'operator_profile_rows': len(operator_rows),
             },
             'tiers': tiers,
+            'operator_rows': operator_rows,
         }
         # Escape HTML-significant characters even though the data is inside a
         # non-executable JSON script element; this prevents a rule containing
@@ -1157,7 +1430,7 @@ class VisualizationEngine:
 main{max-width:1440px;margin:0 auto;padding:30px 28px 48px}.eyebrow{font:11px ui-monospace,monospace;letter-spacing:.13em;color:#9fbd83;text-transform:uppercase}
 h1{font-size:clamp(25px,3vw,38px);line-height:1.15;margin:8px 0}p{color:var(--muted);margin:7px 0}.subline{font-size:13px;margin-bottom:22px}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:20px 0}.stat,.panel{background:var(--panel);border:1px solid var(--line);border-radius:13px}.stat{padding:15px}.stat small{display:block;color:var(--muted);font-size:11px}.stat b{display:block;font:600 22px ui-monospace,monospace;margin-top:7px}
-.layout{display:grid;grid-template-columns:minmax(280px,390px) minmax(0,1fr);gap:16px;align-items:start}.panel{padding:18px;min-width:0}.panel h2{font-size:17px;margin:0 0 4px}.chart-wrap{display:grid;place-items:center;padding:10px 0 0}.chart{width:min(100%,330px);height:auto;overflow:visible}.slice{fill:none;stroke-width:38;cursor:pointer;pointer-events:stroke;transition:opacity .15s,stroke-width .15s}.slice:hover,.slice.active{stroke-width:46}.slice:focus{outline:none;stroke-width:48}.chart-center{font:700 24px ui-monospace,monospace;fill:var(--text);text-anchor:middle}.chart-center-label{font:11px system-ui,sans-serif;fill:var(--muted);text-anchor:middle}
+.layout{display:grid;grid-template-columns:minmax(280px,390px) minmax(0,1fr);gap:16px;align-items:start}.panel{padding:18px;min-width:0}.panel h2{font-size:17px;margin:0 0 4px}.chart-wrap{display:block;padding:10px 0 0}.histogram{display:grid;gap:12px;width:100%}.histogram-row{display:grid;grid-template-columns:88px minmax(0,1fr) 48px;gap:9px;align-items:center;width:100%;border:0;background:transparent;color:var(--text);padding:4px 0;cursor:pointer;text-align:left}.histogram-row.active .histogram-label{color:#c8f2ab}.histogram-label{font:12px ui-monospace,monospace;color:var(--muted)}.histogram-track{height:20px;background:#0b1118;border:1px solid var(--line);border-radius:5px;overflow:hidden}.histogram-bar{height:100%;border-radius:4px;min-width:0}.histogram-count{font:12px ui-monospace,monospace;text-align:right}.operator-panel{margin-top:16px}.operator-panel table{min-width:1180px}.operator-panel td.desc{min-width:260px;color:var(--muted)}.operator-panel td.rule{width:120px}.operator-panel[hidden]{display:none}.rule-desc{display:block;color:var(--muted);font:11px/1.45 system-ui,sans-serif;white-space:normal;margin-top:3px}
 .legend{display:grid;gap:8px;margin-top:12px}.tier-button{width:100%;display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:10px;align-items:center;text-align:left;padding:10px 11px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--text);cursor:pointer}.tier-button:hover,.tier-button.active{border-color:#91b66d;background:#1c2a25}.swatch{width:10px;height:10px;border-radius:50%}.tier-button strong{font-size:12px}.tier-button small{display:block;color:var(--muted);font-size:11px}.tier-count{font:12px ui-monospace,monospace;color:#dbe7d0}
 .toolbar{display:flex;flex-wrap:wrap;gap:9px;align-items:center;margin:14px 0}.toolbar input{flex:1;min-width:190px;background:#0c131c;border:1px solid var(--line);border-radius:7px;color:var(--text);padding:10px 12px}.export-count-control{display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--muted);font-size:12px}.toolbar .export-count-control input{flex:0 0 112px;width:112px;min-width:112px}.export-fastest-toolbar{margin-top:8px;margin-bottom:4px}.button{border:1px solid #547342;background:#21301f;color:#d8edc9;border-radius:7px;padding:10px 13px;font-weight:650;cursor:pointer}.button:hover{background:#2d4328}.button:disabled{opacity:.4;cursor:not-allowed}.selection-note{font-size:12px;margin:0 0 10px}
 .table-wrap{overflow:auto;border:1px solid var(--line);border-radius:8px}table{border-collapse:collapse;width:100%;min-width:780px}th,td{padding:10px 11px;border-bottom:1px solid #293542;text-align:left;vertical-align:top}th{position:sticky;top:0;background:#202b38;color:#aab9c9;font-size:10px;letter-spacing:.06em;text-transform:uppercase}td{font-size:12px}td.rule{width:48%;font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;color:#e2eaf2}td.num{font:11px ui-monospace,monospace;white-space:nowrap}.pagination{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:12px;color:var(--muted);font-size:11px}.pagination button{border:1px solid var(--line);background:#111a24;color:var(--text);padding:7px 10px;border-radius:6px}.pagination button:disabled{opacity:.35;cursor:not-allowed}.footnote{font-size:11px;margin-top:16px}
@@ -1169,17 +1442,18 @@ h1{font-size:clamp(25px,3vw,38px);line-height:1.15;margin:8px 0}p{color:var(--mu
 <div class="eyebrow">Aether · OpenCL Event Profiling</div><h1 id="report-title">Interactive GPU Rule Performance</h1>
 <p class="subline" id="report-subtitle">Click a performance tier to inspect the exact Hashcat commands measured in that group.</p>
 <section class="stats" aria-label="Benchmark summary">
- <div class="stat"><small>Rules benchmarked</small><b id="total-rules">—</b></div><div class="stat"><small>Mean Raw Full-rule GPU Kernel Time</small><b id="mean-time">—</b></div><div class="stat"><small>Median Raw Full-rule GPU Kernel Time</small><b id="median-time">—</b></div><div class="stat"><small>Mean GPU throughput</small><b id="mean-throughput">—</b></div>
+ <div class="stat"><small>Rules benchmarked</small><b id="total-rules">—</b></div><div class="stat"><small>Mean of Rule-Median GPU Kernel Times</small><b id="mean-time">—</b></div><div class="stat"><small>Median of Rule-Median GPU Kernel Times</small><b id="median-time">—</b></div><div class="stat"><small>Mean GPU throughput</small><b id="mean-throughput">—</b></div>
 </section>
-<div class="layout"><section class="panel"><h2>Relative GPU Performance Tiers</h2><p>Click a pie segment or category to list its rules. Equal GPU timings stay together.</p>
- <div class="chart-wrap"><svg class="chart" id="tier-chart" viewBox="0 0 220 220" role="img" aria-label="Interactive pie chart of relative GPU performance tiers"><circle cx="110" cy="110" r="76" fill="none" stroke="#273342" stroke-width="38"></circle><text x="110" y="106" class="chart-center" id="chart-total">—</text><text x="110" y="126" class="chart-center-label">rules</text></svg></div>
+<div class="layout"><section class="panel"><h2>Absolute GPU Kernel Latency Bands</h2><p>Fixed thresholds for the current workload: ≤10 µs, &gt;10–15 µs and &gt;15 µs. These are descriptive bands, not hardware-independent grades.</p>
+ <div class="chart-wrap"><div class="histogram" id="tier-chart" role="group" aria-label="Histogram of absolute GPU kernel latency bands"></div></div>
  <div class="legend" id="tier-legend"></div></section>
  <section class="panel"><h2 id="table-title">Rules</h2><p class="selection-note" id="selection-note"></p><div class="toolbar"><input id="rule-search" type="search" placeholder="Filter exact rule commands…" aria-label="Filter rule commands"><button class="button" id="export-tier" type="button">↓ Download category .rule</button></div>
  <div class="toolbar export-fastest-toolbar"><label class="export-count-control" for="export-count"><span>Fastest rules to download</span><input id="export-count" type="number" min="1" step="1" value="500"></label><button class="button" id="export-fastest" type="button">↓ Download fastest rules .rule</button></div><p class="selection-note" id="export-count-note"></p>
- <div class="table-wrap"><table><thead><tr><th>Exact Hashcat rule command</th><th>Raw Full-rule GPU Kernel Time</th><th>GPU ops/sec</th><th>End-to-End Time</th><th>CV</th></tr></thead><tbody id="rule-rows"></tbody></table></div>
+ <div class="table-wrap"><table><thead><tr><th>Exact Hashcat rule command</th><th>Median GPU Kernel Time</th><th>95% CI (median)</th><th>P95</th><th>IQR</th><th>Samples</th><th>GPU ops/sec</th><th>End-to-End Time</th><th>CV</th></tr></thead><tbody id="rule-rows"></tbody></table></div>
  <div class="pagination"><span id="page-status">—</span><div><button id="previous-page" type="button">Previous</button> <button id="next-page" type="button">Next</button></div></div>
  </section></div>
-<p class="footnote">Rule table, tiers and radar use full raw per-rule OpenCL event START/END times; End-to-End Time is diagnostic only. Isolated-operator profiling reports a paired signed delta (operator event − empty-rule (:) event); negative/noise-level values are retained and labelled as unresolved where appropriate. This is a device-side comparison, not host/API launch overhead. Categories are relative to this rule file; this report contains the exact source commands.</p>
+<section class="panel operator-panel" id="operator-section" hidden><h2>Isolated Operator Profile</h2><p>Full operator variants remain available here and in the operator-cost JSON. Fixed 1k reference rows are diagnostic; adaptive rows use workload tiers selected to reach the target event duration.</p><div class="toolbar"><input id="operator-search" type="search" placeholder="Filter opcode, rule command or description…" aria-label="Filter isolated operator profile"></div><div class="table-wrap"><table><thead><tr><th>Opcode</th><th>Exact variant</th><th>Operation</th><th>Input</th><th>Mode</th><th>Words</th><th>Raw median</th><th>Median signed Δ</th><th>95% CI (Δ)</th><th>ns/word</th><th>ns/input-byte</th><th>Payload GB/s</th><th>Status</th><th>Samples</th><th>Workload selection</th></tr></thead><tbody id="operator-rows"></tbody></table></div></section>
+<p class="footnote">Full-rule times are raw OpenCL event START/END durations from every measured kernel launch; the rule-level statistic uses the median of all raw samples. P95, IQR, sample count and CV are computed from the same retained observations; no IQR outliers are discarded. End-to-End Time is diagnostic only. Isolated-operator profiling reports paired signed deltas against no-op. Negative Δ means measured faster than paired no-op, not negative work. The absolute latency bands are fixed display thresholds for this run's workload; do not compare them across different work-item counts or GPUs without context.</p>
 </main>
 <script id="report-data" type="application/json">__AETHER_REPORT_JSON__</script>
 <script>
@@ -1191,17 +1465,18 @@ const fmt=(v,d=3)=>Number.isFinite(Number(v))?Number(v).toLocaleString(undefined
 const fmtRate=v=>Number.isFinite(Number(v))?Number(v).toLocaleString(undefined,{maximumFractionDigits:0}):'—';
 $('report-title').textContent=report.meta.file_name+' · GPU Rule Performance';
 const validation=report.meta.validation_summary||{};const skipped=Number(validation.invalid_rules||0)+Number(validation.cli_only_rules||0)+Number(validation.unsupported_rules||0);$('report-subtitle').textContent=(report.meta.corpus_description?report.meta.corpus_description+' · ':'')+report.meta.total_rules.toLocaleString()+' benchmarkable rules · '+skipped.toLocaleString()+' skipped by preflight · generated '+report.meta.generated_at;
-$('total-rules').textContent=report.meta.total_rules.toLocaleString();$('mean-time').textContent=fmt(report.meta.mean_gpu_kernel_time_us)+' µs';$('median-time').textContent=fmt(report.meta.median_gpu_kernel_time_us)+' µs';$('mean-throughput').textContent=fmtRate(report.meta.mean_gpu_ops_per_sec)+' ops/s';$('chart-total').textContent=report.meta.total_rules.toLocaleString();
-const svgNS='http://www.w3.org/2000/svg';function renderPie(){const svg=$('tier-chart');svg.querySelectorAll('.slice').forEach(n=>n.remove());const total=report.meta.total_rules||1;const radius=76,circ=2*Math.PI*radius;let offset=0;report.tiers.forEach(tier=>{const length=circ*tier.count/total;const circle=document.createElementNS(svgNS,'circle');circle.setAttribute('class','slice'+(activeTier&&activeTier.id===tier.id?' active':''));circle.setAttribute('cx','110');circle.setAttribute('cy','110');circle.setAttribute('r',String(radius));circle.setAttribute('stroke',tier.color);circle.setAttribute('stroke-dasharray',`${length} ${circ-length}`);circle.setAttribute('stroke-dashoffset',String(-offset));circle.setAttribute('transform','rotate(-90 110 110)');circle.setAttribute('tabindex','0');circle.setAttribute('role','button');circle.setAttribute('aria-label',`${tier.label}: ${tier.count} rules, ${fmt(tier.percent,1)} percent`);circle.addEventListener('click',()=>selectTier(tier.id));circle.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectTier(tier.id)}});svg.append(circle);offset+=length;});}
+$('total-rules').textContent=report.meta.total_rules.toLocaleString();$('mean-time').textContent=fmt(report.meta.mean_gpu_kernel_time_us)+' µs';$('median-time').textContent=fmt(report.meta.median_gpu_kernel_time_us)+' µs';$('mean-throughput').textContent=fmtRate(report.meta.mean_gpu_ops_per_sec)+' ops/s';
+function renderHistogram(){const root=$('tier-chart');root.replaceChildren();const maxCount=Math.max(1,...report.tiers.map(t=>t.count));report.tiers.forEach(tier=>{const row=document.createElement('button');row.type='button';row.className='histogram-row'+(activeTier&&activeTier.id===tier.id?' active':'');row.setAttribute('aria-label',`${tier.label}: ${tier.count} rules, ${fmt(tier.percent,1)} percent`);const label=document.createElement('span');label.className='histogram-label';label.textContent=tier.label;const track=document.createElement('span');track.className='histogram-track';const bar=document.createElement('span');bar.className='histogram-bar';bar.style.display='block';bar.style.width=(tier.count/maxCount*100)+'%';bar.style.background=tier.color;track.append(bar);const count=document.createElement('span');count.className='histogram-count';count.textContent=tier.count.toLocaleString();row.append(label,track,count);row.addEventListener('click',()=>selectTier(tier.id));root.append(row);});}
 function renderLegend(){const root=$('tier-legend');root.replaceChildren();report.tiers.forEach(tier=>{const b=document.createElement('button');b.type='button';b.className='tier-button'+(activeTier&&activeTier.id===tier.id?' active':'');const sw=document.createElement('span');sw.className='swatch';sw.style.background=tier.color;const copy=document.createElement('span');const strong=document.createElement('strong');strong.textContent=tier.label;const small=document.createElement('small');small.textContent=`${fmt(tier.percent,1)}% of tested rules`;copy.append(strong,small);const count=document.createElement('span');count.className='tier-count';count.textContent=tier.count.toLocaleString();b.append(sw,copy,count);b.addEventListener('click',()=>selectTier(tier.id));root.append(b);});}
-function selectTier(id){activeTier=report.tiers.find(t=>t.id===id)||report.tiers[0]||null;page=0;$('rule-search').value='';renderPie();renderLegend();renderTable();}
-function renderTable(){const body=$('rule-rows');body.replaceChildren();if(!activeTier){$('table-title').textContent='No rules';$('selection-note').textContent='No valid GPU timing data was recorded.';$('page-status').textContent='0 rules';$('export-tier').disabled=true;return;}const query=$('rule-search').value.trim().toLowerCase();const filtered=activeTier.rules.filter(r=>!query||r.command.toLowerCase().includes(query));const pageCount=Math.max(1,Math.ceil(filtered.length/pageSize));page=Math.max(0,Math.min(page,pageCount-1));const start=page*pageSize;filtered.slice(start,start+pageSize).forEach(rule=>{const tr=document.createElement('tr');const cmd=document.createElement('td');cmd.className='rule';cmd.textContent=rule.command;const gpu=document.createElement('td');gpu.className='num';gpu.textContent=fmt(rule.gpu_kernel_time_us)+' µs';const rate=document.createElement('td');rate.className='num';rate.textContent=fmtRate(rule.gpu_ops_per_sec);const e2e=document.createElement('td');e2e.className='num';e2e.textContent=rule.end_to_end_time_us===null?'—':fmt(rule.end_to_end_time_us)+' µs';const cv=document.createElement('td');cv.className='num';cv.textContent=rule.cv_percent===null?'—':fmt(rule.cv_percent,2)+'%';tr.append(cmd,gpu,rate,e2e,cv);body.append(tr);});$('table-title').textContent=activeTier.label+' · rules';$('selection-note').textContent=`${activeTier.count.toLocaleString()} rules in this category. Search filters the table; download exports the entire category.`;$('page-status').textContent=filtered.length?`Showing ${start+1}–${Math.min(start+pageSize,filtered.length)} of ${filtered.length.toLocaleString()} matching rules`:'No matching rules';$('previous-page').disabled=page===0;$('next-page').disabled=page>=pageCount-1;$('export-tier').disabled=!activeTier.rules.length;}
+function selectTier(id){activeTier=report.tiers.find(t=>t.id===id)||report.tiers[0]||null;page=0;$('rule-search').value='';renderHistogram();renderLegend();renderTable();}
+function renderTable(){const body=$('rule-rows');body.replaceChildren();if(!activeTier){$('table-title').textContent='No rules';$('selection-note').textContent='No valid GPU timing data was recorded.';$('page-status').textContent='0 rules';$('export-tier').disabled=true;return;}const query=$('rule-search').value.trim().toLowerCase();const filtered=activeTier.rules.filter(r=>!query||r.command.toLowerCase().includes(query));const pageCount=Math.max(1,Math.ceil(filtered.length/pageSize));page=Math.max(0,Math.min(page,pageCount-1));const start=page*pageSize;filtered.slice(start,start+pageSize).forEach(rule=>{const tr=document.createElement('tr');const cmd=document.createElement('td');cmd.className='rule';const exact=document.createElement('div');exact.textContent=rule.command;const meaning=document.createElement('small');meaning.className='rule-desc';meaning.textContent=rule.description||'Hashcat rule command';cmd.append(exact,meaning);const gpu=document.createElement('td');gpu.className='num';gpu.textContent=fmt(rule.gpu_kernel_time_us)+' µs';const ci=document.createElement('td');ci.className='num';ci.textContent=(rule.ci95_low_gpu_kernel_time_us===null||rule.ci95_high_gpu_kernel_time_us===null)?'—':fmt(rule.ci95_low_gpu_kernel_time_us)+'–'+fmt(rule.ci95_high_gpu_kernel_time_us)+' µs';const p95=document.createElement('td');p95.className='num';p95.textContent=rule.p95_gpu_kernel_time_us===null?'—':fmt(rule.p95_gpu_kernel_time_us)+' µs';const iqr=document.createElement('td');iqr.className='num';iqr.textContent=rule.iqr_gpu_kernel_time_us===null?'—':fmt(rule.iqr_gpu_kernel_time_us)+' µs';const samples=document.createElement('td');samples.className='num';samples.textContent=Number(rule.gpu_kernel_sample_count||0).toLocaleString();const rate=document.createElement('td');rate.className='num';rate.textContent=fmtRate(rule.gpu_ops_per_sec);const e2e=document.createElement('td');e2e.className='num';e2e.textContent=rule.end_to_end_time_us===null?'—':fmt(rule.end_to_end_time_us)+' µs';const cv=document.createElement('td');cv.className='num';cv.textContent=rule.cv_percent===null?'—':fmt(rule.cv_percent,2)+'%';tr.append(cmd,gpu,ci,p95,iqr,samples,rate,e2e,cv);body.append(tr);});$('table-title').textContent=activeTier.label+' · rules';$('selection-note').textContent=`${activeTier.count.toLocaleString()} rules in this category. Search filters the table; download exports the entire category.`;$('page-status').textContent=filtered.length?`Showing ${start+1}–${Math.min(start+pageSize,filtered.length)} of ${filtered.length.toLocaleString()} matching rules`:'No matching rules';$('previous-page').disabled=page===0;$('next-page').disabled=page>=pageCount-1;$('export-tier').disabled=!activeTier.rules.length;}
 function downloadRuleFile(rules,suffix){if(!rules.length)return;const contents=rules.map(r=>r.command).join('\n')+'\n';const url=URL.createObjectURL(new Blob([contents],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;const safeBase=report.meta.file_name.replace(/[^A-Za-z0-9._-]+/g,'_')||'aether_rules';a.download=safeBase+'_'+suffix+'.rule';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 $('rule-search').addEventListener('input',()=>{page=0;renderTable()});$('previous-page').addEventListener('click',()=>{page--;renderTable()});$('next-page').addEventListener('click',()=>{page++;renderTable()});$('export-tier').addEventListener('click',()=>{if(activeTier)downloadRuleFile(activeTier.rules,activeTier.id);});
 const exportCountInput=$('export-count');const configuredExportCount=Math.max(1,Math.floor(Number(report.meta.default_export_rule_count)||500));const availableExportCount=rankedRules.length;exportCountInput.max=String(availableExportCount);exportCountInput.value=String(Math.min(configuredExportCount,availableExportCount));$('export-fastest').disabled=availableExportCount===0;
 $('export-count-note').textContent=availableExportCount?`Default from Aether settings: ${configuredExportCount.toLocaleString()} rules. ${availableExportCount.toLocaleString()} benchmarked rules are available in this report; export is limited to the available count.`:'No benchmarked rules are available to export.';
 $('export-fastest').addEventListener('click',()=>{const requested=Number(exportCountInput.value);if(!Number.isSafeInteger(requested)||requested<1){$('export-count-note').textContent='Enter a whole number greater than zero.';return;}const count=Math.min(requested,availableExportCount);if(!count)return;downloadRuleFile(rankedRules.slice(0,count),`fastest_${count}_rules`);$('export-count-note').textContent=`Downloaded the ${count.toLocaleString()} fastest rules from ${availableExportCount.toLocaleString()} benchmarked rules.`;});
-renderPie();renderLegend();renderTable();
+function renderOperatorTable(){const rows=report.operator_rows||[];const section=$('operator-section');if(!rows.length){section.hidden=true;return;}section.hidden=false;const body=$('operator-rows');const draw=()=>{body.replaceChildren();const query=$('operator-search').value.trim().toLowerCase();rows.filter(row=>[row.operator,row.command,row.description,row.operator_description,row.status,row.mode].join(' ').toLowerCase().includes(query)).forEach(row=>{const tr=document.createElement('tr');const delta=row.delta_median_ns??row.delta_mean_ns;const ci=(row.ci95_low_ns===null||row.ci95_high_ns===null)?'—':fmt(row.ci95_low_ns,1)+'–'+fmt(row.ci95_high_ns,1)+' ns';const values=[row.operator+' — '+row.operator_description,row.command,row.description,row.word_length_bytes+' B',row.mode,Number(row.workload_words||0).toLocaleString(),row.raw_median_ns===null?'—':fmt(row.raw_median_ns,1)+' ns',delta===null?'—':(Number(delta)>=0?'+':'')+fmt(delta,1)+' ns',ci,row.ns_per_word===null?'—':fmt(row.ns_per_word,4),row.ns_per_input_byte===null?'—':fmt(row.ns_per_input_byte,5),row.payload_gbps===null?'—':fmt(row.payload_gbps,2),row.status,row.samples,row.selection_reason||'—'];values.forEach((value,index)=>{const td=document.createElement('td');td.textContent=value??'—';if(index===1)td.className='rule';if(index===2)td.className='desc';tr.append(td);});body.append(tr);});};$('operator-search').addEventListener('input',draw);draw();}
+renderHistogram();renderLegend();renderTable();renderOperatorTable();
 </script></body></html>'''
         html = html.replace('__AETHER_REPORT_JSON__', data_json)
         output_path = os.path.join(self.output_dir, f"{filename}_interactive.html")
@@ -1296,28 +1571,26 @@ renderPie();renderLegend();renderTable();
             else:
                 axes[1,0].text(0.5, 0.5, 'No rule performance data', ha='center', va='center', transform=axes[1,0].transAxes)
                 axes[1,0].set_title('Top 10 Fastest Hashcat Rule Commands (No Data)')
-            # 4. Relative performance tiers describe differences between GPU
-            # kernel timings without relying on hardware-specific cut-offs.
+            # 4. Fixed absolute latency bands replace the tautological tercile pie.
             if times:
                 counts, categories, category_colors = self._relative_performance_tiers(times)
-                if counts:
-                    axes[1,1].pie(
-                        counts, labels=categories, colors=category_colors,
-                        autopct='%1.1f%%', startangle=90,
-                        wedgeprops={'edgecolor': 'white', 'linewidth': 1}
-                    )
-                    axes[1,1].set_title('Relative GPU Performance Tiers')
-                    axes[1,1].text(
-                        0.5, -0.08,
-                        'Within this file · GPU kernel time · lower is faster · equal timings stay together',
-                        ha='center', va='top', fontsize=8, transform=axes[1,1].transAxes
-                    )
-                else:
-                    axes[1,1].text(0.5, 0.5, 'No performance category data', ha='center', va='center', transform=axes[1,1].transAxes)
-                    axes[1,1].set_title('Relative GPU Performance Tiers (No Data)')
+                bars = axes[1,1].bar(categories, counts, color=category_colors, edgecolor='white')
+                axes[1,1].set_title('Absolute GPU Kernel Latency Bands')
+                axes[1,1].set_xlabel('Raw per-rule OpenCL event time')
+                axes[1,1].set_ylabel('Number of rules')
+                axes[1,1].grid(True, alpha=0.25, axis='y')
+                max_count = max(counts, default=0)
+                for bar, count in zip(bars, counts):
+                    axes[1,1].text(bar.get_x() + bar.get_width()/2, bar.get_height() + max(0.3, max_count * 0.015),
+                                   f'{count:,}', ha='center', va='bottom', fontsize=9)
+                axes[1,1].text(
+                    0.5, -0.16,
+                    'Fixed bands: ≤10 µs · >10–15 µs · >15 µs. Descriptive only; interpret for the current workload/device.',
+                    ha='center', va='top', fontsize=8, transform=axes[1,1].transAxes, wrap=True
+                )
             else:
                 axes[1,1].text(0.5, 0.5, 'No execution time data', ha='center', va='center', transform=axes[1,1].transAxes)
-                axes[1,1].set_title('Relative GPU Performance Tiers (No Data)')
+                axes[1,1].set_title('Absolute GPU Kernel Latency Bands (No Data)')
             fig.suptitle('Comprehensive Statistical Summary — Raw Full-rule GPU Timings', fontsize=16, y=0.99)
             fig.text(0.5, 0.015, 'These rule-level charts use full raw OpenCL event times. No-op baseline subtraction is applied only to the isolated-operator heatmap.', ha='center', va='bottom', fontsize=8)
             if corpus_description:
@@ -1466,7 +1739,8 @@ Q3: {np.percentile(times, 75):.2f}μs"""
             self.create_interactive_report(
                 rp, filename, corpus_description=corpus_description,
                 validation_summary=validation_summary,
-                default_export_rule_count=getattr(self, 'default_export_rule_count', 500)
+                default_export_rule_count=getattr(self, 'default_export_rule_count', 500),
+                operator_performance=performance_data.get('operator_performance', {})
             )
             self.create_performance_distribution(rp, filename)
         print(f"{Colors.GREEN}Dashboard generation complete!{Colors.END}")
@@ -1613,26 +1887,76 @@ class RulePerformanceTester:
         print(f"{Colors.CYAN}Max result length: {self.max_result_len}{Colors.END}")
     
     @staticmethod
-    def calculate_performance_metrics(execution_times: List[float]) -> Dict[str, Any]:
-        """Summarize per-run average durations (seconds per kernel launch)."""
-        if not execution_times:
+    def _bootstrap_grouped_median_ci(sample_groups, resamples: int = 500, seed: int = 1729):
+        """Hierarchical bootstrap CI for the median, resampling runs and events."""
+        groups = []
+        for group in sample_groups or []:
+            values = np.asarray(group, dtype=float)
+            values = values[np.isfinite(values)]
+            if values.size:
+                groups.append(values)
+        if not groups:
+            return None, None
+        if len(groups) == 1:
+            pooled = groups[0]
+            rng = np.random.default_rng(seed)
+            boot = np.median(rng.choice(pooled, size=(resamples, pooled.size), replace=True), axis=1)
+        else:
+            rng = np.random.default_rng(seed)
+            boot = np.empty(resamples, dtype=float)
+            group_count = len(groups)
+            for index in range(resamples):
+                selected = rng.integers(0, group_count, size=group_count)
+                draw = [rng.choice(groups[group_index], size=groups[group_index].size, replace=True)
+                        for group_index in selected]
+                boot[index] = float(np.median(np.concatenate(draw)))
+        low, high = np.percentile(boot, [2.5, 97.5])
+        return float(low), float(high)
+
+    @staticmethod
+    def calculate_performance_metrics(execution_times: List[float], sample_groups=None) -> Dict[str, Any]:
+        """Summarize every raw event sample; retain outliers and report their IQR fences."""
+        values = np.asarray(execution_times, dtype=float)
+        values = values[np.isfinite(values)]
+        if not values.size:
             return {}
-        mean = float(np.mean(execution_times))
-        std = float(np.std(execution_times))
-        filtered_times = [t for t in execution_times if abs(t - mean) <= 2 * std]
-        if not filtered_times:
-            filtered_times = execution_times
-        filtered_mean = float(np.mean(filtered_times))
-        cv_percent = (float(np.std(filtered_times)) / filtered_mean) * 100 if filtered_mean > 0 else 0.0
+        mean = float(np.mean(values))
+        median = float(np.median(values))
+        std = float(np.std(values, ddof=1)) if values.size > 1 else 0.0
+        q1, q3 = (float(value) for value in np.percentile(values, [25, 75]))
+        iqr = q3 - q1
+        lower_fence = q1 - 1.5 * iqr
+        upper_fence = q3 + 1.5 * iqr
+        outlier_count = int(np.count_nonzero((values < lower_fence) | (values > upper_fence)))
+        if sample_groups is not None:
+            ci_low, ci_high = RulePerformanceTester._bootstrap_grouped_median_ci(sample_groups)
+            ci_method = 'hierarchical bootstrap of median (run clusters, then event samples)'
+            run_count = sum(1 for group in sample_groups if len(group))
+        else:
+            ci_low, ci_high = RulePerformanceTester._bootstrap_grouped_median_ci([values.tolist()])
+            ci_method = 'event-sample bootstrap of median'
+            run_count = 1
         return {
-            'mean_time': filtered_mean,
-            'median_time': float(np.median(filtered_times)),
-            'std_time': float(np.std(filtered_times)),
-            'min_time': float(min(filtered_times)),
-            'max_time': float(max(filtered_times)),
-            'cv_percent': float(cv_percent),
-            'sample_size': len(filtered_times),
-            'outliers_removed': len(execution_times) - len(filtered_times)
+            'mean_time': mean,
+            'median_time': median,
+            'std_time': std,
+            'min_time': float(np.min(values)),
+            'max_time': float(np.max(values)),
+            'cv_percent': (std / abs(mean) * 100.0) if mean else 0.0,
+            'sample_size': int(values.size),
+            'outliers_removed': 0,
+            'outlier_count_iqr': outlier_count,
+            'q1_time': q1,
+            'q3_time': q3,
+            'iqr_time': iqr,
+            'p10_time': float(np.percentile(values, 10)),
+            'p90_time': float(np.percentile(values, 90)),
+            'p95_time': float(np.percentile(values, 95)),
+            'ci95_low_time': ci_low,
+            'ci95_high_time': ci_high,
+            'ci_method': ci_method,
+            'independent_run_count': run_count,
+            'all_raw_samples_retained': True,
         }
 
     @staticmethod
@@ -1690,7 +2014,7 @@ class RulePerformanceTester:
         allocation and one-time kernel argument setup.
         """
         try:
-            gpu_kernel_times = []
+            gpu_kernel_sample_groups = []
             end_to_end_times = []
             for _run in range(test_runs):
                 words_buf = rules_buf = result_buf = None
@@ -1731,7 +2055,7 @@ class RulePerformanceTester:
                     event_durations = [
                         self._event_kernel_time_seconds(event) for event in measured_events
                     ]
-                    gpu_kernel_times.append(sum(event_durations) / self.iterations)
+                    gpu_kernel_sample_groups.append(list(event_durations))
                     end_to_end_times.append(
                         (end_to_end_elapsed_ns / 1_000_000_000.0) / self.iterations
                     )
@@ -1743,13 +2067,14 @@ class RulePerformanceTester:
                         if buffer is not None and hasattr(buffer, 'release'):
                             buffer.release()
 
-            gpu_metrics = self.calculate_performance_metrics(gpu_kernel_times)
+            raw_gpu_samples = [value for run_group in gpu_kernel_sample_groups for value in run_group]
+            gpu_metrics = self.calculate_performance_metrics(raw_gpu_samples, sample_groups=gpu_kernel_sample_groups)
             end_to_end_metrics = self.calculate_performance_metrics(end_to_end_times)
             total_operations = num_words * num_rules * self.iterations * test_runs
             operations_per_kernel = num_words * num_rules
             gpu_operations_per_sec = (
-                operations_per_kernel / gpu_metrics['mean_time']
-                if gpu_metrics['mean_time'] > 0 else 0
+                operations_per_kernel / gpu_metrics['median_time']
+                if gpu_metrics['median_time'] > 0 else 0
             )
             end_to_end_operations_per_sec = (
                 operations_per_kernel / end_to_end_metrics['mean_time']
@@ -1758,8 +2083,9 @@ class RulePerformanceTester:
             return {
                 # Backward-compatible aliases: existing charts, sorted files,
                 # and optimizer continue to consume the primary GPU-only time.
-                'execution_time': gpu_metrics['mean_time'],
-                'gpu_kernel_time_seconds': gpu_metrics['mean_time'],
+                # Median of every raw OpenCL event sample is the robust primary metric.
+                'execution_time': gpu_metrics['median_time'],
+                'gpu_kernel_time_seconds': gpu_metrics['median_time'],
                 'end_to_end_time_seconds': end_to_end_metrics['mean_time'],
                 'operations_per_sec': gpu_operations_per_sec,
                 'gpu_operations_per_sec': gpu_operations_per_sec,
@@ -1772,7 +2098,12 @@ class RulePerformanceTester:
                 'gpu_kernel_metrics': gpu_metrics,
                 'end_to_end_metrics': end_to_end_metrics,
                 'test_runs': test_runs,
-                'iterations_per_run': self.iterations
+                'iterations_per_run': self.iterations,
+                'raw_kernel_sample_count': len(raw_gpu_samples),
+                'raw_kernel_samples_ns_by_run': [
+                    [int(round(value * 1_000_000_000.0)) for value in run_group]
+                    for run_group in gpu_kernel_sample_groups
+                ],
             }
         except Exception as e:
             print(f"{Colors.RED}Error testing rule {rule}: {e}{Colors.END}")
@@ -2602,7 +2933,7 @@ class RulePerformanceTester:
                       f"{Colors.CYAN}End-to-end:{Colors.END} {performance_data['end_to_end_time_seconds'] * 1e6:.3f} µs "
                       f"{Colors.CYAN}GPU ops/sec:{Colors.END} {Colors.MAGENTA}{performance_data['gpu_operations_per_sec']:,.0f}{Colors.END} "
                       f"{Colors.CYAN}CV:{Colors.END} {cv_color}{performance_data['metrics']['cv_percent']:.1f}%{Colors.END} "
-                      f"{Colors.CYAN}Runs:{Colors.END} {performance_data['test_runs']}")
+                      f"{Colors.CYAN}Independent groups:{Colors.END} {performance_data['test_runs']}")
             else:
                 print(f"    {Colors.RED}FAILED: {performance_data.get('error', 'Unknown error')}{Colors.END}")
             print(f"{Colors.CYAN}  Rule benchmark progress: {i + 1}/{total_rules} rules completed{Colors.END}")
@@ -2704,6 +3035,8 @@ class RulePerformanceTester:
                     "opencl_profiling_enabled": bool(getattr(self, "profiling_enabled", False)),
                     "opencl_command_queue_property": "PROFILING_ENABLE",
                     "primary_time_metric": "gpu_kernel_time_seconds",
+                    "gpu_kernel_statistic": "median of all raw OpenCL event samples; 95% CI from hierarchical bootstrap by run and event",
+                    "gpu_kernel_sample_policy": "retain all event samples; report IQR outlier count but remove none",
                     "rule_validation": (self.last_validation_report or {}).get("summary", {}),
                     "rule_validation_policy": "Hashcat 8 -r syntax plus sequential Aether OpenCL interpreter compatibility; supported command chains and h/H/S/v/B/N/A are benchmarked, unsupported commands are reported and not benchmarked.",
                     "end_to_end_time_definition": "Host enqueue loop plus queue completion wait; excludes buffer allocation and kernel argument setup.",
@@ -2728,7 +3061,9 @@ class RulePerformanceTester:
                         "performance_rank": i + 1,
                         "source_line_number": perf_data.get("source_line_number"),
                         "statistical_metrics": perf_data['gpu_kernel_metrics'],
-                        "end_to_end_statistical_metrics": perf_data['end_to_end_metrics']
+                        "end_to_end_statistical_metrics": perf_data['end_to_end_metrics'],
+                        "raw_kernel_sample_count": perf_data.get('raw_kernel_sample_count', 0),
+                        "raw_kernel_samples_ns_by_run": perf_data.get('raw_kernel_samples_ns_by_run', []),
                     }
                     for i, (rule, perf_data) in enumerate(rule_performance)
                 ]
@@ -2896,8 +3231,8 @@ def main():
     parser.add_argument('--rules', '-r', nargs='+', required=True, help='Rule files (.rule, .rules, .hr, .hashcat, .txt) or directories containing them')
     parser.add_argument('--rule-labels', nargs='+', default=None, help='Optional display/output names aligned with --rules (used by the RULEOPS web UI to hide internal upload IDs)')
     parser.add_argument('--output', '-o', default='./benchmark_results', help='Output directory for results')
-    parser.add_argument('--iterations', '-i', type=int, default=50, help='Number of test iterations per rule')
-    parser.add_argument('--test-runs', type=int, default=3, help='Number of test runs per rule for statistical accuracy')
+    parser.add_argument('--iterations', '-i', type=int, default=50, help='Measured OpenCL kernel launches per independent run (default 50)')
+    parser.add_argument('--test-runs', type=int, default=3, help='Number of independent measurement groups per rule (default 3; total raw event samples = iterations × test-runs)')
     parser.add_argument('--max-words', type=int, default=1000, help='Exact number of test words/work-items per full-rule benchmark (default baseline: 1,000)')
     parser.add_argument('--profile-operators', action='store_true', help='Run optional isolated per-operator profiling and generate operator heatmaps')
     parser.add_argument('--operator-target-us', type=float, default=200.0, help='Target minimum device-side event duration for isolated operator profiling')
@@ -2961,7 +3296,8 @@ def main():
         )
         print(f"\n{Colors.BOLD}{Colors.CYAN}Configuration Summary:{Colors.END}")
         print(f"  {Colors.WHITE}Test iterations:{Colors.END} {Colors.YELLOW}{tester.iterations}{Colors.END}")
-        print(f"  {Colors.WHITE}Test runs per rule:{Colors.END} {Colors.YELLOW}{args.test_runs}{Colors.END}")
+        print(f"  {Colors.WHITE}Independent run groups per rule:{Colors.END} {Colors.YELLOW}{args.test_runs}{Colors.END}")
+        print(f"  {Colors.WHITE}Raw OpenCL event samples per rule:{Colors.END} {Colors.YELLOW}{args.iterations * args.test_runs:,}{Colors.END} ({args.iterations} iterations × {args.test_runs} groups)")
         print(f"  {Colors.WHITE}Max test rules:{Colors.END} {Colors.YELLOW}{args.max_test_rules}{Colors.END}")
         print(f"  {Colors.WHITE}Max words:{Colors.END} {Colors.YELLOW}{args.max_words}{Colors.END}")
         if tester.profile_operators:

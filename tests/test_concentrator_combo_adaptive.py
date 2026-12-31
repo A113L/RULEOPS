@@ -142,7 +142,7 @@ def test_combo_mode_rejects_out_of_range_exploration_setting(tmp_path, monkeypat
 
 
 def test_version_remains_292():
-    assert (app.ROOT / "VERSION").read_text(encoding="utf-8").strip() == "2.9.2"
+    assert (app.ROOT / "VERSION").read_text(encoding="utf-8").strip() == "2.9.3"
 
 
 def test_legacy_defaults_keep_adaptive_options_opt_in(monkeypatch):

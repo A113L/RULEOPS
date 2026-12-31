@@ -1269,13 +1269,18 @@ const TOOL_METRIC_WAITING_STAGES = {
   aether: 'Waiting for Aether',
 };
 
-// Aether produces four static PNGs plus a self-contained interactive HTML
-// report per rule file. Group both formats together so the report is easy to find.
+// Aether produces standard PNG charts and one interactive report; optional
+// isolated-operator profiling adds the classic grid and four metric heatmaps.
 const AETHER_CHART_KINDS = [
-  { suffix: '_radar.png', label: 'Radar' },
-  { suffix: '_heatmap.png', label: 'Heatmap' },
-  { suffix: '_statistical.png', label: 'Statistical' },
-  { suffix: '_distribution.png', label: 'Distribution' },
+  // Specific operator suffixes must precede the generic _heatmap.png suffix.
+  { suffix: '_operator_latency_heatmap.png', label: 'Operator latency', description: 'Raw median OpenCL kernel time at the same fixed 1,000-word workload for each input length. Lower is faster.' },
+  { suffix: '_operator_incremental_heatmap.png', label: 'Incremental cost', description: 'Δ = operator minus paired no-op at 1,000 words. Negative Δ means the operator measured faster than the no-op; it is not negative execution cost. Check the on-chart status and 95% CI.' },
+  { suffix: '_operator_normalized_heatmap.png', label: 'Normalized cost (ns/word)', description: 'Adaptive signed Δ divided by selected words. Positive means added time; negative means faster than paired no-op, not negative work. Read the status and 95% CI on the chart.' },
+  { suffix: '_operator_throughput_heatmap.png', label: 'Payload throughput', description: 'Estimated logical input-plus-output payload rate calculated from raw operator time (not signed delta). This is not a physical VRAM/DRAM counter; data-dependent operators may emit fewer bytes.' },
+  { suffix: '_radar.png', label: 'Rule performance radar', description: 'Relative performance profile of the tested rule set across rule-level metrics.' },
+  { suffix: '_heatmap.png', label: 'Classic operator heatmap (v2.9.2)', description: 'Compact familiar grid: signed Δ = operator minus paired no-op, plus raw median at the fixed 1k-word / 16-byte reference. Negative Δ means faster measured than no-op, not negative execution cost; statistical classifications remain on the detailed diagnostic charts.' },
+  { suffix: '_statistical.png', label: 'Statistical spread', description: 'Shows distribution and variability of rule-level timings across benchmark repetitions.' },
+  { suffix: '_distribution.png', label: 'Rule timing distribution', description: 'Shows how measured rule execution times are distributed across the input ruleset.' },
 ];
 const AETHER_INTERACTIVE_SUFFIX = '_interactive.html';
 
@@ -1306,24 +1311,34 @@ function renderAetherGallery(outputs = [], target = $('aether-gallery')) {
       : kind ? file.name.slice(0, file.name.length - kind.suffix.length) : file.name.replace(/\.png$/i, '');
     if (!groups.has(base)) groups.set(base, { charts: [], report: null });
     if (report) groups.get(base).report = file;
-    else groups.get(base).charts.push({ label: kind ? kind.label : 'Chart', file });
+    else groups.get(base).charts.push({ label: kind ? kind.label : 'Chart', description: kind ? kind.description : 'Open the full-resolution chart to inspect its data.', file });
   });
   groups.forEach((group, base) => {
     const card = document.createElement('div'); card.className = 'aether-rule-card';
     const heading = document.createElement('h4'); heading.textContent = base;
     card.append(heading);
     const grid = document.createElement('div'); grid.className = 'aether-chart-grid';
-    group.charts.forEach(({ label, file }) => {
+    group.charts.forEach(({ label, description, file }) => {
       const fig = document.createElement('a');
       fig.className = 'aether-chart-thumb';
       fig.href = `${previewBase}${encodeURIComponent(file.name)}`;
       fig.target = '_blank'; fig.rel = 'noopener noreferrer';
-      fig.title = `Open ${file.name} full size`;
+      fig.title = `${label}: ${description}`;
       const img = document.createElement('img');
+      img.alt = `${base} — ${label}. ${description}`; img.loading = 'lazy';
+      const applyIntrinsicChartSize = () => {
+        if (!img.naturalWidth || !img.naturalHeight) return;
+        const ratio = img.naturalWidth / img.naturalHeight;
+        fig.dataset.aspectRatio = ratio.toFixed(3);
+        fig.classList.toggle('aether-chart-thumb--wide', ratio >= 1.55);
+        fig.classList.toggle('aether-chart-thumb--portrait', ratio < 0.85);
+      };
+      img.addEventListener('load', applyIntrinsicChartSize, { once: true });
       img.src = `${previewBase}${encodeURIComponent(file.name)}`;
-      img.alt = `${base} — ${label} chart`; img.loading = 'lazy';
+      if (img.complete) applyIntrinsicChartSize();
       const cap = document.createElement('small'); cap.textContent = label;
-      fig.append(img, cap); grid.append(fig);
+      const detail = document.createElement('span'); detail.className = 'aether-chart-description'; detail.textContent = description;
+      fig.append(img, cap, detail); grid.append(fig);
     });
     if (group.report) {
       const reportLink = document.createElement('a');
@@ -1548,20 +1563,12 @@ function renderToolRunHistory(runs = []) {
         const groupArtifactCount = run.group_output_counts && Number.isFinite(Number(run.group_output_counts[groupName]))
           ? Number(run.group_output_counts[groupName]) : Number(run.output_count || 0);
         meta.textContent = `${groupArtifactCount.toLocaleString()} artifact(s) · ${humanSize(Number(run.bytes || 0))}`;
-        const allInputs = Array.isArray(run.inputs) ? run.inputs : [];
-        const matchingInputs = allInputs.filter((input) => String(input.name || '') === groupName);
-        const pathInputs = matchingInputs.length ? matchingInputs : allInputs;
-        const absoluteInputPaths = Array.from(new Set(pathInputs.map((input) => String(input.filepath || '')).filter(Boolean)));
-        const filepath = document.createElement('small');
-        filepath.className = 'tool-history-artifact-path';
-        filepath.textContent = absoluteInputPaths.length ? `Input filepath: ${absoluteInputPaths.join(' · ')}` : 'Input filepath: unavailable for this older run';
-        filepath.title = absoluteInputPaths.join('\n');
         const statusData = toolHistoryStatus(run.status);
         const status = document.createElement('span');
         status.className = `run-history-status ${statusData.className}`;
         status.textContent = statusData.label;
         const copy = document.createElement('div'); copy.className = 'tool-history-run-copy';
-        copy.append(open, meta, filepath);
+        copy.append(open, meta);
         row.append(copy, status); groupDetails.append(row);
       });
       toolContent.append(groupDetails);
@@ -1661,12 +1668,8 @@ async function openToolRunHistoryRun(runId, groupName = '') {
         const copy = document.createElement('div'); copy.className = 'output-meta';
         const relativePath = String(file.path || file.name || '');
         const name = document.createElement('b'); name.textContent = relativePath.split('/').pop() || relativePath;
-        const filepath = document.createElement('small'); filepath.className = 'tool-history-artifact-path';
-        const absolutePath = String(file.absolute_path || relativePath);
-        filepath.textContent = `Filepath: ${absolutePath}`;
-        filepath.title = absolutePath;
         const size = document.createElement('small'); size.textContent = humanSize(Number(file.size || 0));
-        copy.append(name, filepath, size);
+        copy.append(name, size);
         const actions = document.createElement('div'); actions.className = 'tool-history-artifact-actions';
         if (file.previewable) {
           const preview = document.createElement('a'); preview.className = 'secondary-button'; preview.textContent = 'Preview';
@@ -3459,10 +3462,13 @@ async function cancelRankerRun() {
 }
 
 function readUtilityNumber(id, label) {
-  const raw = $(id).value;
+  const element = $(id);
+  const raw = element.value;
   if (raw === '') return '';
   const value = Number(raw);
-  if (!Number.isInteger(value) || value < Number($(id).min || 0) || (id === 'rulestripper-max-depth' && value > 31)) {
+  const min = element.min === '' ? 0 : Number(element.min);
+  const max = element.max === '' ? Infinity : Number(element.max);
+  if (!Number.isInteger(value) || value < min || value > max) {
     throw new Error(`${label} must be a valid integer in the displayed range.`);
   }
   return value;
@@ -3471,7 +3477,8 @@ function readUtilityFloat(id, label) {
   const raw = $(id).value;
   if (raw === '') return '';
   const value = Number(raw);
-  if (!Number.isFinite(value) || value < Number($(id).min || 0)) {
+  const max = $(id).max === '' ? Infinity : Number($(id).max);
+  if (!Number.isFinite(value) || value < Number($(id).min || 0) || value > max) {
     throw new Error(`${label} must be a valid number in the displayed range.`);
   }
   return value;
@@ -3491,6 +3498,18 @@ function updateAetherCorpusModeHint() {
   hint.textContent = `${mode} corpus selected: ${formattedCount} words per rule; ${detail}. GPU work-item count is unchanged between modes.`;
 }
 
+function updateAetherOperatorProfileControls() {
+  const toggle = $('aether-profile-operators');
+  const panel = $('aether-operator-profile-settings');
+  if (!toggle || !panel) return;
+  const enabled = Boolean(toggle.checked);
+  panel.hidden = !enabled;
+  panel.setAttribute('aria-hidden', String(!enabled));
+  panel.querySelectorAll('input, select, textarea, button').forEach((control) => {
+    control.disabled = !enabled;
+  });
+}
+
 function utilityOptions(tool) {
   if (tool === 'aether') {
     if (!(uploadState.aether_files || []).length) throw new Error('Upload at least one Hashcat rules file for Aether.');
@@ -3499,6 +3518,7 @@ function utilityOptions(tool) {
       test_runs: readUtilityNumber('aether-test-runs', 'Test runs'),
       max_words: readUtilityNumber('aether-max-words', 'Max words'),
       max_test_rules: readUtilityNumber('aether-max-test-rules', 'Max test rules'),
+      profile_operators: $('aether-profile-operators').checked,
       dpi: readUtilityNumber('aether-dpi', 'Chart DPI'),
       platform: readUtilityNumber('aether-platform', 'GPU platform index'),
       device: readUtilityNumber('aether-device', 'GPU device index'),
@@ -3507,6 +3527,16 @@ function utilityOptions(tool) {
       optimize: $('aether-optimize').checked,
       max_optimize_rules: readUtilityNumber('aether-max-optimize-rules', 'Max rules to optimize'),
     };
+    if (options.profile_operators) {
+      options.operator_target_us = readUtilityFloat('aether-operator-target-us', 'Target kernel duration');
+      options.operator_min_samples = readUtilityNumber('aether-operator-min-samples', 'Minimum paired samples');
+      options.operator_max_samples = readUtilityNumber('aether-operator-max-samples', 'Maximum paired samples');
+      options.operator_warmup_launches = readUtilityNumber('aether-operator-warmup', 'Warm-up launches');
+      options.operator_max_words = readUtilityNumber('aether-operator-max-words', 'Maximum profiling words');
+      if (options.operator_max_samples < options.operator_min_samples) {
+        throw new Error('Maximum paired samples must be greater than or equal to minimum paired samples.');
+      }
+    }
     if (options.optimize) {
       options.max_time_us = readUtilityNumber('aether-max-time', 'Max optimize time (µs)');
     }
@@ -3603,6 +3633,8 @@ function initializeApp() {
   $('aether-cancel').addEventListener('click', () => cancelUtilityRun('aether'));
   $('aether-max-words').addEventListener('input', updateAetherCorpusModeHint);
   $('aether-identical-dicts').addEventListener('change', updateAetherCorpusModeHint);
+  $('aether-profile-operators').addEventListener('change', updateAetherOperatorProfileControls);
+  updateAetherOperatorProfileControls();
   updateAetherCorpusModeHint();
   const navigateTo = (href) => {
     const target = href && href.startsWith('#') ? document.getElementById(href.slice(1)) : null;

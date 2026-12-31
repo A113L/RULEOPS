@@ -2036,8 +2036,6 @@ def _write_run_history_manifest(run_dir: Path, tool: str, mode: str) -> dict | N
                 "name": name,
                 "size": max(0, int(item.get("size") or 0)),
             }
-            if raw_path:
-                record["filepath"] = os.path.abspath(raw_path)
             if tool == "aether":
                 raw_path = str(item.get("path") or "")
                 record["output_stem"] = output_stems.get(raw_path) or _aether_output_stem(name, set())
@@ -2104,9 +2102,6 @@ def _validated_run_history_manifest(manifest: object, expected_run_id: str | Non
         if slot != index:
             return None
         normalized = {"slot": slot, "name": name[:220], "size": size}
-        filepath = item.get("filepath")
-        if isinstance(filepath, str) and filepath and len(filepath) <= 4096 and os.path.isabs(filepath):
-            normalized["filepath"] = filepath
         if tool == "aether":
             stem = str(item.get("output_stem") or "")
             if stem:
@@ -2153,6 +2148,37 @@ def _validated_run_history_manifest(manifest: object, expected_run_id: str | Non
     }
 
 
+def _rewrite_saved_manifest_without_input_filepaths(
+    path: Path, raw_manifest: dict, expected_signature: tuple | None = None,
+) -> None:
+    """Remove legacy absolute input paths from persisted run metadata, best-effort."""
+    raw_inputs = raw_manifest.get("inputs")
+    if not isinstance(raw_inputs, list) or not any(
+        isinstance(item, dict) and "filepath" in item for item in raw_inputs
+    ):
+        return
+    cleaned = dict(raw_manifest)
+    cleaned["inputs"] = [
+        {key: value for key, value in item.items() if key != "filepath"}
+        if isinstance(item, dict) else item
+        for item in raw_inputs
+    ]
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        current = os.lstat(str(path))
+        if stat_module.S_ISLNK(current.st_mode) or not stat_module.S_ISREG(current.st_mode):
+            return
+        if expected_signature is not None and _library_file_signature(current) != expected_signature:
+            return
+        temporary.write_text(json.dumps(cleaned, ensure_ascii=True, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, path)
+    except (OSError, TypeError, ValueError):
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _read_run_history_manifest(directory: Path) -> dict | None:
     path = directory / RUN_HISTORY_MANIFEST
     try:
@@ -2164,7 +2190,10 @@ def _read_run_history_manifest(directory: Path) -> dict | None:
         after = os.lstat(str(path))
         if _library_file_signature(before) != _library_file_signature(after):
             return None
-        return _validated_run_history_manifest(raw, directory.name)
+        normalized = _validated_run_history_manifest(raw, directory.name)
+        if normalized is not None:
+            _rewrite_saved_manifest_without_input_filepaths(path, raw, _library_file_signature(after))
+        return normalized
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return None
 
@@ -2216,7 +2245,6 @@ def _stable_run_input_record(meta: dict, slot: int) -> dict:
     return {
         "slot": int(slot),
         "name": safe_name(meta.get("name") or path.name, "input"),
-        "filepath": str(path.resolve()),
         "size": int(before.st_size),
         "sha256": digest,
     }
@@ -2292,9 +2320,6 @@ def _validated_run_dataset_manifest(manifest: object) -> dict | None:
         if slot != expected_slot or size < 0 or not re.fullmatch(r"[a-f0-9]{64}", digest):
             return None
         normalized_item = {"slot": slot, "size": size, "sha256": digest, "name": name[:220]}
-        filepath = item.get("filepath")
-        if isinstance(filepath, str) and filepath and len(filepath) <= 4096 and os.path.isabs(filepath):
-            normalized_item["filepath"] = filepath
         normalized.append(normalized_item)
     fingerprint = _dataset_fingerprint(tool, mode, normalized)
     stored_fingerprint = manifest.get("dataset_fingerprint")
@@ -2322,7 +2347,10 @@ def _read_run_dataset_manifest(directory: Path) -> dict | None:
         after = os.lstat(str(path))
         if _library_file_signature(before) != _library_file_signature(after):
             return None
-        return _validated_run_dataset_manifest(raw)
+        normalized = _validated_run_dataset_manifest(raw)
+        if normalized is not None:
+            _rewrite_saved_manifest_without_input_filepaths(path, raw, _library_file_signature(after))
+        return normalized
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return None
 
@@ -4048,6 +4076,7 @@ def build_aether_command(options: dict, run_dir: Path):
     for key, flag, default, minimum, maximum in (
         ("iterations", "--iterations", 50, 1, 100_000),
         ("test_runs", "--test-runs", 3, 1, 50),
+        # Keep the original full-rule benchmark baseline at exactly 1,000 words.
         ("max_words", "--max-words", 1000, 1, 1_000_000),
         ("max_test_rules", "--max-test-rules", 1000, 1, 2_000_000),
         # Aether's own default is 300; 150 keeps per-chart PNGs lighter for
@@ -4059,6 +4088,25 @@ def build_aether_command(options: dict, run_dir: Path):
     ):
         value = _int_option(options, key, default, minimum, maximum)
         cmd += [flag, str(value)]
+
+    # Isolated operator profiling is a separate, optional operation. Do not
+    # pass profiler arguments or spend GPU time on it unless explicitly enabled.
+    if options.get("profile_operators", False):
+        min_samples = _int_option(options, "operator_min_samples", 100, 100, 1000)
+        max_samples = _int_option(options, "operator_max_samples", 1000, 100, 1000)
+        if max_samples < min_samples:
+            raise ValueError("Maximum paired samples must be greater than or equal to minimum paired samples.")
+        target_us = _float_option(options, "operator_target_us", 200.0, 1.0, 100_000.0)
+        warmup = _int_option(options, "operator_warmup_launches", 50, 10, 1000)
+        profile_words = _int_option(options, "operator_max_words", 1_000_000, 1000, 1_000_000)
+        cmd.append("--profile-operators")
+        cmd += [
+            "--operator-target-us", f"{target_us:.6g}",
+            "--operator-min-samples", str(min_samples),
+            "--operator-max-samples", str(max_samples),
+            "--operator-warmup-launches", str(warmup),
+            "--operator-max-words", str(profile_words),
+        ]
 
     # Visualize defaults ON here (unlike aether.py's own CLI default): the
     # whole point of this panel is the per-rule PNG gallery, not just a
@@ -4284,7 +4332,6 @@ def _tool_history_files(directory: Path, directory_metadata: dict | None = None)
         rows.append({
             "name": path.name,
             "path": path.as_posix(),
-            "absolute_path": os.path.abspath(str(directory / Path(path.as_posix()))),
             "size": max(0, int(item.get("size") or 0)),
             "type": suffix.lstrip(".") or "file",
             "previewable": suffix in {".png", ".html", ".txt", ".csv", ".json", ".rule", ".rules", ".log", ".md"},
@@ -4320,8 +4367,6 @@ def _tool_history_manifest_for_directory(directory: Path) -> dict | None:
                 "size": sizes_by_name.get(name, 0),
                 "output_stem": str(item.get("output_stem") or _aether_output_stem(name, set())),
             }
-            if dataset_input.get("filepath"):
-                normalized["filepath"] = dataset_input["filepath"]
             if isinstance(item.get("rule_count"), int) and item["rule_count"] >= 0:
                 normalized["rule_count"] = item["rule_count"]
             inputs.append(normalized)
@@ -4353,8 +4398,6 @@ def _tool_history_manifest_for_directory(directory: Path) -> dict | None:
             "name": str(item.get("name") or "input"),
             "size": max(0, int(item.get("size") or 0)),
         }
-        if item.get("filepath"):
-            normalized["filepath"] = str(item["filepath"])
         normalized_inputs.append(normalized)
     if dataset.get("tool") == "aether":
         used_names: set[str] = set()
@@ -4949,7 +4992,7 @@ class Handler(BaseHTTPRequestHandler):
         # the browser can distinguish a dead/unrouted backend from an auth/session
         # endpoint problem.
         if path in ("/api/health", "/healthz"):
-            self.send_json({"ok": True, "service": "RULEOPS", "version": "2.9.2"})
+            self.send_json({"ok": True, "service": "RULEOPS", "version": "2.9.3"})
             return
 
         # Login/setup endpoints and the branded favicon are intentionally public.
@@ -6894,7 +6937,7 @@ def main():
     server = RulestHTTPServer((args.host, args.port), Handler)
     actual_port = server.server_address[1]
     print()
-    print("  RULEOPS v2.9.2  /  HASHCAT RULE TOOLCHAIN")
+    print("  RULEOPS v2.9.3  /  HASHCAT RULE TOOLCHAIN")
     print(f"  Listening on: {args.host}:{actual_port}")
     print(f"  Connection limit: {MAX_CONCURRENT_CONNECTIONS} concurrent clients")
     print(f"  Upload limits: {MAX_UPLOAD_BYTES / 1024**3:.1f} GiB/file, {MAX_TOTAL_UPLOAD_BYTES / 1024**3:.1f} GiB total")

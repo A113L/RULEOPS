@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0c0e13">
   <title>RULEOPS — Hashcat Rule Toolchain</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=ruleops-brand-1">
-  <link rel="stylesheet" href="/styles.css?v=2.9.2-concentrator-celf-log-20261221&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a&aether-live-sync=20261224a">
+  <link rel="stylesheet" href="/styles.css?v=2.9.3-optional-operator-profiler-20261231d&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&about-layout=20261115c&eta=20261115&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&topn-pcfg-ui=20261120a&select-cost-profile=20261121a&unified-run-storage=20261124c&storage-scrollbar=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a&aether-live-sync=20261224a&chart-intrinsic-sizing=20261231b&storage-no-paths=20261231b">
 </head>
 <body>
   <div class="app-shell">
@@ -61,7 +61,7 @@
           <p>Runs on your machine</p>
           <small>OpenCL · GPU accelerated</small>
         </div>
-        <div class="side-foot"><span class="version-dot"></span> RULEOPS <b>v2.9.2</b><br><span>Password protected · LAN access</span></div>
+        <div class="side-foot"><span class="version-dot"></span> RULEOPS <b>v2.9.3</b><br><span>Password protected · LAN access</span></div>
       </div>
     </aside>
 
@@ -596,7 +596,7 @@
                 <div class="form-grid three-col concentrator-fields">
                   <label class="field"><span id="conc_combo_pool_limit_label">Operator pool ceiling</span><input id="conc_combo_pool_size" type="number" min="16" max="256" value="160"><small id="conc_combo_pool_limit_help">Upper safety limit for automatic sizing. The generator chooses the effective pool size below this ceiling when possible (16–256 tokens).</small></label>
                 </div>
-                <div class="toggle-row compact-toggle"><div><b>Auto-size operator pool</b><small>Optional experimental setting. When enabled, calculate a smaller operator pool from Target rules and the selected length range; disabled by default to preserve the established 2.9.2 pool.</small></div><label class="switch"><input type="checkbox" id="conc_combo_auto_pool"><span></span></label></div>
+                <div class="toggle-row compact-toggle"><div><b>Auto-size operator pool</b><small>Optional experimental setting. When enabled, calculate a smaller operator pool from Target rules and the selected length range; disabled by default to preserve the established operator-pool default.</small></div><label class="switch"><input type="checkbox" id="conc_combo_auto_pool"><span></span></label></div>
                 <div class="concentrator-info-note" id="conc-combo-pool-estimate" aria-live="polite"><b>Estimated effective pool</b><span>Enter a target and length range to preview the automatically selected number of operators.</span></div>
                 <div class="form-grid three-col concentrator-fields">
                   <label class="field"><span>Rule-presence weight</span><input id="conc_combo_presence_mix" type="number" min="0" max="1" step="0.05" value="0.00"><small>Optional: blend per-line operator presence with raw occurrence frequency. 0 preserves occurrence-only ranking.</small></label>
@@ -787,8 +787,8 @@
 
       <div id="aether-view" hidden>
         <section class="page-heading" id="aether">
-          <div><div class="eyebrow">HASHCAT RULE PERFORMANCE <span class="eyebrow-line"></span> GPU · OPENCL</div><h1>Aether<span class="title-period">.</span></h1><p>Benchmark Hashcat rule files on the GPU and generate per-rule dashboards: throughput radar, isolated operator-cost heatmap, statistical spread and candidate-length distribution.</p></div>
-          <div class="heading-badge"><span class="badge-orbit">✦</span><div><b>Dashboard benchmarks</b><small>4 charts per rule file</small></div></div>
+          <div><div class="eyebrow">HASHCAT RULE PERFORMANCE <span class="eyebrow-line"></span> GPU · OPENCL</div><h1>Aether<span class="title-period">.</span></h1><p>Benchmark Hashcat rule files on the GPU and generate standard per-rule dashboards. Optionally profile isolated operators to add latency, incremental-cost, normalized-cost and payload-throughput heatmaps.</p></div>
+          <div class="heading-badge"><span class="badge-orbit">✦</span><div><b>Dashboard benchmarks</b><small>4 standard charts · optional operator profiler</small></div></div>
         </section>
         <section class="metrics-grid tool-metrics-grid" aria-label="Aether run metrics" data-tool-metrics="aether">
           <article class="metric-card"><div class="metric-label">ENGINE STATUS <span class="metric-icon">◉</span></div><div class="metric-value" data-metric="status">Idle</div><div class="metric-note"><span class="status-dot" data-metric-dot></span><span data-metric="note">Ready to configure</span></div></article>
@@ -801,7 +801,7 @@
         <div class="content-grid utility-tool-grid">
           <div class="primary-column">
             <section class="panel">
-              <div class="panel-heading"><div class="utility-heading-copy"><div class="utility-heading-title"><span class="section-index">01</span><h2>Rule files to benchmark</h2></div><p>Each file gets its own throughput run and, with Visualize on, its own 4-chart dashboard.</p></div><span class="required-pill">1–12 FILES</span></div>
+              <div class="panel-heading"><div class="utility-heading-copy"><div class="utility-heading-title"><span class="section-index">01</span><h2>Rule files to benchmark</h2></div><p>Each file gets three standard chart images and an interactive report. Enable optional operator profiling to add five operator heatmaps.</p></div><span class="required-pill">1–12 FILES</span></div>
               <div class="upload-card" data-upload="aether_files">
                 <div class="upload-head"><div class="file-icon rules-icon">R</div><div><h3>Hashcat rule files</h3><small>.rule, .rules, .txt, .hr, .hashcat</small></div><span class="required-star">*</span></div>
                 <label class="drop-zone" for="aether_files-file"><span class="upload-cloud">↑</span><strong>Choose files <em>or drop them here</em></strong><small>Select one or more rule files · benchmarked and visualized individually</small><input id="aether_files-file" type="file" multiple accept=".rule,.rules,.hr,.hashcat,.txt,text/plain"></label>
@@ -814,13 +814,13 @@
             </section>
             <section class="panel">
               <div class="panel-heading"><div class="utility-heading-copy"><div class="utility-heading-title"><span class="section-index">02</span><h2>Benchmark settings</h2></div><p>Controls the synthetic word corpus and GPU device used for timing.</p></div></div>
-              <div class="aether-profiling-banner" role="status" aria-label="OpenCL event profiling is always enabled">
+              <div class="aether-profiling-banner" role="status" aria-label="OpenCL event timestamps are enabled for benchmark timings">
                 <div class="aether-profiling-banner-head">
                   <span class="aether-profiling-indicator" aria-hidden="true"></span>
-                  <b>OpenCL Event Profiling</b>
-                  <span class="aether-profiling-state">ON BY DEFAULT · REQUIRED</span>
+                  <b>OpenCL Event Timing</b>
+                  <span class="aether-profiling-state">ENABLED FOR BASELINE TIMING</span>
                 </div>
-                <p><code>PROFILING_ENABLE</code> is applied to Aether's OpenCL command queue automatically. <b>GPU Kernel Time</b> is measured from device event timestamps and drives ranking/optimization; <b>End-to-End Time</b> is shown separately for host dispatch diagnostics. There is no toggle because GPU event timing is required.</p>
+                <p><code>PROFILING_ENABLE</code> is applied to Aether's OpenCL command queue automatically. OpenCL event timestamps are used for device-side rule timings. The more expensive isolated operator profiler is a separate optional operation below; when enabled, it pairs operator and no-op events, adapts workload size, and generates detailed operator heatmaps. The full-rule benchmark keeps its separate 1,000-word baseline.</p>
               </div>
               <div class="form-grid three-col">
                 <label class="field"><span>Iterations</span><input id="aether-iterations" type="number" min="1" max="100000" value="50"></label>
@@ -830,6 +830,21 @@
                 <label class="field"><span>Chart DPI</span><input id="aether-dpi" type="number" min="50" max="600" value="150"><small>Lower = lighter PNGs for the gallery/zip.</small></label>
                 <label class="field"><span>GPU platform index</span><input id="aether-platform" type="number" min="0" max="64" value="0"></label>
                 <label class="field"><span>GPU device index</span><input id="aether-device" type="number" min="0" max="64" value="0"></label>
+              </div>
+              <div class="toggle-row aether-operator-profile-toggle"><div><b>Profile individual operators (optional)</b><small>Run a separate, more detailed GPU profiling pass for each operator and input length. Adds profiling time; OFF by default.</small></div><label class="switch"><input id="aether-profile-operators" type="checkbox"><span></span></label></div>
+              <div id="aether-operator-profile-settings" class="aether-operator-profile-config" hidden aria-hidden="true">
+                <div class="aether-operator-profile-heading">
+                  <div><b>Isolated operator profiling settings</b><small>Fixed 1k reference plus adaptive measurements; generates the classic v2.9.2 heatmap and four analytical heatmaps.</small></div>
+                  <span class="aether-profile-tag">OPTIONAL · ADAPTIVE GPU TIMING</span>
+                </div>
+                <div class="form-grid three-col">
+                  <label class="field"><span>Target kernel duration (µs)</span><input id="aether-operator-target-us" type="number" min="1" max="100000" step="1" value="200"><small>Workload tiers scale until the operator event approaches this duration.</small></label>
+                  <label class="field"><span>Minimum paired samples</span><input id="aether-operator-min-samples" type="number" min="100" max="1000" step="1" value="100"><small>Each sample pairs an operator event with a no-op baseline.</small></label>
+                  <label class="field"><span>Maximum paired samples</span><input id="aether-operator-max-samples" type="number" min="100" max="1000" step="1" value="1000"><small>Adaptive sampling stops earlier when confidence and variation are sufficient.</small></label>
+                  <label class="field"><span>Warm-up launches</span><input id="aether-operator-warmup" type="number" min="10" max="1000" step="1" value="50"><small>GPU launches before timed samples.</small></label>
+                  <label class="field"><span>Maximum profiling words</span><input id="aether-operator-max-words" type="number" min="1000" max="1000000" step="1000" value="1000000"><small>Caps adaptive tiers; the fixed 1,000-word reference is always retained when device memory permits.</small></label>
+                </div>
+                <p class="aether-operator-profile-note"><b>Input lengths:</b> 8 / 16 / 32 / 64 bytes. <b>Fixed reference:</b> every operator/length keeps a 1,000-word paired measurement for comparable latency and signed delta. A separate adaptive workload (1k / 25k / 100k / 500k / 1M, subject to VRAM limits) targets a longer GPU event and reports normalized ns/word, ns/input-byte and estimated payload throughput. The separate <b>Max words</b> setting above remains 1,000 by default for the full-rule benchmark. Statistical non-significance and timer-resolution limits are reported separately; throughput is an estimate, not a hardware DRAM counter.</p>
               </div>
               <div class="toggle-row"><div><b>Visualize</b><small>Generate PNG charts plus a self-contained interactive HTML report per rule file. Click performance tiers to inspect and export their exact rules.</small></div><label class="switch"><input id="aether-visualize" type="checkbox" checked><span></span></label></div>
               <div class="toggle-row"><div><b>Repeat identical dictionary</b><small>ON: repeat the same 16 seed words. OFF: use deterministic varied word content with the same word lengths and character classes. Both modes run exactly Max words per rule.</small><small id="aether-corpus-mode-hint" class="aether-corpus-mode-hint" aria-live="polite">Diverse corpus selected: 1,000 words per rule. GPU workload size is identical in both modes.</small></div><label class="switch"><input id="aether-identical-dicts" type="checkbox"><span></span></label></div>
@@ -1110,7 +1125,7 @@
                 <ul class="usecase-list">
                   <li>Benchmark Hashcat rule execution throughput on an OpenCL GPU</li>
                   <li>Compare rule timing across files and sort rules from fastest to slowest</li>
-                  <li>Generate per-file radar, isolated operator-cost heatmap, statistical and length-distribution charts</li>
+                  <li>Generate per-file radar, operator latency / delta / payload-throughput heatmaps, statistical and length-distribution charts</li>
                   <li>Build an optimized ruleset using a cumulative GPU kernel-time budget</li>
                 </ul>
                 <a class="about-tool-link" href="#aether" data-nav-tool="aether">Open Aether →</a>
@@ -1333,7 +1348,7 @@
   </dialog>
   <div class="toast" id="toast" role="status"></div>
 
-      <script src="/app.js?v=2.9.2-concentrator-celf-log-20261221&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-absolute-filepaths=20261125b&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a&rulest-v286=20261206a&a-chain-pipeline=20261206b&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a&aether-live-sync=20261224a"></script>
+      <script src="/app.js?v=2.9.3-optional-operator-profiler-20261231d&ui-polish=20261116a&build=2.8.6-aether-integration&metrics=2.8.6&eta=20261115&about-layout=20261115b&run-clean=20261115a&library=20261115a&work-search=20261115a&dup-work=20261115b&about-brand=20261123a&storage-intel=20261115b&select-cost-profile=20261121a&aether-nav-units=20261123a&unified-run-history=20261124c&history-compat=20261124a&aether-export-count=20261124a&storage-previous-runs-scroll=20261126b&aether-latest-files=20261126b&working-rule-load=20261125e&opencl-indicator=20261201a&donate-link=20261202a&rulest-v286=20261206a&a-chain-pipeline=20261206b&auth-diagnostics=20261206c&workspace-init-fix=20261206a&select-greedy-default=20261209a&aether-live-sync=20261224a&chart-intrinsic-sizing=20261231b&storage-no-paths=20261231b"></script>
   <script src="/rule-helper.js?v=20261202a&auth-diagnostics=20261206c" defer></script>
 </body>
 </html>

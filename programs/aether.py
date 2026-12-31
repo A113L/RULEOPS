@@ -659,23 +659,52 @@ class VisualizationEngine:
         plt.close(fig)
         print(f"{Colors.GREEN}Radar chart saved: {filename}_radar.png{Colors.END}")
     
-    def create_performance_heatmap(self, operator_performance: Dict[str, Dict], filename: str):
-        """Plot operator time after subtracting the measured empty-rule baseline.
+    @staticmethod
+    def _format_operator_duration_ns(value_ns: float) -> str:
+        value = float(value_ns)
+        if abs(value) < 1_000.0:
+            return f"{value:.1f} ns"
+        if abs(value) < 1_000_000.0:
+            return f"{value / 1_000.0:.2f} µs"
+        return f"{value / 1_000_000.0:.3f} ms"
 
-        ``gpu_kernel_time_us`` is baseline-adjusted when the no-op measurement
-        succeeded; raw event time and the baseline remain visible in each cell
-        and in the operator JSON report.
+    def _create_classic_operator_heatmap(self, operator_performance: Dict[str, Dict], filename: str):
+        """Render the familiar compact RULEOPS 2.9.2 operator heatmap.
+
+        The layout, red/yellow/green palette and white in-cell labels are kept
+        deliberately familiar. Values come from the fixed 1,000-word, 16-byte
+        reference measurement so every operator is compared at one workload.
+        Unlike the historical implementation, signed negative deltas are not
+        clipped and the raw duration is labelled as a median.
         """
-        if not operator_performance:
-            return
         operator_names = sorted(operator_performance)
-        entries = [operator_performance[name] for name in operator_names]
-        kernel_times = [float(entry.get('gpu_kernel_time_us', float('nan'))) for entry in entries]
+        if not operator_names:
+            return
 
-        # Prefer an exact factor layout so the heatmap has no empty cells when
-        # the operator count permits it.  Among exact layouts, choose the one
-        # closest to a readable landscape ratio.  Prime/awkward counts fall
-        # back to a compact near-rectangular grid with only a small remainder.
+        entries = []
+        baselines = []
+        for name in operator_names:
+            item = operator_performance.get(name) or {}
+            point = (item.get('by_word_length') or {}).get('16') or {}
+            delta_ns = point.get('mean_delta_ns')
+            raw_ns = point.get('median_raw_kernel_ns')
+            baseline_ns = point.get('mean_baseline_kernel_ns')
+            try:
+                delta_us = float(delta_ns) / 1_000.0
+            except (TypeError, ValueError):
+                delta_us = float(item.get('gpu_kernel_time_us', float('nan')))
+            try:
+                raw_us = float(raw_ns) / 1_000.0 if raw_ns is not None else float(item.get('raw_single_operator_kernel_us', float('nan')))
+            except (TypeError, ValueError):
+                raw_us = float('nan')
+            try:
+                baseline_us = float(baseline_ns) / 1_000.0 if baseline_ns is not None else float(item.get('baseline_noop_kernel_us', float('nan')))
+            except (TypeError, ValueError):
+                baseline_us = float('nan')
+            entries.append({'name': name, 'delta_us': delta_us, 'raw_us': raw_us, 'baseline_us': baseline_us})
+            if np.isfinite(baseline_us):
+                baselines.append(baseline_us)
+
         operator_count = len(operator_names)
         target_grid_aspect = 1.5
         exact_layouts = [
@@ -690,20 +719,16 @@ class VisualizationEngine:
                 key=lambda shape: abs(np.log((shape[0] / shape[1]) / target_grid_aspect)),
             )
         else:
-            grid_cols = min(
-                operator_count,
-                max(1, int(np.ceil(np.sqrt(operator_count * target_grid_aspect)))),
-            )
+            grid_cols = min(operator_count, max(1, int(np.ceil(np.sqrt(operator_count * target_grid_aspect)))))
             grid_rows = int(np.ceil(operator_count / grid_cols))
+
         heatmap_data = np.full((grid_rows, grid_cols), np.nan)
         char_labels = np.full((grid_rows, grid_cols), '', dtype=object)
-        for idx, (name, kernel_time) in enumerate(zip(operator_names, kernel_times)):
+        for idx, entry in enumerate(entries):
             row, col = divmod(idx, grid_cols)
-            heatmap_data[row, col] = kernel_time
-            char_labels[row, col] = name
-        baseline_adjusted = all(bool(entry.get('baseline_adjustment_applied')) for entry in entries)
-        baselines = [float(entry['baseline_noop_kernel_us']) for entry in entries
-                     if entry.get('baseline_noop_kernel_us') is not None]
+            heatmap_data[row, col] = entry['delta_us']
+            char_labels[row, col] = entry['name']
+
         baseline_us = float(np.mean(baselines)) if baselines else None
         figure_width = max(8.0, grid_cols * 1.8 + 1.2)
         figure_height = max(6.0, grid_rows * 1.5 + 2.2)
@@ -711,42 +736,253 @@ class VisualizationEngine:
         im = ax.imshow(heatmap_data, cmap='RdYlGn_r', aspect='auto', interpolation='nearest')
         for idx, entry in enumerate(entries):
             row, col = divmod(idx, grid_cols)
-            measured_us = kernel_times[idx]
-            raw_us = entry.get('raw_single_operator_kernel_us')
-            if baseline_adjusted and raw_us is not None:
-                cell_text = f"{char_labels[row, col]}\nΔ {measured_us:.3f}μs\nraw mean {float(raw_us):.3f}μs"
+            delta_us = entry['delta_us']
+            raw_us = entry['raw_us']
+            if np.isfinite(raw_us):
+                cell_text = f"{char_labels[row, col]}\nΔ {delta_us:.3f} µs\nraw median {raw_us:.3f} µs"
             else:
-                cell_text = f"{char_labels[row, col]}\n{measured_us:.3f}μs\n(raw; no baseline)"
-            ax.text(col, row, cell_text,
-                    ha="center", va="center", color="black", fontsize=8,
-                    bbox=dict(boxstyle="round,pad=0.3", facecolor='white', alpha=0.7))
-        colorbar_label = ('No-op-adjusted GPU Kernel Time (μs)' if baseline_adjusted
-                          else 'Raw GPU Kernel Time (μs; no-op baseline unavailable)')
-        plt.colorbar(im, ax=ax, label=colorbar_label)
-        if baseline_adjusted and baseline_us is not None:
+                cell_text = f"{char_labels[row, col]}\nΔ {delta_us:.3f} µs"
+            # Keep the classic 2.9.2 grid visually clean: statistical status
+            # labels belong to the detailed diagnostic heatmaps, not in these
+            # compact cells. The signed delta and raw duration remain visible.
+            ax.text(
+                col, row, cell_text, ha='center', va='center', color='black', fontsize=8,
+                bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.7),
+            )
+
+        fig.colorbar(im, ax=ax, label='Signed no-op-adjusted GPU Kernel Time (µs)')
+        if baseline_us is not None:
             title = (
                 'Incremental Operator GPU Kernel Time\n'
-                f'(max(0, mean raw operator event − no-op (:) baseline); baseline {baseline_us:.3f} μs; lower = faster)'
+                f'(fixed 1,000-word / 16-byte reference; signed operator − no-op delta; baseline {baseline_us:.3f} µs; lower = faster)'
             )
             note = (
-                'Δ = max(0, mean(raw one-command OpenCL event START..END) − empty-rule (:) baseline). '
-                'Aggregation is performed before subtraction, so displayed raw and Δ reconcile exactly. '
-                'Device-side baseline correction; not host/API launch overhead.'
+                'Classic RULEOPS 2.9.2 grid layout · Fixed reference: 1,000 words / 16 B. '
+                'Δ = operator − paired no-op: positive Δ means extra device time; negative Δ means the operator event '
+                'was measured faster than its paired no-op, NOT negative execution time or negative work. '
+                'Statistical confidence and timer-resolution classifications are shown only in the detailed diagnostic heatmaps.'
             )
         else:
             title = 'Raw Individual Operator GPU Kernel Time\n(no-op baseline unavailable; no subtraction applied)'
-            note = 'Values are raw one-command OpenCL event START..END durations; no-op baseline correction was unavailable.'
+            note = 'Classic RULEOPS 2.9.2 grid layout. Values are raw OpenCL event durations; no-op baseline correction was unavailable.'
         ax.set_title(title, pad=20)
         ax.text(0.5, -0.07, note, transform=ax.transAxes, ha='center', va='top', fontsize=8, wrap=True)
         ax.set_xticks([])
         ax.set_yticks([])
-        # Reserve only slim bands for the title and explanatory note.  The
-        # heatmap axes therefore use nearly the full exported image area.
         fig.subplots_adjust(left=0.015, right=0.94, top=0.88, bottom=0.12)
-        plt.savefig(os.path.join(self.output_dir, f"{filename}_heatmap.png"), dpi=300, bbox_inches='tight', pad_inches=0.04)
-        plt.close()
-        print(f"{Colors.GREEN}No-op-adjusted operator heatmap saved: {filename}_heatmap.png{Colors.END}")
-    
+        output_path = os.path.join(self.output_dir, f"{filename}_heatmap.png")
+        fig.savefig(output_path, dpi=300, bbox_inches='tight', pad_inches=0.04)
+        plt.close(fig)
+        print(f"{Colors.GREEN}Classic RULEOPS 2.9.2-style operator heatmap saved: {output_path}{Colors.END}")
+
+    def create_performance_heatmap(self, operator_performance: Dict[str, Dict], filename: str):
+        """Write latency, signed incremental-cost and payload-throughput heatmaps.
+
+        New reports are operator × input-word-length matrices. Older flat
+        reports remain supported as a compatibility path and keep signed deltas.
+        """
+        if not operator_performance:
+            return
+
+        operator_names = sorted(operator_performance)
+        has_length_matrix = any(
+            isinstance(operator_performance[name], dict)
+            and isinstance(operator_performance[name].get('by_word_length'), dict)
+            for name in operator_names
+        )
+
+        if has_length_matrix:
+            # Keep the compact operator-grid heatmap from RULEOPS v2.9.2 as
+            # the familiar at-a-glance view. It uses the fixed 1,000-word,
+            # 16-byte reference point; the newer matrices below add detail.
+            self._create_classic_operator_heatmap(operator_performance, filename)
+            word_lengths = [8, 16, 32, 64]
+            metrics = [
+                (
+                    'latency', 'Operator Kernel Latency (fixed 1k reference)', 'median_raw_kernel_ns',
+                    'ns', 'viridis', f'{filename}_operator_latency_heatmap.png',
+                ),
+                (
+                    'incremental', 'Incremental Operator Cost (fixed 1k reference, signed)', 'mean_delta_ns',
+                    'ns', 'coolwarm', f'{filename}_operator_incremental_heatmap.png',
+                ),
+                (
+                    'normalized', 'Normalized Incremental Cost (median ns/word)', 'median_delta_ns_per_word',
+                    'ns/word', 'coolwarm', f'{filename}_operator_normalized_heatmap.png',
+                ),
+                (
+                    'throughput', 'Estimated Input + Output Payload Rate (adaptive workload)', 'estimated_payload_gbps',
+                    'GB/s', 'magma', f'{filename}_operator_throughput_heatmap.png',
+                ),
+            ]
+            for metric_key, title, field, unit, cmap, output_name in metrics:
+                matrix = np.full((len(operator_names), len(word_lengths)), np.nan, dtype=float)
+                annotations = [['' for _ in word_lengths] for _ in operator_names]
+                for row, operator in enumerate(operator_names):
+                    by_length = operator_performance[operator].get('by_word_length', {})
+                    for col, word_length in enumerate(word_lengths):
+                        entry = by_length.get(str(word_length))
+                        if not isinstance(entry, dict):
+                            continue
+                        value = entry.get(field)
+                        try:
+                            numeric = float(value)
+                        except (TypeError, ValueError):
+                            continue
+                        if not np.isfinite(numeric):
+                            continue
+                        matrix[row, col] = numeric
+                        status = (
+                            entry.get('adaptive_measurement_status', 'measured')
+                            if metric_key in {'normalized', 'throughput'}
+                            else entry.get('measurement_status', 'measured')
+                        )
+                        if metric_key == 'latency':
+                            text_value = self._format_operator_duration_ns(numeric)
+                        elif metric_key in {'incremental', 'normalized'}:
+                            text_value = self._format_operator_duration_ns(numeric)
+                            if metric_key == 'normalized':
+                                text_value += '/word'
+                            ci_low = entry.get('delta_ci95_low_ns')
+                            ci_high = entry.get('delta_ci95_high_ns')
+                            if metric_key == 'incremental' and ci_low is not None and ci_high is not None:
+                                text_value += (
+                                    '\n95% CI ['
+                                    + self._format_operator_duration_ns(float(ci_low))
+                                    + ', '
+                                    + self._format_operator_duration_ns(float(ci_high))
+                                    + ']'
+                                )
+                            status_labels = {
+                                'not_significant': 'not significant (CI crosses 0)',
+                                'below_timer_resolution': 'below timer resolution',
+                                'uncertain': 'uncertain (high variation)',
+                                'negative_delta': 'negative Δ (faster than no-op)',
+                                'mixed_sign': 'mixed Δ signs',
+                            }
+                            if status in status_labels:
+                                text_value += '\n' + status_labels[status]
+                            if metric_key == 'normalized' and entry.get('work_items'):
+                                text_value += f"\nN≈{int(entry['work_items']):,}"
+                        else:
+                            text_value = f'{numeric:.2f} GB/s'
+                            if entry.get('work_items'):
+                                text_value += f"\nN≈{int(entry['work_items']):,}"
+                        annotations[row][col] = text_value
+
+                if not np.isfinite(matrix).any():
+                    continue
+                if metric_key in {'latency', 'incremental', 'normalized'}:
+                    finite_abs = np.abs(matrix[np.isfinite(matrix)])
+                    max_abs = float(np.max(finite_abs)) if finite_abs.size else 0.0
+                    divisor = 1.0 if max_abs < 1_000.0 else 1_000.0 if max_abs < 1_000_000.0 else 1_000_000.0
+                    display_unit = 'ns' if divisor == 1.0 else 'µs' if divisor == 1_000.0 else 'ms'
+                    plot_matrix = matrix / divisor
+                    colorbar_label = f'{title} ({display_unit}{"/word" if metric_key == "normalized" else ""})'
+                    if metric_key in {'incremental', 'normalized'}:
+                        limit = max(float(np.nanmax(np.abs(plot_matrix))), 0.001)
+                        vmin, vmax = -limit, limit
+                    else:
+                        vmin = None
+                        vmax = None
+                else:
+                    plot_matrix = matrix
+                    colorbar_label = 'Estimated useful payload throughput (GB/s)'
+                    vmin = 0.0
+                    vmax = None
+
+                fig, ax = plt.subplots(figsize=(max(9.0, len(word_lengths) * 2.0 + 4.0), max(6.0, len(operator_names) * 0.43 + 2.5)))
+                im = ax.imshow(
+                    plot_matrix, cmap=cmap, aspect='auto', interpolation='nearest',
+                    vmin=vmin, vmax=vmax,
+                )
+                ax.set_xticks(range(len(word_lengths)))
+                ax.set_xticklabels([f'{length} B' for length in word_lengths])
+                ax.set_yticks(range(len(operator_names)))
+                ax.set_yticklabels(operator_names, fontfamily='DejaVu Sans Mono')
+                ax.set_xlabel('Input word length')
+                for row in range(len(operator_names)):
+                    for col in range(len(word_lengths)):
+                        if annotations[row][col]:
+                            ax.text(
+                                col, row, annotations[row][col],
+                                ha='center', va='center', fontsize=7,
+                                color='black',
+                                bbox=dict(boxstyle='round,pad=0.22', facecolor='white', alpha=0.72),
+                            )
+                fig.colorbar(im, ax=ax, label=colorbar_label)
+                if metric_key == 'latency':
+                    note = (
+                        'HOW TO READ: raw median OpenCL event duration (START→END), without no-op subtraction. '
+                        'Every column uses the same fixed 1,000-word workload; lower raw latency is faster. '
+                        'This measures the full isolated operator kernel, not its incremental cost.'
+                    )
+                elif metric_key == 'incremental':
+                    note = (
+                        'HOW TO READ: Δ = operator − paired no-op at the fixed 1,000-word reference. '
+                        'Positive Δ = additional device time. Negative Δ = operator measured faster than paired no-op; '
+                        'it is NOT negative execution time or free work—treat it as a signed baseline/timing observation. '
+                        'Status/95% CI distinguish measurable, negative, not-significant, timer-limited and uncertain results.'
+                    )
+                elif metric_key == 'normalized':
+                    note = (
+                        'HOW TO READ: signed adaptive Δ divided by selected work-items (ns/word); workload tier N is shown in each cell. '
+                        'Positive = added time per word. Negative = measured faster than paired no-op, NOT negative cost. '
+                        'Check status/95% CI; input-byte normalization is also stored in the JSON report.'
+                    )
+                else:
+                    note = (
+                        'HOW TO READ: estimated logical payload rate = (input bytes + estimated output bytes) × work-items / raw operator time. '
+                        'This uses raw latency, not signed Δ, so negative Δ does not create negative bandwidth. '
+                        'It is an estimate—not a physical VRAM/DRAM counter; data-dependent operators may emit fewer bytes.'
+                    )
+                ax.set_title(title, pad=15)
+                if metric_key in {'incremental', 'normalized'}:
+                    status_legend = (
+                        'STATUS KEY: measurable = 95% CI above 0 with stable samples · '
+                        'negative Δ = faster than paired no-op (diagnostic only, not negative work) · '
+                        'not significant = CI crosses 0 · below timer resolution = effect within timer threshold · '
+                        'uncertain = sample variation remains high.'
+                    )
+                else:
+                    status_legend = (
+                        'NOTE: confidence/status labels describe the paired operator−no-op delta on the incremental charts; '
+                        'they do not alter this raw-latency / estimated-payload metric.'
+                    )
+                fig.text(0.5, 0.055, note, ha='center', va='bottom', fontsize=7.8, wrap=True)
+                fig.text(0.5, 0.012, status_legend, ha='center', va='bottom', fontsize=7.2, wrap=True)
+                fig.subplots_adjust(left=0.09, right=0.96, top=0.91, bottom=0.25)
+                output_path = os.path.join(self.output_dir, output_name)
+                fig.savefig(output_path, dpi=300, bbox_inches='tight', pad_inches=0.04)
+                plt.close(fig)
+                print(f"{Colors.GREEN}Operator {metric_key} heatmap saved: {output_path}{Colors.END}")
+            return
+
+        # Compatibility visualization for pre-2.9.3 flat operator-cost JSON.
+        values = [float(operator_performance[name].get('gpu_kernel_time_us', float('nan'))) for name in operator_names]
+        count = len(operator_names)
+        cols = min(count, max(1, int(np.ceil(np.sqrt(count * 1.5)))))
+        rows = int(np.ceil(count / cols))
+        matrix = np.full((rows, cols), np.nan)
+        labels = np.full((rows, cols), '', dtype=object)
+        for index, (name, value) in enumerate(zip(operator_names, values)):
+            row, col = divmod(index, cols)
+            matrix[row, col] = value
+            labels[row, col] = name
+        fig, ax = plt.subplots(figsize=(max(8.0, cols * 1.8), max(6.0, rows * 1.5)))
+        im = ax.imshow(matrix, cmap='coolwarm', aspect='auto', interpolation='nearest')
+        for index, entry in enumerate(operator_performance.values()):
+            row, col = divmod(index, cols)
+            value = values[index]
+            text = self._format_operator_duration_ns(value * 1_000.0)
+            ax.text(col, row, f'{labels[row, col]}\n{text}', ha='center', va='center', fontsize=8)
+        fig.colorbar(im, ax=ax, label='Signed baseline-adjusted operator time (µs)')
+        ax.set_title('Legacy Incremental Operator GPU Kernel Time\n(signed delta retained; lower = faster)')
+        ax.set_xticks([])
+        ax.set_yticks([])
+        fig.savefig(os.path.join(self.output_dir, f'{filename}_heatmap.png'), dpi=300, bbox_inches='tight')
+        plt.close(fig)
+
     @staticmethod
     def _relative_tier_specs(times_us: List[float]):
         """Return tie-preserving relative tier definitions for one rule file."""
@@ -943,7 +1179,7 @@ h1{font-size:clamp(25px,3vw,38px);line-height:1.15;margin:8px 0}p{color:var(--mu
  <div class="table-wrap"><table><thead><tr><th>Exact Hashcat rule command</th><th>Raw Full-rule GPU Kernel Time</th><th>GPU ops/sec</th><th>End-to-End Time</th><th>CV</th></tr></thead><tbody id="rule-rows"></tbody></table></div>
  <div class="pagination"><span id="page-status">—</span><div><button id="previous-page" type="button">Previous</button> <button id="next-page" type="button">Next</button></div></div>
  </section></div>
-<p class="footnote">Rule table, tiers and radar use full raw per-rule OpenCL event START/END times; End-to-End Time is diagnostic only. No-op subtraction is used only for the isolated-operator heatmap: Δ = max(0, one-command event time − empty-rule (:) baseline). This is a device-side baseline correction, not host/API launch overhead. Categories are relative to this rule file; this report contains the exact source commands.</p>
+<p class="footnote">Rule table, tiers and radar use full raw per-rule OpenCL event START/END times; End-to-End Time is diagnostic only. Isolated-operator profiling reports a paired signed delta (operator event − empty-rule (:) event); negative/noise-level values are retained and labelled as unresolved where appropriate. This is a device-side comparison, not host/API launch overhead. Categories are relative to this rule file; this report contains the exact source commands.</p>
 </main>
 <script id="report-data" type="application/json">__AETHER_REPORT_JSON__</script>
 <script>
@@ -1367,10 +1603,12 @@ class RulePerformanceTester:
         print(f"{Colors.CYAN}Test words: {len(self.test_words):,} / {count:,} requested{Colors.END}")
         print(f"{Colors.CYAN}GPU work-items per rule: exactly {len(self.test_words):,} in either mode{Colors.END}")
         print(f"{Colors.CYAN}Word-length profile: {self.word_length_distribution}{Colors.END}")
-        self.max_word_len = 64
+        # One byte is reserved for the NUL terminator, so a 65-byte stride
+        # supports the full 64-byte input range used by operator profiling.
+        self.max_word_len = 65
         self.max_rule_len = 256
         self.max_result_len = 512
-        print(f"{Colors.CYAN}Max word length: {self.max_word_len}{Colors.END}")
+        print(f"{Colors.CYAN}Max input word length: {self.max_word_len - 1} bytes{Colors.END}")
         print(f"{Colors.CYAN}Rule line limit: 255 UTF-8 bytes (packed stride: {self.max_rule_len} bytes incl. NUL){Colors.END}")
         print(f"{Colors.CYAN}Max result length: {self.max_result_len}{Colors.END}")
     
@@ -1398,8 +1636,8 @@ class RulePerformanceTester:
         }
 
     @staticmethod
-    def _event_kernel_time_seconds(event) -> float:
-        """Return actual device execution time from OpenCL event timestamps."""
+    def _event_kernel_time_ns(event) -> int:
+        """Return integer device execution time from OpenCL event timestamps."""
         try:
             start_ns = int(event.profile.start)
             end_ns = int(event.profile.end)
@@ -1413,7 +1651,11 @@ class RulePerformanceTester:
             raise RuntimeError(
                 f"OpenCL reported an invalid kernel profiling interval: {start_ns}..{end_ns} ns"
             )
-        return elapsed_ns / 1_000_000_000.0
+        return elapsed_ns
+
+    @staticmethod
+    def _event_kernel_time_seconds(event) -> float:
+        return RulePerformanceTester._event_kernel_time_ns(event) / 1_000_000_000.0
     
     def prepare_rule_buffers(self, rules: List[bytes]) -> Tuple[cl.Buffer, int]:
         rule_buffer_size = len(rules) * self.max_rule_len
@@ -1545,15 +1787,457 @@ class RulePerformanceTester:
                 'error': str(e)
             }
 
-    def benchmark_individual_operators(self, rules: List[bytes], test_runs: int = 3) -> Dict[str, Dict[str, Any]]:
-        """Measure operator cost relative to the empty-rule OpenCL baseline.
+    @staticmethod
+    def _operator_output_length(command: bytes, input_length: int):
+        """Estimate transformed payload length for throughput reporting.
 
-        Each distinct (operator, arguments) signature found in the validated rule
-        file is benchmarked as a one-command rule. The same kernel is benchmarked
-        with the no-op rule (:) using the same corpus and launch geometry. The
-        heatmap metric is max(0, mean(raw sampled-variant event times) - no-op
-        event time). Raw values and the baseline remain in the JSON report. This is a
-        device-side baseline correction, not host/API launch overhead.
+        The estimate follows this Aether kernel's implemented length-changing
+        commands. Content-dependent purges use the deterministic profiling
+        corpus pattern where practical; unknown commands fall back to input
+        length and remain explicitly labelled as an estimate in the report.
+        """
+        if not command:
+            return input_length
+        opcode = chr(command[0])
+
+        def position_value(value):
+            if not value:
+                return 0
+            char = value[0]
+            if 48 <= char <= 57:
+                return char - 48
+            if 65 <= char <= 90:
+                return char - 65 + 10
+            if 97 <= char <= 122:
+                return char - 97 + 10
+            return 0
+
+        if opcode == 'p':
+            return input_length * (position_value(command[1:2]) + 1)
+        if opcode == 'y':
+            return input_length + min(position_value(command[1:2]), input_length)
+        if opcode == 'Y':
+            n = position_value(command[1:2])
+            return input_length + n if n <= input_length else input_length
+        if opcode in {'z', 'Z'}:
+            n = position_value(command[1:2])
+            return input_length + n if n > 0 and input_length > 0 else input_length
+        if opcode in {'d', 'f', 'q', 'h', 'H'}:
+            return input_length * 2
+        if opcode in {'^', '$', 'i'}:
+            return input_length + 1
+        if opcode in {'[', ']'}:
+            return max(0, input_length - 1) if input_length > 1 else input_length
+        if opcode == 'D':
+            n = position_value(command[1:2])
+            return input_length - 1 if n < input_length else input_length
+        if opcode == "'":
+            n = position_value(command[1:2])
+            return n if n < input_length else input_length
+        if opcode == 'L':
+            n = position_value(command[1:2])
+            return input_length - n if n < input_length else input_length
+        if opcode == 'R':
+            n = position_value(command[1:2])
+            return n + 1 if n < input_length else input_length
+        if opcode in {'x', 'O'} and len(command) >= 3:
+            offset = position_value(command[1:2])
+            amount = position_value(command[2:3])
+            if offset >= input_length or amount <= 0:
+                return input_length
+            affected = min(amount, input_length - offset)
+            return affected if opcode == 'x' else input_length - affected
+        if opcode == 'v' and len(command) >= 3:
+            interval = position_value(command[1:2])
+            if 0 < interval < input_length + 1:
+                return input_length + (input_length // interval)
+        if opcode == '@' and len(command) >= 2:
+            # Profiling inputs are deterministic repeated ASCII patterns.
+            # Count the purged byte in that exact pattern rather than treating
+            # every purge as an arbitrary worst-case output length.
+            pattern = bytes(65 + ((index * 7 + input_length * 3) % 26) for index in range(input_length))
+            return input_length - pattern.count(command[1])
+        # Fixed-length transformations, filters, and unknown operators retain
+        # the input length in this useful-payload estimate.
+        return input_length
+
+    @staticmethod
+    def _format_operator_duration_ns(value_ns: float) -> str:
+        value = float(value_ns)
+        if abs(value) < 1_000.0:
+            return f"{value:.1f} ns"
+        if abs(value) < 1_000_000.0:
+            return f"{value / 1_000.0:.2f} µs"
+        return f"{value / 1_000_000.0:.3f} ms"
+
+    @staticmethod
+    def _operator_sample_summary(values_ns: List[float]) -> Dict[str, Any]:
+        values = np.asarray(values_ns, dtype=float)
+        values = values[np.isfinite(values)]
+        if values.size == 0:
+            return {}
+        mean = float(np.mean(values))
+        std = float(np.std(values, ddof=1)) if values.size > 1 else 0.0
+        half_width = 1.96 * std / np.sqrt(values.size) if values.size > 1 else float('inf')
+        relative_half_width = (
+            half_width / abs(mean) * 100.0
+            if mean and np.isfinite(half_width) else None
+        )
+        return {
+            'mean_ns': mean,
+            'median_ns': float(np.median(values)),
+            'p10_ns': float(np.percentile(values, 10)),
+            'p90_ns': float(np.percentile(values, 90)),
+            'p95_ns': float(np.percentile(values, 95)),
+            'std_ns': std,
+            'cv_percent': (std / abs(mean) * 100.0) if mean else None,
+            'sample_size': int(values.size),
+            'ci95_low_ns': mean - half_width,
+            'ci95_high_ns': mean + half_width,
+            'ci95_half_width_ns': half_width,
+            'ci95_relative_half_width_percent': relative_half_width,
+        }
+
+    def _operator_workload_sizes(self) -> List[int]:
+        """Return increasing workload tiers bounded by reported device memory."""
+        requested_max = int(getattr(self, 'operator_max_words', 1_000_000))
+        requested_max = max(1, min(requested_max, 1_000_000))
+        global_mem = int(getattr(getattr(self, 'device', None), 'global_mem_size', 0) or 0)
+        max_alloc = int(getattr(getattr(self, 'device', None), 'max_mem_alloc_size', 0) or 0)
+        bytes_per_item = int(self.max_word_len + self.max_result_len)
+        if global_mem > 0:
+            # Keep the profiling workspace to at most 25% of reported VRAM.
+            requested_max = min(requested_max, max(1, int(global_mem * 0.25) // bytes_per_item))
+        if max_alloc > 0:
+            # The transposed result buffer is the largest individual allocation.
+            requested_max = min(requested_max, max(1, max_alloc // self.max_result_len))
+        # Keep the original 1,000-word Aether workload as the explicit
+        # reference tier, then scale up when its device event is too short.
+        tiers = [1_000, 25_000, 100_000, 500_000, 1_000_000]
+        sizes = sorted({min(value, requested_max) for value in tiers if min(value, requested_max) > 0})
+        if not sizes:
+            sizes = [requested_max]
+        return sizes
+
+    def _measure_operator_workload(
+        self,
+        command: bytes,
+        word_length: int,
+        num_words: int,
+        *,
+        warmup_count: int,
+        initial_samples: int,
+        max_samples: int,
+        adaptive: bool,
+    ) -> Dict[str, Any]:
+        """Measure command and no-op in alternating paired OpenCL event samples."""
+        words_buf = result_buf = baseline_rules_buf = command_rules_buf = None
+        events = []
+        try:
+            word_data = np.zeros((num_words, self.max_word_len), dtype=np.uint8)
+            # Identical deterministic contents isolate the effect of word
+            # length and operator behavior while avoiding Python string lists.
+            pattern = np.asarray(
+                [65 + ((index * 7 + word_length * 3) % 26) for index in range(word_length)],
+                dtype=np.uint8,
+            )
+            word_data[:, :word_length] = pattern
+            words_buf = cl.Buffer(
+                self.context,
+                cl.mem_flags.READ_ONLY | cl.mem_flags.COPY_HOST_PTR,
+                hostbuf=word_data,
+            )
+            baseline_rules_buf, _ = self.prepare_rule_buffers([b':'])
+            command_rules_buf, _ = self.prepare_rule_buffers([command])
+            result_buf = cl.Buffer(
+                self.context, cl.mem_flags.WRITE_ONLY,
+                int(num_words * self.max_result_len),
+            )
+            global_size = (int(num_words),)
+
+            def enqueue_once(rule_buffer):
+                self.kernel.set_args(
+                    words_buf, rule_buffer, result_buf,
+                    np.uint32(num_words), np.uint32(1),
+                    np.uint32(self.max_word_len), np.uint32(self.max_rule_len),
+                    np.uint32(self.max_result_len),
+                )
+                event = cl.enqueue_nd_range_kernel(self.queue, self.kernel, global_size, None)
+                events.append(event)
+                return event
+
+            def run_pairs(pair_count, start_index):
+                baseline_events = []
+                operator_events = []
+                for sample_index in range(pair_count):
+                    # Alternate launch order to reduce systematic clock/queue bias.
+                    if (start_index + sample_index) % 2 == 0:
+                        baseline_events.append(enqueue_once(baseline_rules_buf))
+                        operator_events.append(enqueue_once(command_rules_buf))
+                    else:
+                        operator_events.append(enqueue_once(command_rules_buf))
+                        baseline_events.append(enqueue_once(baseline_rules_buf))
+                # The command queue is in-order. Waiting for the last event
+                # completes the full paired batch, avoids a host/GPU idle gap
+                # after every tiny kernel, and leaves each event's own START/END
+                # timestamps available for device-side timing.
+                if baseline_events or operator_events:
+                    (operator_events or baseline_events)[-1].wait()
+                baseline_values = [float(self._event_kernel_time_ns(event)) for event in baseline_events]
+                operator_values = [float(self._event_kernel_time_ns(event)) for event in operator_events]
+                return baseline_values, operator_values
+
+            warmup_baseline, warmup_operator = run_pairs(warmup_count // 2, 0)
+            baseline_samples, operator_samples = run_pairs(initial_samples, len(warmup_baseline))
+            paired_deltas = [op - base for base, op in zip(baseline_samples, operator_samples)]
+            timer_resolution = int(
+                getattr(getattr(self, 'device', None), 'profiling_timer_resolution', 0) or 0
+            )
+            threshold_ns = max(1, timer_resolution * 10)
+
+            while adaptive and len(paired_deltas) < max_samples:
+                delta_summary = self._operator_sample_summary(paired_deltas)
+                mean_delta = float(delta_summary['mean_ns'])
+                ci_low = float(delta_summary['ci95_low_ns'])
+                ci_high = float(delta_summary['ci95_high_ns'])
+                ci_crosses_zero = ci_low <= 0.0 <= ci_high
+                below_timer_resolution = abs(mean_delta) <= threshold_ns
+                cv_value = delta_summary.get('cv_percent')
+                relative_ci_value = delta_summary.get('ci95_relative_half_width_percent')
+                cv_percent = float(cv_value) if cv_value is not None else float('inf')
+                relative_ci = float(relative_ci_value) if relative_ci_value is not None else float('inf')
+                statistically_resolved = not ci_crosses_zero and not below_timer_resolution
+                precision_sufficient = cv_percent <= 10.0 and relative_ci <= 25.0
+                if below_timer_resolution and not ci_crosses_zero:
+                    # Sampling cannot increase the device timer's physical
+                    # resolution; retain this separately from significance.
+                    break
+                if statistically_resolved and precision_sufficient:
+                    break
+                batch = min(100, max_samples - len(paired_deltas))
+                extra_baseline, extra_operator = run_pairs(batch, len(paired_deltas))
+                baseline_samples.extend(extra_baseline)
+                operator_samples.extend(extra_operator)
+                paired_deltas.extend(op - base for base, op in zip(extra_baseline, extra_operator))
+
+            baseline_summary = self._operator_sample_summary(baseline_samples)
+            operator_summary = self._operator_sample_summary(operator_samples)
+            delta_summary = self._operator_sample_summary(paired_deltas)
+            ci_low = float(delta_summary.get('ci95_low_ns', 0.0))
+            ci_high = float(delta_summary.get('ci95_high_ns', 0.0))
+            mean_delta = float(delta_summary.get('mean_ns', 0.0))
+            ci_crosses_zero = ci_low <= 0.0 <= ci_high
+            relative_ci_value = delta_summary.get('ci95_relative_half_width_percent')
+            cv_value = delta_summary.get('cv_percent')
+            relative_ci = float(relative_ci_value) if relative_ci_value is not None else float('inf')
+            cv_percent = float(cv_value) if cv_value is not None else float('inf')
+            if ci_crosses_zero:
+                status = 'not_significant'
+                status_reason = '95% confidence interval overlaps zero after paired sampling.'
+            elif abs(mean_delta) <= threshold_ns:
+                status = 'below_timer_resolution'
+                status_reason = (
+                    f'Absolute delta is within the practical timer threshold ({threshold_ns} ns).'
+                )
+            elif cv_percent > 10.0 or relative_ci > 25.0:
+                status = 'uncertain'
+                status_reason = (
+                    f'Paired delta variation remains high (CV {cv_percent:.1f}%, '
+                    f'relative 95% CI half-width {relative_ci:.1f}%).'
+                )
+            elif ci_high < 0.0:
+                status = 'negative_delta'
+                status_reason = (
+                    'The operator event was consistently faster than the paired no-op (95% CI below zero). '
+                    'This is a signed timing/baseline observation, not negative execution time or negative work; '
+                    'do not interpret it as a negative operator cost.'
+                )
+            else:
+                status = 'measurable'
+                status_reason = '95% confidence interval is above zero and precision targets are met.'
+
+            return {
+                'success': True,
+                'work_items': int(num_words),
+                'word_length_bytes': int(word_length),
+                'warmup_launches': int(warmup_count),
+                'sample_count': len(paired_deltas),
+                'timer_resolution_ns': timer_resolution,
+                'noise_threshold_ns': threshold_ns,
+                'baseline': baseline_summary,
+                'operator': operator_summary,
+                'paired_delta': delta_summary,
+                'measurement_status': status,
+                'measurement_status_reason': status_reason,
+                'maximum_samples_reached': len(paired_deltas) >= max_samples,
+                'requested_minimum_samples': int(initial_samples),
+                'configured_maximum_samples': int(max_samples),
+            }
+        finally:
+            for event in events:
+                if hasattr(event, 'release'):
+                    event.release()
+            for buffer in (words_buf, baseline_rules_buf, command_rules_buf, result_buf):
+                if buffer is not None and hasattr(buffer, 'release'):
+                    buffer.release()
+
+    def _benchmark_operator_signature(self, command: bytes, word_length: int) -> Dict[str, Any]:
+        output_length = self._operator_output_length(command, word_length)
+        if output_length + 1 >= self.max_result_len or output_length > 512:
+            return {
+                'success': False,
+                'measurement_status': 'skipped_output_limit',
+                'word_length_bytes': int(word_length),
+                'estimated_output_bytes_per_item': int(output_length),
+                'reason': 'Estimated output does not fit the Aether result buffer.',
+            }
+
+        sizes = self._operator_workload_sizes()
+        target_ns = float(getattr(self, 'operator_target_kernel_us', 200.0)) * 1_000.0
+        warmup_count = max(10, min(1000, int(getattr(self, 'operator_warmup_launches', 50))))
+        min_samples = max(100, int(getattr(self, 'operator_min_samples', 100)))
+        max_samples = max(min_samples, int(getattr(self, 'operator_max_samples', 1000)))
+
+        # Calibration is deliberately more than a single tiny launch.  It
+        # finds the smallest tier likely to meet the requested device-event
+        # duration; the fully sampled measurement below verifies that choice.
+        calibration_attempts = []
+        successful_tiers = []
+        chosen_size = sizes[0]
+        calibration_ns = None
+        selection_reason = 'largest_available_tier_before_calibration'
+        for candidate_size in sizes:
+            try:
+                probe = self._measure_operator_workload(
+                    command, word_length, candidate_size,
+                    warmup_count=10, initial_samples=8, max_samples=8, adaptive=False,
+                )
+                candidate_raw_ns = float(probe['operator']['median_ns'])
+                successful_tiers.append(candidate_size)
+                calibration_attempts.append({
+                    'work_items': int(candidate_size),
+                    'operator_median_ns': candidate_raw_ns,
+                    'status': 'ok',
+                })
+                chosen_size = candidate_size
+                calibration_ns = candidate_raw_ns
+                if candidate_raw_ns >= target_ns:
+                    selection_reason = 'smallest_tier_meeting_target_during_calibration'
+                    break
+            except Exception as exc:
+                calibration_attempts.append({
+                    'work_items': int(candidate_size),
+                    'status': 'allocation_or_execution_error',
+                    'reason': str(exc),
+                })
+                continue
+
+        if not successful_tiers:
+            return {
+                'success': False,
+                'measurement_status': 'allocation_or_execution_error',
+                'word_length_bytes': int(word_length),
+                'reason': 'No profiling workload tier could be allocated and executed.',
+                'calibration_attempts': calibration_attempts,
+            }
+
+        if selection_reason != 'smallest_tier_meeting_target_during_calibration':
+            selection_reason = (
+                'largest_successful_tier_below_target'
+                if successful_tiers[-1] == sizes[-1]
+                else 'largest_successful_tier_after_higher_tier_failures'
+            )
+
+        measured = None
+        measured_size = chosen_size
+        measured_attempts = []
+        # Re-check the calibration decision with the full sample budget.  If
+        # the 8-pair probe was optimistic/noisy, advance to the next tier and
+        # re-measure instead of silently publishing an under-sized workload.
+        candidate_sizes = [size for size in sizes if size >= chosen_size]
+        for candidate_size in candidate_sizes:
+            try:
+                candidate_measurement = self._measure_operator_workload(
+                    command, word_length, candidate_size,
+                    warmup_count=warmup_count,
+                    initial_samples=min_samples,
+                    max_samples=max_samples,
+                    adaptive=True,
+                )
+            except Exception as exc:
+                measured_attempts.append({
+                    'work_items': int(candidate_size),
+                    'status': 'allocation_or_execution_error',
+                    'reason': str(exc),
+                })
+                continue
+            candidate_raw_ns = float(candidate_measurement['operator']['median_ns'])
+            measured_attempts.append({
+                'work_items': int(candidate_size),
+                'operator_median_ns': candidate_raw_ns,
+                'status': 'target_met' if candidate_raw_ns >= target_ns else 'below_target',
+            })
+            measured = candidate_measurement
+            measured_size = candidate_size
+            if candidate_raw_ns >= target_ns:
+                break
+
+        if measured is None:
+            return {
+                'success': False,
+                'measurement_status': 'allocation_or_execution_error',
+                'word_length_bytes': int(word_length),
+                'reason': 'Selected profiling tiers failed during fully sampled measurement.',
+                'calibration_attempts': calibration_attempts,
+                'measurement_attempts': measured_attempts,
+            }
+
+        raw_latency_ns = float(measured['operator']['median_ns'])
+        mean_delta_ns = float(measured['paired_delta']['mean_ns'])
+        estimated_payload_bytes = int(word_length + output_length)
+        throughput_gbps = (
+            (measured_size * estimated_payload_bytes) / raw_latency_ns
+            if raw_latency_ns > 0 else 0.0
+        )
+        if raw_latency_ns >= target_ns:
+            workload_selection_reason = (
+                'target_duration_verified_at_selected_tier'
+                if measured_size == chosen_size
+                else 'advanced_to_larger_tier_after_full_sample_missed_target'
+            )
+        elif any(item.get('status') == 'allocation_or_execution_error' for item in measured_attempts):
+            workload_selection_reason = 'largest_allocatable_tier_below_target'
+        else:
+            workload_selection_reason = 'maximum_configured_tier_below_target'
+
+        measured.update({
+            'success': True,
+            'command': command.decode('utf-8', errors='surrogateescape'),
+            'selected_workload_tier': int(measured_size),
+            'candidate_workload_tiers': sizes,
+            'calibration_operator_median_ns': calibration_ns,
+            'calibration_attempts': calibration_attempts,
+            'measurement_attempts': measured_attempts,
+            'calibration_selection_reason': selection_reason,
+            'workload_selection_reason': workload_selection_reason,
+            'target_kernel_duration_ns': int(target_ns),
+            'target_duration_met': bool(raw_latency_ns >= target_ns),
+            'estimated_output_bytes_per_item': int(output_length),
+            'estimated_payload_bytes_per_item': estimated_payload_bytes,
+            'delta_ns_per_word': mean_delta_ns / measured_size,
+            'delta_ns_per_input_byte': mean_delta_ns / (measured_size * word_length),
+            'estimated_payload_gbps': float(throughput_gbps),
+            'throughput_is_estimate': True,
+        })
+        return measured
+
+    def benchmark_individual_operators(self, rules: List[bytes], test_runs: int = 3) -> Dict[str, Dict[str, Any]]:
+        """Profile isolated operators with a fixed 1k reference and adaptive workloads.
+
+        Every operator/input-length cell keeps a statistically sampled 1,000-word
+        reference measurement for apples-to-apples heatmap comparisons. A second,
+        independent measurement adapts its workload to the requested device-event
+        duration; its signed delta is normalized to ns/word and ns/input-byte.
         """
         signatures = {}
         for raw_rule in rules:
@@ -1563,142 +2247,291 @@ class RulePerformanceTester:
                 if status != 'valid':
                     continue
                 for operator, args in parsed:
-                    single_command = operator + args
-                    signatures.setdefault(operator, set()).add(single_command)
+                    signatures.setdefault(operator, set()).add(operator + args)
             except (UnicodeDecodeError, TypeError, ValueError):
                 continue
-
         if not signatures:
             return {}
 
-        # Measure the empty-rule baseline with the same test corpus, work-item
-        # count, warm-up, iterations and OpenCL event START..END timing path.
-        print(f"{Colors.CYAN}Measuring no-op baseline (:) ...{Colors.END}")
-        baseline = self.test_single_rule_performance(b':', test_runs=test_runs)
-        baseline_seconds = None
-        if baseline.get('success'):
-            try:
-                candidate_baseline = float(baseline.get('gpu_kernel_time_seconds'))
-                if np.isfinite(candidate_baseline) and candidate_baseline > 0:
-                    baseline_seconds = candidate_baseline
-            except (TypeError, ValueError):
-                pass
-        if baseline_seconds is None:
-            print(f"{Colors.YELLOW}Could not measure no-op baseline; operator heatmap will fall back to raw event times and mark the baseline correction unavailable.{Colors.END}")
-        else:
-            print(f"{Colors.CYAN}No-op (:) empty-rule GPU kernel baseline: {baseline_seconds * 1_000_000.0:.3f} µs; subtracting it from isolated operator timings.{Colors.END}")
-
-        results = {}
-        # Keep the added profiling pass bounded even for very large rule files
-        # containing many argument variants of the same opcode.
-        max_variants_per_operator = 4
+        max_variants_per_operator = 16
         sampled_commands = {}
         for operator, command_set in signatures.items():
             ordered = sorted(command_set)
             if len(ordered) > max_variants_per_operator:
-                sample_indices = np.linspace(0, len(ordered) - 1, max_variants_per_operator, dtype=int)
-                ordered = [ordered[index] for index in sample_indices]
+                indices = np.linspace(0, len(ordered) - 1, max_variants_per_operator, dtype=int)
+                ordered = [ordered[index] for index in indices]
             sampled_commands[operator] = ordered
+
+        word_lengths = [8, 16, 32, 64]
+        results = {}
         total_variants = sum(len(commands) for commands in sampled_commands.values())
         completed = 0
+        workload_tiers = self._operator_workload_sizes()
+        min_samples = max(100, int(getattr(self, 'operator_min_samples', 100)))
+        max_samples = max(min_samples, int(getattr(self, 'operator_max_samples', 1000)))
+        warmup_count = max(10, min(1000, int(getattr(self, 'operator_warmup_launches', 50))))
+        reference_words = 1_000
+        timer_resolution = int(
+            getattr(getattr(self, 'device', None), 'profiling_timer_resolution', 0) or 0
+        )
+        self.operator_profile_config = {
+            'word_lengths_bytes': word_lengths,
+            'reference_workload_words': reference_words,
+            'reference_workload_is_fixed': True,
+            'reference_workload_samples': min_samples,
+            'reference_command_selection': 'middle sorted sampled argument variant for each operator family',
+            'workload_tiers': workload_tiers,
+            'target_kernel_duration_us': float(getattr(self, 'operator_target_kernel_us', 200.0)),
+            'minimum_paired_samples': min_samples,
+            'maximum_paired_samples': max_samples,
+            'warmup_launches_per_rule': warmup_count,
+            'measurement_order': 'alternating_paired_noop_and_operator_launches',
+            'normalization': {
+                'delta_ns_per_word': 'paired signed delta divided by selected work-items',
+                'delta_ns_per_input_byte': 'paired signed delta divided by selected work-items × input word length',
+            },
+            'profiling_timer_resolution_ns': timer_resolution,
+            'practical_timer_threshold_ns': max(1, timer_resolution * 10),
+            'memory_budget_fraction': 0.25,
+            'variant_cap_per_operator': max_variants_per_operator,
+        }
+
         for operator in sorted(sampled_commands):
-            variant_kernel_times = []
-            variant_signed_deltas = []
-            variant_measurements = []
-            variant_errors = []
-            for command in sampled_commands[operator]:
-                completed += 1
-                print(
-                    f"{Colors.CYAN}  Operator {operator!r}: starting variant "
-                    f"{completed}/{total_variants} ({command!r}){Colors.END}"
-                )
-                measured = self.test_single_rule_performance(command.encode('utf-8', errors='surrogateescape'), test_runs=test_runs)
-                if not measured.get('success'):
-                    error_message = measured.get('error', 'benchmark failed')
-                    variant_errors.append({'command': command, 'error': error_message})
-                    print(
-                        f"{Colors.YELLOW}  Operator {operator!r}: variant "
-                        f"{completed}/{total_variants} failed: {error_message}{Colors.END}"
-                    )
+            commands = sampled_commands[operator]
+            per_length_variants = {str(length): [] for length in word_lengths}
+            errors = []
+            reference_by_length = {}
+            # Use a representative argument variant for this operator family.
+            # This fixed-size reference is intentionally never scaled with VRAM.
+            reference_command = commands[len(commands) // 2].encode('utf-8', errors='surrogateescape')
+            reference_output_length_by_length = {}
+            print(
+                f"{Colors.CYAN}  Operator {operator!r}: fixed reference at "
+                f"{reference_words:,} words, then adaptive profiling across {word_lengths} B{Colors.END}"
+            )
+            for word_length in word_lengths:
+                output_length = self._operator_output_length(reference_command, word_length)
+                reference_output_length_by_length[str(word_length)] = int(output_length)
+                if reference_words not in workload_tiers:
+                    reference_by_length[str(word_length)] = {
+                        'success': False,
+                        'measurement_status': 'reference_unavailable',
+                        'reason': 'The device memory cap does not permit the fixed 1,000-word reference tier.',
+                    }
                     continue
-                raw_seconds = float(measured['gpu_kernel_time_seconds'])
-                kernel_time_us = raw_seconds * 1_000_000.0
-                variant_kernel_times.append(kernel_time_us)
-                variant_measurement = {
-                    'command': command,
-                    'raw_single_operator_kernel_us': kernel_time_us,
-                }
-                if baseline_seconds is not None:
-                    signed_delta_us = (raw_seconds - baseline_seconds) * 1_000_000.0
-                    variant_signed_deltas.append(signed_delta_us)
-                    variant_measurement['raw_minus_baseline_us'] = signed_delta_us
-                    # Keep per-variant signed deltas for diagnostics. The
-                    # heatmap aggregates raw variants first, then applies the
-                    # published max(0, mean(raw) - baseline) formula once.
-                    diagnostic_delta_us = max(0.0, signed_delta_us)
-                    diagnostic = (
-                        f", per-variant baseline-adjusted {diagnostic_delta_us:.3f} µs"
-                        + (" (at/below baseline)" if signed_delta_us < 0 else "")
+                result_capacity = int(getattr(self, 'max_result_len', 512))
+                if output_length + 1 >= result_capacity or output_length > 512:
+                    reference_by_length[str(word_length)] = {
+                        'success': False,
+                        'measurement_status': 'skipped_output_limit',
+                        'reason': 'Representative operator output does not fit the Aether result buffer.',
+                    }
+                    continue
+                try:
+                    reference_measurement = self._measure_operator_workload(
+                        reference_command, word_length, reference_words,
+                        warmup_count=warmup_count,
+                        initial_samples=min_samples,
+                        max_samples=max_samples,
+                        adaptive=True,
                     )
+                    reference_by_length[str(word_length)] = reference_measurement
+                    if reference_measurement.get('success'):
+                        print(
+                            f"{Colors.CYAN}    fixed 1k / {word_length:>2} B: "
+                            f"{self._format_operator_duration_ns(reference_measurement['operator']['median_ns'])} raw, "
+                            f"{self._format_operator_duration_ns(reference_measurement['paired_delta']['mean_ns'])} Δ, "
+                            f"{reference_measurement.get('sample_count', 0)} samples, "
+                            f"{reference_measurement.get('measurement_status', 'unknown')}{Colors.END}"
+                        )
+                except Exception as exc:
+                    reference_by_length[str(word_length)] = {
+                        'success': False,
+                        'measurement_status': 'reference_error',
+                        'reason': str(exc),
+                    }
+
+            for command in commands:
+                completed += 1
+                command_bytes = command.encode('utf-8', errors='surrogateescape')
+                print(
+                    f"{Colors.CYAN}  Operator {operator!r}: profiling variant "
+                    f"{completed}/{total_variants} ({command!r}) across word lengths {word_lengths}{Colors.END}"
+                )
+                for word_length in word_lengths:
+                    try:
+                        measurement = self._benchmark_operator_signature(command_bytes, word_length)
+                    except Exception as exc:
+                        measurement = {
+                            'success': False,
+                            'measurement_status': 'benchmark_error',
+                            'word_length_bytes': word_length,
+                            'reason': str(exc),
+                        }
+                    if measurement.get('success'):
+                        per_length_variants[str(word_length)].append(measurement)
+                        print(
+                            f"{Colors.CYAN}    {word_length:>2} B: "
+                            f"adaptive {measurement.get('selected_workload_tier', 0):,} words, "
+                            f"{self._format_operator_duration_ns(measurement['operator']['median_ns'])} raw, "
+                            f"{self._format_operator_duration_ns(measurement['paired_delta']['mean_ns'])} Δ, "
+                            f"{measurement.get('delta_ns_per_word', 0.0):+.4f} ns/word, "
+                            f"{measurement.get('delta_ns_per_input_byte', 0.0):+.5f} ns/input-byte, "
+                            f"{measurement.get('sample_count', 0)} samples, "
+                            f"{measurement.get('measurement_status', 'unknown')}, "
+                            f"{measurement.get('workload_selection_reason', 'selection unknown')}{Colors.END}"
+                        )
+                    else:
+                        errors.append({
+                            'command': command,
+                            'word_length_bytes': word_length,
+                            'reason': measurement.get('reason', 'measurement skipped'),
+                            'status': measurement.get('measurement_status'),
+                        })
+
+            by_word_length = {}
+            for word_length in word_lengths:
+                variants = per_length_variants[str(word_length)]
+                reference_measurement = reference_by_length.get(str(word_length), {})
+                if not variants and not reference_measurement.get('success'):
+                    by_word_length[str(word_length)] = {
+                        'measurement_status': 'not_measured',
+                        'adaptive_measurement_status': 'not_measured',
+                        'fixed_reference_workload_words': reference_words,
+                        'measurement_count': 0,
+                        'reference_measurement': reference_measurement,
+                    }
+                    continue
+
+                adaptive_raw_values = [float(item['operator']['median_ns']) for item in variants]
+                adaptive_delta_values = [float(item['paired_delta']['mean_ns']) for item in variants]
+                adaptive_delta_per_word = [float(item['delta_ns_per_word']) for item in variants]
+                adaptive_delta_per_byte = [float(item['delta_ns_per_input_byte']) for item in variants]
+                adaptive_throughput = [float(item['estimated_payload_gbps']) for item in variants]
+                adaptive_workloads = [
+                    int(item.get('selected_workload_tier', item.get('work_items', 1)))
+                    for item in variants
+                ]
+                adaptive_statuses = [item['measurement_status'] for item in variants]
+
+                if reference_measurement.get('success'):
+                    reference_raw = float(reference_measurement['operator']['median_ns'])
+                    reference_baseline = float(reference_measurement['baseline']['median_ns'])
+                    reference_delta = float(reference_measurement['paired_delta']['mean_ns'])
+                    reference_ci_low = float(reference_measurement['paired_delta']['ci95_low_ns'])
+                    reference_ci_high = float(reference_measurement['paired_delta']['ci95_high_ns'])
+                    reference_status = reference_measurement['measurement_status']
+                    reference_sample_count = int(reference_measurement.get('sample_count', 0))
+                    reference_delta_median = float(reference_measurement['paired_delta']['median_ns'])
                 else:
-                    diagnostic = ", no-op-adjusted value unavailable"
-                    variant_measurement['raw_minus_baseline_us'] = None
-                variant_measurements.append(variant_measurement)
-                print(f"{Colors.CYAN}  Operator {operator!r}: variant {completed}/{total_variants}, "
-                      f"GPU kernel time {kernel_time_us:.3f} µs{diagnostic}{Colors.END}")
-            if variant_kernel_times:
-                mean_raw_kernel_time_us = float(np.mean(variant_kernel_times))
-                baseline_adjustment_applied = baseline_seconds is not None and bool(variant_kernel_times)
-                mean_signed_delta_us = (
-                    mean_raw_kernel_time_us - baseline_seconds * 1_000_000.0
-                    if baseline_adjustment_applied else None
-                )
-                # Match the heatmap's displayed formula exactly: aggregate the
-                # raw argument-variant timings first, then subtract the shared
-                # no-op baseline and clamp once at the operator level.
-                mean_adjusted_kernel_time_us = (
-                    max(0.0, mean_signed_delta_us)
-                    if baseline_adjustment_applied else mean_raw_kernel_time_us
-                )
-                results[operator] = {
-                    # Heatmap primary value: incremental device-side time above
-                    # the empty-rule baseline (or raw fallback if unavailable).
-                    'gpu_kernel_time_us': mean_adjusted_kernel_time_us,
-                    'baseline_adjusted_kernel_time_us': (
-                        mean_adjusted_kernel_time_us if baseline_adjustment_applied else None
-                    ),
-                    'incremental_cost_us': (
-                        mean_adjusted_kernel_time_us if baseline_adjustment_applied else None
-                    ),
-                    'raw_single_operator_kernel_us': mean_raw_kernel_time_us,
-                    'raw_minus_baseline_us': mean_signed_delta_us,
-                    'baseline_noop_kernel_us': (
-                        baseline_seconds * 1_000_000.0
-                        if baseline_seconds is not None else None
-                    ),
-                    'baseline_adjustment_applied': baseline_adjustment_applied,
-                    'baseline_clipped_variants': sum(delta < 0 for delta in variant_signed_deltas),
-                    'variants_tested': len(variant_kernel_times),
-                    'sampled_variants': len(sampled_commands[operator]),
-                    'sampled_commands': list(sampled_commands[operator]),
-                    'variant_measurements': variant_measurements,
-                    'variant_count': len(signatures[operator]),
-                    'errors': variant_errors,
-                    'measurement': (
-                        'max(0, mean(single_operator_gpu_kernel_event_time) - noop_gpu_kernel_event_time)'
-                        if baseline_adjustment_applied else
-                        'mean(single_operator_gpu_kernel_time_from_opencl_event_start_end; raw_fallback_no_baseline)'
-                    ),
-                    'raw_measurement': 'mean(single_operator_gpu_kernel_time_from_opencl_event_start_end)',
-                    'variant_aggregation': 'arithmetic_mean_of_successfully_measured_raw_variant_times_before_baseline_subtraction',
-                    'baseline_adjustment': (
-                        'max(0, mean(raw single-operator OpenCL event START..END) - no-op (:) OpenCL event START..END)'
-                        if baseline_adjustment_applied else None
-                    ),
+                    # If 1k cannot be allocated, retain adaptive values but make
+                    # the loss of the fixed reference explicit in the report.
+                    reference_raw = None
+                    reference_baseline = None
+                    reference_delta = None
+                    reference_ci_low = None
+                    reference_ci_high = None
+                    reference_status = reference_measurement.get('measurement_status', 'reference_unavailable')
+                    reference_sample_count = 0
+                    reference_delta_median = None
+
+                significant_signs = {
+                    status for status in adaptive_statuses
+                    if status in {'measurable', 'negative_delta'}
                 }
+                if adaptive_statuses and len(set(adaptive_statuses)) == 1:
+                    adaptive_status = adaptive_statuses[0]
+                elif len(significant_signs) > 1:
+                    adaptive_status = 'mixed_sign'
+                elif 'uncertain' in adaptive_statuses:
+                    adaptive_status = 'uncertain'
+                elif 'not_significant' in adaptive_statuses:
+                    adaptive_status = 'not_significant'
+                elif 'below_timer_resolution' in adaptive_statuses:
+                    adaptive_status = 'below_timer_resolution'
+                elif significant_signs == {'negative_delta'}:
+                    adaptive_status = 'negative_delta'
+                elif significant_signs == {'measurable'}:
+                    adaptive_status = 'measurable'
+                elif adaptive_statuses:
+                    adaptive_status = 'not_significant'
+                else:
+                    adaptive_status = 'not_measured'
+
+                variant_measurements = variants
+                by_word_length[str(word_length)] = {
+                    # Comparable heatmap columns always use the exact 1k-word reference.
+                    'median_raw_kernel_ns': reference_raw,
+                    'mean_raw_kernel_ns': reference_raw,
+                    'mean_baseline_kernel_ns': reference_baseline,
+                    'mean_delta_ns': reference_delta,
+                    'median_delta_ns': reference_delta_median,
+                    'delta_ci95_low_ns': reference_ci_low,
+                    'delta_ci95_high_ns': reference_ci_high,
+                    'measurement_status': reference_status,
+                    'fixed_reference_workload_words': reference_words,
+                    'reference_sample_count': reference_sample_count,
+                    'reference_measurement': reference_measurement,
+                    # Workload-adaptive metrics are kept separate and normalized.
+                    'adaptive_median_raw_kernel_ns': float(np.median(adaptive_raw_values)) if adaptive_raw_values else None,
+                    'adaptive_mean_delta_ns': float(np.mean(adaptive_delta_values)) if adaptive_delta_values else None,
+                    'mean_delta_ns_per_word': float(np.mean(adaptive_delta_per_word)) if adaptive_delta_per_word else None,
+                    'median_delta_ns_per_word': float(np.median(adaptive_delta_per_word)) if adaptive_delta_per_word else None,
+                    'mean_delta_ns_per_input_byte': float(np.mean(adaptive_delta_per_byte)) if adaptive_delta_per_byte else None,
+                    'median_delta_ns_per_input_byte': float(np.median(adaptive_delta_per_byte)) if adaptive_delta_per_byte else None,
+                    'estimated_payload_gbps': float(np.mean(adaptive_throughput)) if adaptive_throughput else None,
+                    'estimated_payload_bytes_per_item': float(np.mean([item['estimated_payload_bytes_per_item'] for item in variants])) if variants else None,
+                    'work_items': int(round(float(np.median(adaptive_workloads)))) if adaptive_workloads else None,
+                    'work_items_min': int(min(adaptive_workloads)) if adaptive_workloads else None,
+                    'work_items_max': int(max(adaptive_workloads)) if adaptive_workloads else None,
+                    'adaptive_workload_tiers_used': sorted(set(adaptive_workloads)),
+                    'sample_count': int(sum(item['sample_count'] for item in variants)) if variants else reference_sample_count,
+                    'measurement_count': len(variants),
+                    'adaptive_measurement_status': adaptive_status,
+                    'adaptive_status_counts': {status: adaptive_statuses.count(status) for status in sorted(set(adaptive_statuses))},
+                    'variant_measurements': variant_measurements,
+                    'noise_threshold_ns': max(1, timer_resolution * 10),
+                    'reference_command': reference_command.decode('utf-8', errors='surrogateescape'),
+                    'reference_estimated_output_bytes_per_item': reference_output_length_by_length[str(word_length)],
+                }
+
+            reference = by_word_length['16']
+            results[operator] = {
+                'by_word_length': by_word_length,
+                'sampled_commands': list(sampled_commands[operator]),
+                'variant_count': len(signatures[operator]),
+                'sampled_variant_count': len(commands),
+                'errors': errors,
+                'gpu_kernel_time_us': (
+                    float(reference['mean_delta_ns']) / 1_000.0
+                    if reference.get('mean_delta_ns') is not None else None
+                ),
+                'incremental_cost_us': (
+                    float(reference['mean_delta_ns']) / 1_000.0
+                    if reference.get('mean_delta_ns') is not None else None
+                ),
+                'raw_single_operator_kernel_us': (
+                    float(reference['median_raw_kernel_ns']) / 1_000.0
+                    if reference.get('median_raw_kernel_ns') is not None else None
+                ),
+                'baseline_noop_kernel_us': (
+                    float(reference['mean_baseline_kernel_ns']) / 1_000.0
+                    if reference.get('mean_baseline_kernel_ns') is not None else None
+                ),
+                'raw_minus_baseline_us': (
+                    float(reference['mean_delta_ns']) / 1_000.0
+                    if reference.get('mean_delta_ns') is not None else None
+                ),
+                'baseline_adjustment_applied': bool(reference.get('reference_sample_count')),
+                'measurement': 'fixed-1k paired signed delta for comparable heatmaps; adaptive measurements normalized by word/byte',
+                'raw_measurement': 'median OpenCL event START..END, nanoseconds',
+                'reference_word_length_bytes': 16,
+                'reference_workload_words': reference_words,
+            }
+
         return results
 
-    def test_rule_file_performance(self, rule_file_path: str, test_runs: int = 3, max_test_rules: int = 1000, output_basename: str = None) -> List[Tuple[str, Dict[str, Any]]]:
+    def test_rule_file_performance(self, rule_file_path: str, test_runs: int = 3, max_test_rules: int = 1000, output_basename: str = None, profile_operators: bool = False) -> List[Tuple[str, Dict[str, Any]]]:
         print(f"\n{Colors.BOLD}{Colors.CYAN}{'='*60}{Colors.END}")
         print(f"{Colors.BOLD}{Colors.CYAN}Testing rule file: {rule_file_path}{Colors.END}")
         print(f"{Colors.BOLD}{Colors.CYAN}{'='*60}{Colors.END}")
@@ -1713,18 +2546,37 @@ class RulePerformanceTester:
         if not rules:
             print(f"{Colors.RED}No Aether-benchmarkable Hashcat rules found in {rule_file_path}{Colors.END}")
             return []
-        operator_performance = self.benchmark_individual_operators(rules, test_runs=test_runs)
+        operator_performance = {}
+        if profile_operators:
+            print(f"{Colors.CYAN}Optional isolated operator profiling enabled; profiling individual commands...{Colors.END}")
+            operator_performance = self.benchmark_individual_operators(rules, test_runs=test_runs)
+        else:
+            print(f"{Colors.CYAN}Optional isolated operator profiling skipped.{Colors.END}")
         if self.output_dir and operator_performance:
             operator_report_path = os.path.join(self.output_dir, f"{base_name}_operator_costs.json")
             with open(operator_report_path, 'w', encoding='utf-8') as operator_report:
                 first_operator = next(iter(operator_performance.values()))
                 json.dump({
-                    'measurement': 'no-op-adjusted isolated one-command operator kernel time',
-                    'time_unit': 'microseconds',
-                    'baseline_noop_kernel_us': first_operator.get('baseline_noop_kernel_us'),
-                    'baseline_role': 'empty-rule (:) device-side kernel baseline subtracted from the mean raw operator event duration; not host/API launch overhead',
-                    'baseline_adjustment': 'max(0, mean(raw single-operator OpenCL event START..END) - no-op (:) OpenCL event START..END)',
-                    'heatmap_metric': 'max(0, raw_single_operator_kernel_us - baseline_noop_kernel_us); raw_single_operator_kernel_us stores the mean across sampled variants',
+                    'schema_version': 3,
+                    'measurement': 'fixed-1k reference plus adaptive isolated one-command operator profiling across input word lengths',
+                    'time_unit': 'nanoseconds',
+                    'display_time_unit': 'automatic (ns, µs, ms)',
+                    'reference_word_length_bytes': 16,
+                    'reference_workload_words': 1_000,
+                    'profiling_config': getattr(self, 'operator_profile_config', {}),
+                    'baseline_role': 'fixed 1,000-word reference for comparable heatmap latency/delta, plus paired empty-rule (:) event at each adaptive workload; device-side only, not host/API enqueue overhead',
+                    'baseline_adjustment': 'signed mean(operator OpenCL event START..END - paired no-op event START..END); negative values are retained for diagnosis, but are never interpreted as negative execution time or negative work',
+                    'delta_interpretation': 'Δ = operator event time − paired no-op event time. Positive Δ indicates additional measured device time. Negative Δ means the operator event measured faster than its paired no-op; this is a signed baseline/timing observation, not a negative physical cost. Check status and 95% CI before ranking.',
+                    'measurement_confidence': '95% normal-approximation confidence interval over paired event deltas. Statuses: measurable (CI entirely above zero and precision targets met), negative_delta (CI entirely below zero and precision targets met; diagnostic only), mixed_sign (significant positive and negative variants), not_significant (CI overlaps zero), below_timer_resolution (effect within practical timer threshold), uncertain (variation/CI width remains high).',
+                    'heatmaps': {
+                        'classic_2_9_2': f'{base_name}_heatmap.png',
+                        'latency': f'{base_name}_operator_latency_heatmap.png',
+                        'incremental_cost': f'{base_name}_operator_incremental_heatmap.png',
+                        'normalized_cost': f'{base_name}_operator_normalized_heatmap.png',
+                        'estimated_payload_throughput': f'{base_name}_operator_throughput_heatmap.png',
+                    },
+                    'normalization_note': 'Adaptive signed delta is additionally normalized to ns/word and ns/input-byte. Fixed 1,000-word reference metrics remain available for direct cross-length comparisons.',
+                    'throughput_note': 'Estimated logical input+output payload rate; content-dependent filters may emit less. This is not a device DRAM bandwidth counter.',
                     'operators': operator_performance,
                 }, operator_report, indent=2, ensure_ascii=False)
             print(f"{Colors.GREEN}Individual operator GPU-kernel-time report saved: {operator_report_path}{Colors.END}")
@@ -2046,7 +2898,13 @@ def main():
     parser.add_argument('--output', '-o', default='./benchmark_results', help='Output directory for results')
     parser.add_argument('--iterations', '-i', type=int, default=50, help='Number of test iterations per rule')
     parser.add_argument('--test-runs', type=int, default=3, help='Number of test runs per rule for statistical accuracy')
-    parser.add_argument('--max-words', type=int, default=1000, help='Exact number of test words/work-items per rule in either corpus mode')
+    parser.add_argument('--max-words', type=int, default=1000, help='Exact number of test words/work-items per full-rule benchmark (default baseline: 1,000)')
+    parser.add_argument('--profile-operators', action='store_true', help='Run optional isolated per-operator profiling and generate operator heatmaps')
+    parser.add_argument('--operator-target-us', type=float, default=200.0, help='Target minimum device-side event duration for isolated operator profiling')
+    parser.add_argument('--operator-min-samples', type=int, default=100, help='Minimum paired operator/no-op profiling samples per point (minimum 100)')
+    parser.add_argument('--operator-max-samples', type=int, default=1000, help='Maximum paired profiling samples when confidence/variation requires more (maximum 1000)')
+    parser.add_argument('--operator-warmup-launches', type=int, default=50, help='Warm-up GPU kernel launches before isolated operator timing (10–1000)')
+    parser.add_argument('--operator-max-words', type=int, default=1000000, help='Maximum work-items used by adaptive isolated operator profiling')
     parser.add_argument('--max-test-rules', type=int, default=1000, help='Maximum number of rules to test')
     parser.add_argument('--optimize', action='store_true', help='Create optimized rule set after benchmarking')
     parser.add_argument('--max-optimize-rules', type=int, default=500, help='Maximum rules for optimized set')
@@ -2089,6 +2947,12 @@ def main():
         tester = RulePerformanceTester(platform_index=args.platform, device_index=args.device)
         tester.output_dir = args.output
         tester.iterations = args.iterations
+        tester.profile_operators = bool(args.profile_operators)
+        tester.operator_target_kernel_us = max(1.0, args.operator_target_us)
+        tester.operator_min_samples = max(100, min(1000, args.operator_min_samples))
+        tester.operator_max_samples = max(tester.operator_min_samples, min(1000, args.operator_max_samples))
+        tester.operator_max_words = max(1, min(1000000, args.operator_max_words))
+        tester.operator_warmup_launches = max(10, min(1000, args.operator_warmup_launches))
         tester.default_export_rule_count = args.max_optimize_rules
         if args.visualize: tester.setup_visualization(viz_output)
         tester.setup_test_data(
@@ -2100,6 +2964,10 @@ def main():
         print(f"  {Colors.WHITE}Test runs per rule:{Colors.END} {Colors.YELLOW}{args.test_runs}{Colors.END}")
         print(f"  {Colors.WHITE}Max test rules:{Colors.END} {Colors.YELLOW}{args.max_test_rules}{Colors.END}")
         print(f"  {Colors.WHITE}Max words:{Colors.END} {Colors.YELLOW}{args.max_words}{Colors.END}")
+        if tester.profile_operators:
+            print(f"  {Colors.WHITE}Optional operator profiling:{Colors.END} {Colors.GREEN}ON{Colors.END} · {Colors.YELLOW}{tester.operator_min_samples}–{tester.operator_max_samples} paired samples, {tester.operator_warmup_launches} warm-up launches, target {tester.operator_target_kernel_us:g} µs, max {tester.operator_max_words:,} work-items{Colors.END}")
+        else:
+            print(f"  {Colors.WHITE}Optional operator profiling:{Colors.END} {Colors.YELLOW}OFF{Colors.END} (standard rule benchmark only){Colors.END}")
         print(f"  {Colors.WHITE}Test words loaded:{Colors.END} {Colors.YELLOW}{len(tester.test_words):,}{Colors.END}")
         corpus_label = "Identical (seed dictionary repeated)" if args.identical_dicts else "Diverse (length-preserving variants)"
         print(f"  {Colors.WHITE}Dictionary mode:{Colors.END} {Colors.MAGENTA}{corpus_label}{Colors.END}")
@@ -2112,7 +2980,8 @@ def main():
     for rule_file in rule_files:
         base_name = output_names_by_path.get(os.path.abspath(rule_file), os.path.splitext(os.path.basename(rule_file))[0])
         rule_performance = tester.test_rule_file_performance(
-            rule_file, test_runs=args.test_runs, max_test_rules=args.max_test_rules, output_basename=base_name
+            rule_file, test_runs=args.test_runs, max_test_rules=args.max_test_rules, output_basename=base_name,
+            profile_operators=args.profile_operators
         )
         if rule_performance:
             sorted_rules_file = os.path.join(args.output, f"{base_name}_sorted.rule")

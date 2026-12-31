@@ -2126,9 +2126,12 @@ body{
   transform:translateY(-1px);
 }
 .aether-chart-thumb img{
+  display:block;
+  max-width:100%;
   width:100%;
-  aspect-ratio:1/1;
+  height:auto;
   object-fit:contain;
+  margin:0 auto;
   border-radius:6px;
   background:#fff;
 }
@@ -2482,7 +2485,6 @@ body{
 .tool-history-run-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:7px 12px;padding:8px 10px;border-top:1px solid #202c39;}
 .tool-history-run-copy{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:3px;}
 .tool-history-run-copy>small{max-width:100%;color:#728196;font:7px var(--mono);overflow-wrap:anywhere;word-break:break-word;}
-.tool-history-run-copy>.tool-history-artifact-path{color:#9aa8b8;}
 .tool-history-run-link{min-width:0;padding:0;border:0;background:none;color:#c6d2dd;font:8px var(--mono);text-align:left;overflow-wrap:anywhere;cursor:pointer;}
 .tool-history-run-link:hover{color:#d8f5bc;text-decoration:underline;}
 .tool-history-run-row>small{color:#728196;font:7px var(--mono);white-space:nowrap;}
@@ -2502,7 +2504,7 @@ body{
 .tool-history-artifact-row{display:flex;align-items:center;gap:9px;min-width:0;padding:8px 9px;border:1px solid #293441;border-radius:7px;background:#0e151e;}
 .tool-history-artifact-row>.output-meta{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px;}
 .tool-history-artifact-row>.output-meta>b{color:#c9d4df;font:600 8px var(--mono);overflow-wrap:anywhere;}
-.tool-history-artifact-row>.output-meta>small{color:#78889a;font:7px var(--mono);}.tool-history-artifact-row>.output-meta>.tool-history-artifact-path{color:#9aa8b8;overflow-wrap:anywhere;word-break:break-word;}
+.tool-history-artifact-row>.output-meta>small{color:#78889a;font:7px var(--mono);}
 .tool-history-artifact-actions{display:flex;align-items:center;gap:6px;flex:none;}
 .tool-history-artifact-actions .secondary-button{padding:6px 8px;border:1px solid #354151;border-radius:6px;background:#18212c;color:#bac6d3;font-size:8px;text-decoration:none;}
 .tool-history-artifact-actions .secondary-button:hover{border-color:#697c60;color:#e5eedc;}
@@ -2780,3 +2782,25 @@ body{
 
 /* Rule-count indicators are rendered inside the numeric limit fields. The editable limit remains unchanged. */
 .rule-count-field input{padding-right:112px!important;font-variant-numeric:tabular-nums}.rule-count-indicator{position:absolute;right:24px;top:10px;max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#91a17e;font:8px var(--mono);font-weight:500;pointer-events:none}.rule-count-indicator:empty{display:none}.rule-count-field:has(.rule-count-indicator:empty) input{padding-right:10px!important}
+
+
+/* Aether v2.9.3 adaptive operator-profiler controls and intrinsic-size chart previews. */
+.aether-operator-profile-config{margin:16px 0 17px;padding:14px;border:1px solid #35443a;border-radius:10px;background:linear-gradient(145deg,#141e1a,#111720);}
+.aether-operator-profile-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:13px;}
+.aether-operator-profile-heading b,.aether-operator-profile-heading small{display:block;}
+.aether-operator-profile-heading b{font-size:11px;color:#dce8d4;}
+.aether-operator-profile-heading small{margin-top:4px;font-size:9px;color:#869582;}
+.aether-profile-tag{flex:none;padding:5px 7px;border:1px solid #42563a;border-radius:5px;color:#b8d99a;font:8px var(--mono);letter-spacing:.07em;}
+.aether-operator-profile-note{margin:12px 0 0;padding-top:10px;border-top:1px solid #29352d;color:#91a08e;font-size:9px;line-height:1.55;}
+.aether-operator-profile-note b{color:#c7d9bb;}
+.aether-chart-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));align-items:start;grid-auto-rows:auto;}
+.aether-chart-thumb--wide{grid-column:span 2;}
+.aether-chart-thumb--portrait{grid-column:span 1;}
+@media(max-width:850px){.aether-chart-thumb--wide{grid-column:span 1;}}
+@media(max-width:650px){.aether-operator-profile-heading{flex-direction:column}.aether-profile-tag{align-self:flex-start}.aether-chart-grid{grid-template-columns:repeat(auto-fill,minmax(145px,1fr));}}
+
+/* Aether optional isolated-operator profiling and descriptive chart cards. */
+.aether-operator-profile-toggle{margin-top:14px;padding:13px 14px;border:1px solid #35443a;border-radius:9px;background:#121b17;}
+.aether-chart-description{display:block;width:100%;color:#9aa8a0;font-size:9px;line-height:1.45;margin-top:5px;text-align:left;}
+.aether-chart-thumb{height:auto;align-content:start;}
+.aether-chart-thumb small{display:block;text-align:left;}

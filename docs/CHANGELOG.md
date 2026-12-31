@@ -1,5 +1,50 @@
 # Changelog
 
+## 2.9.3 — 2026-12-31
+
+### Aether chart sizing and saved-run path cleanup
+
+- Size Aether gallery previews from each PNG's intrinsic width and height instead of forcing all chart types into a shared square or 16:9 frame; wider charts receive more gallery columns while portrait charts retain their natural proportions.
+- Preserve each chart's descriptive caption in the gallery card so the title, explanation and preview are shown together.
+- Stop persisting absolute input paths in new run-history and dataset manifests, omit absolute artifact paths from run-history API results, and remove path rows from saved-run history/details while retaining safe relative artifact identifiers for preview and download actions.
+- Sanitize legacy saved-run manifests in place when they are read, removing previously persisted input filepaths without changing dataset fingerprints or artifact routing.
+
+
+### Optional Aether isolated-operator profiling and classic heatmap compatibility
+
+- Make isolated operator profiling an explicit optional operation, disabled by default, available as an Aether UI toggle and the `--profile-operators` CLI flag.
+- Keep regular full-rule benchmarking and the 1,000-word baseline independent from the longer isolated-operator sweep.
+- Preserve the compact RULEOPS 2.9.2-style operator grid heatmap alongside the four analytical operator heatmaps.
+- Add explanatory captions and accessible descriptions for each generated chart in the Aether gallery.
+
+### Aether signed-delta interpretation and chart annotations
+
+- Classify a statistically resolved delta whose 95% confidence interval is entirely below zero as `negative_delta`, not `measurable`; explain that it means the operator event was observed faster than the paired no-op, not that the operator has negative execution cost.
+- Aggregate mixtures of statistically significant positive and negative variants as `mixed_sign` rather than silently reporting them as measurable.
+- Preserve signed values in JSON and charts while documenting that negative deltas are diagnostic baseline/timing observations and must not be interpreted as negative work or negative bandwidth.
+- Add on-image explanations to the classic RULEOPS 2.9.2 heatmap and all four analytical heatmaps, including the Δ formula, positive/negative interpretation, status key, fixed/adaptive workload semantics and payload-throughput limitations.
+- Clarify Aether gallery descriptions so users can interpret negative deltas and distinguish estimated logical payload throughput from physical VRAM/DRAM bandwidth.
+
+### Aether operator profiling accuracy and adaptive heatmaps
+
+- Preserve the standard 1,000-word Aether full-rule benchmark as the default baseline and add 1,000 words as the first isolated-operator profiling workload tier.
+- Add adaptive operator profiling across 1,000, 25,000, 100,000, 500,000 and up to 1,000,000 work-items, bounded by the device-reported VRAM and maximum-allocation limits.
+- Warm up each operator, collect at least 100 paired operator/no-op OpenCL event samples, alternate measurement order, and increase sampling up to 1,000 pairs when the confidence interval or variability requires it.
+- Report kernel event latency in nanoseconds and display nanoseconds, microseconds or milliseconds automatically according to magnitude. Retain raw latency, paired signed delta, P10/P90/P95, standard deviation, coefficient of variation and a 95% confidence interval.
+- Add 8-, 16-, 32- and 64-byte input-word profiles and keep sampled operator variants individually available in the JSON report.
+- Generate operator-latency, signed incremental-cost and estimated input/output-payload-throughput heatmaps. Preserve negative deltas; distinguish statistical non-significance from timer-resolution limits rather than clipping values to zero.
+- Label payload throughput as an estimate, not as a hardware DRAM-bandwidth counter.
+- Expose adaptive operator-profiling controls in the Aether UI (target event duration, minimum/maximum paired samples, warm-up launches and maximum profiling words) and pass them through the web API to the Aether CLI.
+- Keep the full-rule benchmark at its 1,000-word default baseline while the isolated operator profiler independently scales from the 1,000-word reference tier.
+- Group the four operator heatmaps with each rule-file dashboard in the Aether results gallery, with wide previews for latency, signed incremental cost, normalized cost and estimated payload throughput.
+- Refine operator profiling after early RTX results: run a statistically sampled fixed 1,000-word reference for every operator/input-length cell, separate from the adaptive workload used for long-duration measurements.
+- Re-check selected adaptive workload tiers after full sampling and advance to the next tier when the measured event still misses the target; record calibration failures, chosen tier and selection reason.
+- Normalize adaptive signed cost to ns/word and ns/input-byte, add a fourth normalized-cost heatmap, and retain the actual selected work-item range in each report cell.
+- Split `not_significant`, `below_timer_resolution`, `uncertain` and `measurable` statuses instead of combining statistical overlap with timer-resolution limits.
+- Keep negative deltas, report status reasons and sample-cap state, and update the Aether results gallery and benchmark documentation for the fourth operator heatmap.
+- Update Aether UI descriptions and cache-busting keys for the v2.9.3 profiler interface.
+- Bump the project version, health endpoint, UI badges, startup banner and static cache-busting keys to 2.9.3.
+
 ## 2.9.2 — 2026-12-21
 
 ### Concentrator Combo, CELF and live diagnostics

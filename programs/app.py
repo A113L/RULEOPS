@@ -2149,7 +2149,7 @@ def _validated_run_history_manifest(manifest: object, expected_run_id: str | Non
 
 
 def _rewrite_saved_manifest_without_input_filepaths(
-    path: Path, raw_manifest: dict, expected_signature: tuple | None = None,
+    path: Path, raw_manifest: dict, expected_signature=None,
 ) -> None:
     """Remove legacy absolute input paths from persisted run metadata, best-effort."""
     raw_inputs = raw_manifest.get("inputs")

@@ -198,7 +198,7 @@ def test_interactive_operator_table_keeps_semantics_ci_and_workload_reason(tmp_p
     assert payload_match
     payload = json.loads(payload_match.group(1))
     row = payload["operator_rows"][0]
-    assert row["description"] == "overwrite position 7 with character 'e'"
+    assert row["description"] == "overwrite byte position 7 with character 'e'"
     assert row["ci95_low_ns"] == 200.0 and row["ci95_high_ns"] == 410.0
     assert row["selection_reason"] == "fixed reference workload"
     assert "95% CI (Δ)" in html and "ns/input-byte" in html and "Workload selection" in html

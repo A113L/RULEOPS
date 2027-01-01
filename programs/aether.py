@@ -1328,13 +1328,8 @@ class VisualizationEngine:
                         'STATUS LEGEND  OK: resolved +Δ · NEG: faster than no-op · MIX: variant signs differ · NS: not significant · TR: timer threshold · UNC: uncertain · '
                         + missing_data_legend + ' Diagnostic only for this raw metric.'
                     )
-                semantics_note = (
-                    'OPCODE DESCRIPTIONS follow Hashcat rules.txt. Aether kernel parity still needs a separate fix/retest for L/R, ./,, e and E; '
-                    'their current Aether handlers do not fully match the documented Hashcat transforms.'
-                )
                 fig.text(0.5, 0.074, note, ha='center', va='bottom', fontsize=7.2, wrap=True)
                 fig.text(0.5, 0.039, status_legend, ha='center', va='bottom', fontsize=6.6, wrap=True)
-                fig.text(0.5, 0.008, semantics_note, ha='center', va='bottom', fontsize=6.2, wrap=True, color='#7a2020')
                 fig.subplots_adjust(left=0.36, right=0.95, top=0.92, bottom=0.24)
                 output_path = os.path.join(self.output_dir, output_name)
                 fig.savefig(output_path, dpi=300, bbox_inches='tight', pad_inches=0.05)

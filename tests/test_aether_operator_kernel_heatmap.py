@@ -595,7 +595,6 @@ def test_heatmaps_generate_latency_signed_delta_and_payload_throughput():
     assert any("not negative work" in note for note in captured["notes"])
     assert any("2nd–98th percentile" in note for note in captured["notes"])
     assert any("not a physical VRAM/DRAM counter" in note for note in captured["notes"])
-    assert any("OPCODE DESCRIPTIONS follow Hashcat rules.txt" in note for note in captured["notes"])
     assert any("Classic RULEOPS 2.9.2 grid layout" in text for text in captured["texts"])
 
 

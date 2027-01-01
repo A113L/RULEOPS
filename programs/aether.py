@@ -1172,11 +1172,45 @@ class VisualizationEngine:
                             )
                             annotations[row_index][col] = f'{col_count} operators\nno resolved effect\nfull detail in JSON/HTML'
                         continue
+                    # Short status codes shown in every cell. This set covers
+                    # both "we measured a value, here's its confidence"
+                    # statuses (NS/TR/UNC/NEG/MIX/OK) and "we could not
+                    # produce a number at all at this word length" statuses
+                    # (N/M, REF, LIM, ERR). Previously only the first group
+                    # was rendered; a cell whose value was NaN (no number to
+                    # show) was left completely blank with no explanation,
+                    # which is indistinguishable from a rendering glitch.
+                    # Every cell now gets a status label, so a blank cell
+                    # should never appear on any of these heatmaps.
+                    status_codes = {
+                        'not_significant': ('NS', 'not significant'),
+                        'below_timer_resolution': ('TR', 'below timer resolution'),
+                        'uncertain': ('UNC', 'uncertain'),
+                        'negative_delta': ('NEG', 'faster than no-op'),
+                        'mixed_sign': ('MIX', 'variant signs differ'),
+                        'measurable': ('OK', 'resolved'),
+                        'not_measured': ('N/M', 'not measured at this length'),
+                        'reference_unavailable': ('REF', 'no-op reference unavailable'),
+                        'reference_error': ('REF', 'no-op reference failed'),
+                        'skipped_output_limit': ('LIM', 'output exceeds result buffer'),
+                        'benchmark_error': ('ERR', 'measurement failed'),
+                    }
                     for col, (entry, numeric) in enumerate(row['annotations']):
-                        if not np.isfinite(numeric):
-                            continue
                         status_key = 'adaptive_measurement_status' if metric_key in {'normalized', 'throughput'} else 'measurement_status'
-                        status = entry.get(status_key, 'measured')
+                        status = entry.get(status_key, 'measured' if np.isfinite(numeric) else 'not_measured')
+                        code, long_label = status_codes.get(status, (status.upper()[:4] if status else 'N/M', status or 'no data'))
+
+                        if not np.isfinite(numeric):
+                            # No number to show at this word length: make that
+                            # explicit instead of leaving the cell blank.
+                            reason = entry.get('reason')
+                            text_value = f'— ({long_label})' if status not in status_codes else f'— {long_label}'
+                            if reason:
+                                text_value += f'\n{reason[:40]}'
+                            text_value += f'\n{code}'
+                            annotations[row_index][col] = text_value
+                            continue
+
                         if metric_key == 'latency':
                             text_value = self._format_operator_duration_ns(numeric)
                             text_value += f"\nN={int(entry.get('fixed_reference_workload_words', 1000)):,}"
@@ -1189,20 +1223,16 @@ class VisualizationEngine:
                                 text_value += f"\nN={int(entry['work_items']):,}"
                             # Keep image cells compact. Full CI bounds, sample
                             # distributions and status reasons remain in JSON/HTML.
-                            status_codes = {
-                                'not_significant': 'NS',
-                                'below_timer_resolution': 'TR',
-                                'uncertain': 'UNC',
-                                'negative_delta': 'NEG',
-                                'mixed_sign': 'MIX',
-                                'measurable': 'OK',
-                            }
                             if status in status_codes:
-                                text_value += '\n' + status_codes[status]
+                                text_value += '\n' + code
                         else:
                             text_value = f'{numeric:.2f} GB/s'
                             if entry.get('work_items'):
                                 text_value += f"\nN={int(entry['work_items']):,}"
+                            # Throughput previously never showed a status code
+                            # at all; now it matches incremental/normalized.
+                            if status in status_codes and status != 'measurable':
+                                text_value += '\n' + code
                         annotations[row_index][col] = text_value
 
                 if not np.isfinite(matrix).any():
@@ -1284,13 +1314,19 @@ class VisualizationEngine:
                         + clip_note
                     )
                 ax.set_title(title, pad=15)
+                missing_data_legend = (
+                    'N/M: not measured at this word length · REF: no-op reference unavailable/failed · '
+                    'LIM: operator output exceeds the result buffer · ERR: measurement failed.'
+                )
                 if metric_key in {'incremental', 'normalized'}:
                     status_legend = (
-                        'STATUS LEGEND  OK: resolved +Δ · NEG: faster than no-op · MIX: variant signs differ · NS: CI crosses 0 · TR: timer threshold · UNC: high variation · Full CI in JSON/HTML.'
+                        'STATUS LEGEND  OK: resolved +Δ · NEG: faster than no-op · MIX: variant signs differ · NS: CI crosses 0 · TR: timer threshold · UNC: high variation · '
+                        + missing_data_legend + ' Full CI in JSON/HTML.'
                     )
                 else:
                     status_legend = (
-                        'STATUS LEGEND  OK: resolved +Δ · NEG: faster than no-op · MIX: variant signs differ · NS: not significant · TR: timer threshold · UNC: uncertain. Diagnostic only for this raw metric.'
+                        'STATUS LEGEND  OK: resolved +Δ · NEG: faster than no-op · MIX: variant signs differ · NS: not significant · TR: timer threshold · UNC: uncertain · '
+                        + missing_data_legend + ' Diagnostic only for this raw metric.'
                     )
                 semantics_note = (
                     'OPCODE DESCRIPTIONS follow Hashcat rules.txt. Aether kernel parity still needs a separate fix/retest for L/R, ./,, e and E; '

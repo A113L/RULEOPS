@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ast
+import re
+import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -117,11 +119,13 @@ def _heatmap_harness():
         "os": __import__("os"),
         "Colors": SimpleNamespace(GREEN="", END=""),
         "_parse_rule": _parse_rule,
+        "re": re,
+        "textwrap": textwrap,
     }
     harness = _method_harness(
         "VisualizationEngine",
         ["_format_operator_duration_ns", "_describe_operator_signature", "_describe_hashcat_rule",
-         "_rule_base36", "_robust_color_limits", "_operator_row_is_unresolved",
+         "_wrap_chart_description", "_rule_base36", "_robust_color_limits", "_operator_row_is_unresolved",
          "_create_classic_operator_heatmap", "create_performance_heatmap"],
         namespace,
     )
@@ -579,7 +583,7 @@ def test_heatmaps_generate_latency_signed_delta_and_payload_throughput():
     incremental = captured["matrices"][2]
     assert -3.0 in incremental and -5.0 in incremental
     assert -0.003 in captured["matrices"][3]
-    assert any("duplicate the whole word" in str(label) or "lowercase every character" in str(label)
+    assert any("append N additional copies" in str(label) or "convert every character to lowercase" in str(label)
                for labels in captured.get("ylabels", []) for label in labels)
     assert len(captured["save_paths"]) == 5
     assert any(item.endswith("sample_heatmap.png") for item in captured["save_paths"])
@@ -591,6 +595,7 @@ def test_heatmaps_generate_latency_signed_delta_and_payload_throughput():
     assert any("not negative work" in note for note in captured["notes"])
     assert any("2nd–98th percentile" in note for note in captured["notes"])
     assert any("not a physical VRAM/DRAM counter" in note for note in captured["notes"])
+    assert any("OPCODE DESCRIPTIONS follow Hashcat rules.txt" in note for note in captured["notes"])
     assert any("Classic RULEOPS 2.9.2 grid layout" in text for text in captured["texts"])
 
 
@@ -670,14 +675,14 @@ def test_robust_heatmap_color_limits_clip_outliers_but_keep_signed_centered_scal
 
 def test_operator_descriptions_cover_common_hashcat_commands_and_rule_chains():
     harness, _captured = _heatmap_harness()
-    assert "overwrite position 7" in harness._describe_operator_signature("o", "7e")
+    assert "overwrite byte position 7" in harness._describe_operator_signature("o", "7e")
     assert "append 1 additional" in harness._describe_operator_signature("p", "1")
-    assert "duplicate every character" in harness._describe_operator_signature("q", "")
-    assert "overwrite a selected position" in harness._describe_operator_signature("o", "")
-    assert "extract a selected range" in harness._describe_operator_signature("x", "")
-    assert "duplicate the whole word" in harness._describe_operator_signature("p", "")
+    assert "duplicate each character next to itself" in harness._describe_operator_signature("q", "")
+    assert "overwrite the byte at position N" in harness._describe_operator_signature("o", "")
+    assert "extract M bytes starting at byte position N" in harness._describe_operator_signature("x", "")
+    assert "append N additional copies of the entire word" in harness._describe_operator_signature("p", "")
     description = harness._describe_hashcat_rule("o7e$!")
-    assert "overwrite position 7" in description and "append character" in description
+    assert "overwrite byte position 7" in description and "append character" in description
 
 
 def test_unresolved_operator_rows_are_detected_only_when_all_lengths_are_unresolved():
@@ -687,3 +692,72 @@ def test_unresolved_operator_rows_are_detected_only_when_all_lengths_are_unresol
     mixed["by_word_length"]["64"]["measurement_status"] = "measurable"
     assert harness._operator_row_is_unresolved(unresolved, [8, 16, 32, 64], "measurement_status")
     assert not harness._operator_row_is_unresolved(mixed, [8, 16, 32, 64], "measurement_status")
+
+
+def test_operator_descriptions_match_hashcat_semantics_for_all_supported_families():
+    harness, _captured = _heatmap_harness()
+    describe = harness._describe_operator_signature
+    expected = {
+        ':': 'pass the input word through unchanged',
+        'l': 'lowercase', 'u': 'uppercase', 'c': 'first character', 'C': 'first character',
+        't': 'toggle the case', 'r': 'reverse', 'd': 'complete copy', 'f': 'reversed word',
+        'h': 'lowercase hexadecimal', 'H': 'uppercase hexadecimal', 'S': 'shifted-case',
+        'k': 'first two', 'K': 'last two', 'q': 'duplicate each character',
+        'E': 'after a space', '{': 'rotate the word left', '}': 'rotate the word right',
+        '[': 'delete the first', ']': 'delete the last',
+        'p': 'additional copies', 'y': 'first N characters', 'Y': 'last N characters',
+        'z': 'first character', 'Z': 'last character', 'T': 'toggle the case',
+        'D': 'delete the character', 'L': 'left-shift', 'R': 'right-shift',
+        '+': 'increase the byte', '-': 'decrease the byte',
+        '.': 'next byte', ',': 'previous byte', "'": 'truncate the word',
+        '$': 'specified character', '^': 'specified character', '@': 'specified character',
+        'e': 'specified character as a separator', 's': 'one character with another',
+        'x': 'M bytes', 'O': 'M bytes', '*': 'positions N and M',
+        'i': 'specified character', 'o': 'specified character', 'v': 'specified character',
+        'B': 'character byte value', '3': 'occurrence', 'N': 'zero-based Nth occurrence',
+        'A': 'literal string',
+    }
+    for opcode, fragment in expected.items():
+        description = describe(opcode, '')
+        assert fragment.lower() in description.lower(), (opcode, description)
+
+    assert 'left-shift the byte at position 10' in describe('L', 'A')
+    assert 'right-shift the byte at position 35' in describe('R', 'Z')
+    assert 'next byte at position 11' in describe('.', 'A')
+    assert 'previous byte at position 9' in describe(',', 'A')
+    assert '2nd occurrence' in describe('N', '1ab')
+    assert "insert string 'xy' at byte position 2" == describe('A', '2"xy"')
+    assert "append string 'xyz'" == describe('A', 'z/xyz/')
+
+
+def test_chart_description_wrapping_preserves_full_text_without_ellipsis():
+    harness, _captured = _heatmap_harness()
+    long_description = harness._describe_operator_signature('B', '')
+    wrapped = harness._wrap_chart_description(long_description, 20)
+    assert ''.join(wrapped.split()) == ''.join(long_description.split())
+    assert '…' not in wrapped
+    assert '\n' in wrapped
+
+
+def test_operator_heatmap_keeps_full_semantic_labels_instead_of_truncating():
+    harness, captured = _heatmap_harness()
+    visualizer = harness()
+    visualizer.output_dir = '/tmp'
+    point = {
+        'median_raw_kernel_ns': 1000.0,
+        'mean_delta_ns': 20.0,
+        'median_delta_ns_per_word': 0.02,
+        'estimated_payload_gbps': 0.5,
+        'work_items': 1000,
+        'measurement_status': 'measurable',
+        'adaptive_measurement_status': 'measurable',
+    }
+    operators = {
+        'B': {'by_word_length': {str(length): dict(point) for length in (8, 16, 32, 64)}},
+        'e': {'by_word_length': {str(length): dict(point) for length in (8, 16, 32, 64)}},
+    }
+    visualizer.create_performance_heatmap(operators, 'full_labels')
+    labels = [str(label) for group in captured.get('ylabels', []) for label in group]
+    assert any(''.join(label.split()).find('addthespecifiedcharacterbytevaluetothebyteatpositionN(modulo256)') >= 0 for label in labels)
+    assert any(''.join(label.split()).find('title-casethewordusingthespecifiedcharacterasaseparator') >= 0 for label in labels)
+    assert not any('…' in label for label in labels)

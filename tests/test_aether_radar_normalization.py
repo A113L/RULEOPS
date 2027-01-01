@@ -1,5 +1,6 @@
 import ast
 import os
+import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,7 +18,7 @@ def _visualization_harness():
         node for node in tree.body
         if isinstance(node, ast.ClassDef) and node.name == "VisualizationEngine"
     )
-    wanted = {"_literal_rule_command", "_rule_base36", "_describe_operator_signature", "_describe_hashcat_rule", "create_performance_radar", "normalize_data"}
+    wanted = {"_literal_rule_command", "_rule_base36", "_describe_operator_signature", "_describe_hashcat_rule", "_wrap_chart_description", "create_performance_radar", "normalize_data"}
     methods = [
         node for node in original_class.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in wanted
@@ -113,6 +114,8 @@ def _visualization_harness():
         "os": os,
         "Colors": SimpleNamespace(GREEN="", END=""),
         "_parse_rule": _parse_rule,
+        "textwrap": textwrap,
+        "re": __import__("re"),
     }
     exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
     return namespace["RadarHarness"], captured
@@ -171,3 +174,19 @@ def test_radar_chart_uses_quality_scores_and_shows_equal_weight_mean(tmp_path):
     assert captured["yticks"] == [0, 20, 40, 60, 80, 100]
     assert "Relative Scores" in captured["title"]
     assert "compare legend mean scores, not polygon area" in captured["note"]
+
+
+def test_radar_legend_keeps_complete_wrapped_rule_descriptions(tmp_path):
+    harness, captured = _visualization_harness()
+    visualizer = harness()
+    visualizer.output_dir = str(tmp_path)
+    rule = 'A2"a-long-inserted-string"$!'
+    visualizer.create_performance_radar(
+        [(rule, {"gpu_kernel_time_seconds": 10e-6, "gpu_operations_per_sec": 1_000_000, "metrics": {"cv_percent": 10.0}})],
+        "full_description",
+    )
+    label = captured["plots"][0]["label"]
+    assert 'insert string' in label
+    assert 'a-long-inserted-string' in label
+    assert 'append character' in label
+    assert '…' not in label

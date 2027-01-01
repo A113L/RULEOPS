@@ -2620,7 +2620,7 @@ def _min_apply_single(rule: str, word: str) -> Optional[str]:
         elif cmd == 'A':
             w = apply_hashcat_string_insert(w, rule)
         elif cmd == 'E':
-            # Title-case: lowercase everything, then uppercase after space/hyphen/underscore.
+            # Hashcat E title-cases after ASCII spaces only (not hyphens/underscores).
             out = []
             cap = True
             for c in w:

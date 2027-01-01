@@ -281,6 +281,7 @@ int apply(__global const unsigned char *rs, int rl,
                 else if (!upper_next && current >= 'A' && current <= 'Z') out[i] = current + 32;
                 upper_next = 0;
             }}
+            if (*ol > 0 && out[0] >= 'a' && out[0] <= 'z') out[0] -= 32;
             changed = 1;
         }} else if (cmd == 'p' && pv >= 0) {{
             int n = pv;

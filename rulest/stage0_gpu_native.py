@@ -275,15 +275,20 @@ inline int stage0_chain_matches(__private const uchar *stem, uint stem_len,
                 for (uint i=0; i<count; ++i) word[length+i]=c;
                 length+=count;
             }
-        } else if (op == '+' || op == '-' || op == '.' || op == ',' || op == 'L' || op == 'R') {
+        } else if (op == '+' || op == '-' || op == 'L' || op == 'R') {
             if (pos >= chain_len) return 0;
             uint index=digit36_ascii(chain[pos++]);
             if (index<length) {
-                if (op=='+' || op=='.') word[index]=(uchar)(word[index]+1U);
-                else if (op=='-' || op==',') word[index]=(uchar)(word[index]-1U);
+                if (op=='+') word[index]=(uchar)(word[index]+1U);
+                else if (op=='-') word[index]=(uchar)(word[index]-1U);
                 else if (op=='L') word[index]=(uchar)(word[index]<<1U);
                 else word[index]=(uchar)(word[index]>>1U);
             }
+        } else if (op == '.' || op == ',') {
+            if (pos >= chain_len) return 0;
+            uint index=digit36_ascii(chain[pos++]);
+            if (op=='.' && index+1U<length) word[index]=word[index+1U];
+            else if (op==',' && index>0U && index<length) word[index]=word[index-1U];
         } else if (op == '\'') {
             if (pos >= chain_len) return 0;
             uint count=digit36_ascii(chain[pos++]);
@@ -310,6 +315,7 @@ inline int stage0_chain_matches(__private const uchar *stem, uint stem_len,
                 word[i]=upper_next ? upper_ascii(c) : lower_ascii(c);
                 upper_next=0;
             }
+            if (length>0U) word[0]=upper_ascii(word[0]);
         } else {
             return 0;
         }

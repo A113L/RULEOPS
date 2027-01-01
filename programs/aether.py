@@ -14,6 +14,7 @@ import json
 import argparse
 import hashlib
 import re
+import textwrap
 from pathlib import Path
 from typing import List, Dict, Tuple, Any
 import sys
@@ -216,7 +217,17 @@ static int apply_single_command(const unsigned char* in, int in_len,
             case 'K': *out_len=in_len; for(int i=0;i<in_len;i++) out[i]=in[i]; if(in_len>=2){out[in_len-2]=in[in_len-1];out[in_len-1]=in[in_len-2];changed=1;} break;
             case ':': *out_len=in_len; for(int i=0;i<in_len;i++) out[i]=in[i]; changed=0; break;
             case 'q': if (in_len*2>MAX_OUTPUT_LEN) return -2; int idx=0; for(int i=0;i<in_len;i++){out[idx++]=in[i];out[idx++]=in[i];} *out_len=in_len*2; changed=1; break;
-            case 'E': { *out_len=in_len; int cap=1; for(int i=0;i<in_len;i++){ if(cap&&is_lower(in[i])) out[i]=to_upper(in[i]); else out[i]=to_lower(in[i]); cap=(in[i]==' '||in[i]=='-'||in[i]=='_'); } changed=1; } break;
+            case 'E': {
+                *out_len = in_len;
+                int capitalize_next = 1;
+                for (int i = 0; i < in_len; i++) {
+                    out[i] = capitalize_next ? to_upper(in[i]) : to_lower(in[i]);
+                    if (out[i] != in[i]) changed = 1;
+                    /* Hashcat E uses ASCII space only as the title separator. */
+                    capitalize_next = (in[i] == ' ');
+                }
+                break;
+            }
             case '{': rotate_left(in,in_len,out,out_len,&changed,1); break;
             case '}': rotate_right(in,in_len,out,out_len,&changed,1); break;
             case '[': if (in_len>1) { *out_len=in_len-1; for(int i=1;i<in_len;i++) out[i-1]=in[i]; changed=1; } break;
@@ -232,13 +243,34 @@ static int apply_single_command(const unsigned char* in, int in_len,
         if (n == 0xFFFFFFFF) n = -1;
         switch (cmd_char) {
             case 'T': if (n>=0&&n<in_len){ *out_len=in_len; for(int i=0;i<in_len;i++) out[i]=in[i]; out[n]=toggle_case(in[n]); changed=1; } break;
+            case 'e': {
+                *out_len = in_len;
+                int uppercase_next = 1;
+                for (int i = 0; i < in_len; i++) {
+                    if (in[i] == arg) {
+                        /* Separator bytes are preserved and start a new word. */
+                        out[i] = in[i];
+                        uppercase_next = 1;
+                    } else {
+                        out[i] = uppercase_next ? to_upper(in[i]) : to_lower(in[i]);
+                        uppercase_next = 0;
+                    }
+                    if (out[i] != in[i]) changed = 1;
+                }
+                /* Hashcat also uppercases byte zero, even when it is the separator. */
+                if (in_len > 0) {
+                    out[0] = to_upper(out[0]);
+                    if (out[0] != in[0]) changed = 1;
+                }
+                break;
+            }
             case 'D': if (n>=0&&n<in_len){ *out_len=in_len-1; for(int i=0;i<n;i++) out[i]=in[i]; for(int i=n+1;i<in_len;i++) out[i-1]=in[i]; changed=1; } break;
-            case 'L': if (n>=0&&n<in_len){ *out_len=in_len-n; for(int i=n;i<in_len;i++) out[i-n]=in[i]; changed=1; } break;
-            case 'R': if (n>=0&&n<in_len){ *out_len=n+1; for(int i=0;i<=n;i++) out[i]=in[i]; changed=1; } break;
+            case 'L': if (n>=0&&n<in_len){ *out_len=in_len; for(int i=0;i<in_len;i++) out[i]=in[i]; out[n]=(unsigned char)(in[n] << 1); changed=1; } break;
+            case 'R': if (n>=0&&n<in_len){ *out_len=in_len; for(int i=0;i<in_len;i++) out[i]=in[i]; out[n]=(unsigned char)(in[n] >> 1); changed=1; } break;
             case '+': if (n>=0&&n<in_len){ *out_len=in_len; for(int i=0;i<in_len;i++) out[i]=in[i]; out[n]=in[n]+1; changed=1; } break;
             case '-': if (n>=0&&n<in_len){ *out_len=in_len; for(int i=0;i<in_len;i++) out[i]=in[i]; out[n]=in[n]-1; changed=1; } break;
-            case '.': if (n>=0&&n<in_len){ *out_len=in_len; for(int i=0;i<in_len;i++) out[i]=in[i]; out[n]=in[n]+1; changed=1; } break;
-            case ',': if (n>=0&&n<in_len){ *out_len=in_len; for(int i=0;i<in_len;i++) out[i]=in[i]; out[n]=in[n]-1; changed=1; } break;
+            case '.': if (n>=0&&n+1<in_len){ *out_len=in_len; for(int i=0;i<in_len;i++) out[i]=in[i]; out[n]=in[n+1]; changed=1; } break;
+            case ',': if (n>0&&n<in_len){ *out_len=in_len; for(int i=0;i<in_len;i++) out[i]=in[i]; out[n]=in[n-1]; changed=1; } break;
             case '\'': if (n>=0&&n<in_len){ *out_len=n; for(int i=0;i<n;i++) out[i]=in[i]; changed=1; } break;
             case '^': if (in_len+1>MAX_OUTPUT_LEN) return -2; out[0]=arg; for(int i=0;i<in_len;i++) out[i+1]=in[i]; *out_len=in_len+1; changed=1; break;
             case '$': if (in_len+1>MAX_OUTPUT_LEN) return -2; for(int i=0;i<in_len;i++) out[i]=in[i]; out[in_len]=arg; *out_len=in_len+1; changed=1; break;
@@ -586,143 +618,191 @@ class VisualizationEngine:
 
     @classmethod
     def _describe_operator_signature(cls, opcode: str, args: str = '') -> str:
-        """Describe an operator using the transformations implemented by Aether."""
+        """Return a complete, argument-aware description of a Hashcat rule opcode.
+
+        Wording follows Hashcat's rule-file documentation. Positions are byte
+        offsets (Hashcat's rule engine is byte-oriented), and base-36 operands
+        are decoded before being shown to the user.
+        """
         no_arg = {
-            ':': 'no operation (leave the word unchanged)',
-            'l': 'lowercase every character',
-            'u': 'uppercase every character',
-            'c': 'capitalize the first character and lowercase the rest',
-            'C': 'lowercase the first character and uppercase the rest',
+            ':': 'no operation; pass the input word through unchanged',
+            'l': 'convert every character to lowercase',
+            'u': 'convert every character to uppercase',
+            'c': 'lowercase the word, then uppercase its first character',
+            'C': 'uppercase the word, then lowercase its first character',
             't': 'toggle the case of every character',
-            'r': 'reverse the word',
-            'd': 'duplicate the whole word',
-            'f': 'reflect the word by appending its reverse',
-            'h': 'encode the word as lowercase hexadecimal',
-            'H': 'encode the word as uppercase hexadecimal',
-            'S': 'apply the keyboard-shift character mapping',
+            'r': 'reverse the entire word',
+            'd': 'append one complete copy of the word to itself',
+            'f': 'append the reversed word to the original word (reflect)',
+            'h': 'encode every input byte as two lowercase hexadecimal digits',
+            'H': 'encode every input byte as two uppercase hexadecimal digits',
+            'S': 'apply Hashcat/JtR-style shifted-case mapping to every character',
             'k': 'swap the first two characters',
             'K': 'swap the last two characters',
-            'q': 'duplicate every character',
-            'E': 'apply title case using space, hyphen and underscore as separators',
+            'q': 'duplicate each character next to itself (for example, abc → aabbcc)',
+            'E': 'lowercase the word, then uppercase its first character and each character after a space',
             '{': 'rotate the word left by one character',
             '}': 'rotate the word right by one character',
-            '[': 'remove the first character',
-            ']': 'remove the last character',
+            '[': 'delete the first character',
+            ']': 'delete the last character',
         }
         if opcode in no_arg and not args:
             return no_arg[opcode]
 
         n = cls._rule_base36(args[:1])
-        # Generic opcode descriptions are used for operator-level heatmap
-        # rows, where no argument is available. Exact argument-aware forms
-        # below are used in the interactive command table and rule radar.
         generic = {
-            'p': 'duplicate the whole word N additional times',
-            'y': 'prepend the first N characters',
-            'Y': 'append the last N characters',
-            'z': 'repeat the first character N additional times',
-            'Z': 'repeat the last character N additional times',
-            'T': 'toggle the character at a selected position',
-            'D': 'delete the character at a selected position',
-            'L': 'keep the suffix from a selected position',
-            'R': 'keep the prefix through a selected position',
-            '+': 'increment a selected byte by 1',
-            '.': 'increment a selected byte by 1',
-            '-': 'decrement a selected byte by 1',
-            ',': 'decrement a selected byte by 1',
-            "'": 'truncate the word to a selected length',
-            '$': 'append a selected character',
-            '^': 'prepend a selected character',
-            '@': 'remove all occurrences of a selected character',
-            'e': 'apply a character-separator transformation',
-            's': 'replace one character with another',
-            'x': 'extract a selected range of characters',
-            'O': 'remove a selected range of characters',
-            '*': 'swap two selected character positions',
-            'i': 'insert a character at a selected position',
-            'o': 'overwrite a selected position with a character',
-            'v': 'insert a character at a repeated interval',
-            'B': 'add a byte value at a selected position',
-            '3': 'toggle a character after a selected occurrence',
-            'N': 'replace a selected occurrence of one character',
-            'A': 'insert a literal string at a selected position',
+            'p': 'append N additional copies of the entire word',
+            'y': 'duplicate the first N characters at the beginning of the word',
+            'Y': 'duplicate the last N characters at the end of the word',
+            'z': 'prepend N additional copies of the first character',
+            'Z': 'append N additional copies of the last character',
+            'T': 'toggle the case of the character at byte position N',
+            'D': 'delete the character at byte position N',
+            'L': 'bitwise left-shift the byte at position N by one bit',
+            'R': 'bitwise right-shift the byte at position N by one bit',
+            '+': 'increase the byte at position N by 1 (modulo 256)',
+            '-': 'decrease the byte at position N by 1 (modulo 256)',
+            '.': 'replace the byte at position N with the next byte (N+1)',
+            ',': 'replace the byte at position N with the previous byte (N−1)',
+            "'": 'truncate the word at byte position N (keep bytes before N)',
+            '$': 'append the specified character',
+            '^': 'prepend the specified character',
+            '@': 'remove every occurrence of the specified character',
+            'e': 'title-case the word using the specified character as a separator',
+            's': 'replace every occurrence of one character with another',
+            'x': 'extract M bytes starting at byte position N',
+            'O': 'remove M bytes starting at byte position N',
+            '*': 'swap the bytes at positions N and M',
+            'i': 'insert the specified character at byte position N',
+            'o': 'overwrite the byte at position N with the specified character',
+            'v': 'insert the specified character after every N bytes',
+            'B': 'add the specified character byte value to the byte at position N (modulo 256)',
+            '3': 'toggle the character immediately after the (N+1)th occurrence of the specified character',
+            'N': 'replace the zero-based Nth occurrence of one character with another',
+            'A': 'insert a literal string at a selected byte position (0 prepends; z appends)',
         }
         if opcode in generic and not args:
             return generic[opcode]
+
         if opcode == 'p' and n is not None:
-            return f'append {n} additional copy/copies of the whole word'
+            return f'append {n} additional {"copy" if n == 1 else "copies"} of the entire word'
         if opcode == 'y' and n is not None:
-            return f'prepend the first {n} character(s) to the word'
+            return f'duplicate the first {n} {"character" if n == 1 else "characters"} at the beginning of the word'
         if opcode == 'Y' and n is not None:
-            return f'append the last {n} character(s) to the word'
+            return f'append the last {n} {"character" if n == 1 else "characters"} to the word'
         if opcode == 'z' and n is not None:
-            return f'repeat the first character {n} additional time(s)'
+            return f'prepend {n} additional {"copy" if n == 1 else "copies"} of the first character'
         if opcode == 'Z' and n is not None:
-            return f'repeat the last character {n} additional time(s)'
+            return f'append {n} additional {"copy" if n == 1 else "copies"} of the last character'
         if opcode == 'T' and n is not None:
-            return f'toggle the character at position {n}'
+            return f'toggle the case of the character at byte position {n}'
         if opcode == 'D' and n is not None:
-            return f'delete the character at position {n}'
+            return f'delete the character at byte position {n}'
         if opcode == 'L' and n is not None:
-            return f'keep the suffix starting at position {n}'
+            return f'bitwise left-shift the byte at position {n} by one bit (discard overflow)'
         if opcode == 'R' and n is not None:
-            return f'keep the prefix through position {n}'
-        if opcode in {'+', '.'} and n is not None:
-            return f'increment the byte at position {n} by 1'
-        if opcode in {'-', ','} and n is not None:
-            return f'decrement the byte at position {n} by 1'
+            return f'bitwise right-shift the byte at position {n} by one bit'
+        if opcode == '+' and n is not None:
+            return f'increase the byte at position {n} by 1 (modulo 256)'
+        if opcode == '-' and n is not None:
+            return f'decrease the byte at position {n} by 1 (modulo 256)'
+        if opcode == '.' and n is not None:
+            return f'replace the byte at position {n} with the next byte at position {n + 1}'
+        if opcode == ',' and n is not None:
+            return f'replace the byte at position {n} with the previous byte at position {n - 1}'
         if opcode == "'" and n is not None:
-            return f'truncate the word to at most {n} characters'
+            return f'truncate the word at byte position {n} (keep the first {n} bytes)'
         if opcode == '{' and n is not None:
-            return f'rotate the word left by {n} position(s)'
+            return f'rotate the word left by {n} {"position" if n == 1 else "positions"}'
         if opcode == '}' and n is not None:
-            return f'rotate the word right by {n} position(s)'
-        if opcode == '[' and n is not None:
-            return f'remove the first {n} character(s)'
-        if opcode == ']' and n is not None:
-            return f'remove the last {n} character(s)'
-        if opcode in {'$', '^', '@', 'e'} and args:
+            return f'rotate the word right by {n} {"position" if n == 1 else "positions"}'
+
+        if opcode in {'$', '^', '@'} and args:
             char = repr(args[0])
             return {
                 '$': f'append character {char}',
                 '^': f'prepend character {char}',
                 '@': f'remove every occurrence of character {char}',
-                'e': f'apply the e transformation with separator {char}',
             }[opcode]
+        if opcode == 'e' and args:
+            separator = repr(args[0])
+            return (
+                f'title-case using {separator} as separator: uppercase the first character and the character '
+                f'after each separator; lowercase other letters and keep separators'
+            )
         if opcode == 's' and len(args) >= 2:
-            return f'replace every {args[0]!r} with {args[1]!r}'
+            return f'replace every occurrence of {args[0]!r} with {args[1]!r}'
         if opcode in {'x', 'O', '*'} and len(args) >= 2:
             first = cls._rule_base36(args[0])
             second = cls._rule_base36(args[1])
             if first is not None and second is not None:
                 if opcode == 'x':
-                    return f'extract {second} character(s) starting at position {first}'
+                    return f'extract up to {second} bytes starting at byte position {first}'
                 if opcode == 'O':
-                    return f'remove {second} character(s) starting at position {first}'
-                return f'swap the characters at positions {first} and {second}'
+                    return f'remove up to {second} bytes starting at byte position {first}'
+                return f'swap the bytes at positions {first} and {second}'
         if opcode in {'i', 'o', 'v', 'B', '3'} and len(args) >= 2:
             position = cls._rule_base36(args[0])
             char = repr(args[1])
-            if opcode == 'i' and position is not None:
-                return f'insert character {char} at position {position}'
-            if opcode == 'o' and position is not None:
-                return f'overwrite position {position} with character {char}'
-            if opcode == 'v' and position is not None:
-                return f'insert character {char} after each {position} characters'
-            if opcode == 'B' and position is not None:
-                return f'add byte value {ord(args[1])} to position {position} (modulo 256)'
-            if opcode == '3' and position is not None:
-                return f'toggle the character after the {position + 1}th occurrence of {char}'
+            if position is not None:
+                if opcode == 'i':
+                    return f'insert character {char} at byte position {position}'
+                if opcode == 'o':
+                    return f'overwrite byte position {position} with character {char}'
+                if opcode == 'v':
+                    return f'insert character {char} after every {position} bytes'
+                if opcode == 'B':
+                    return f'add byte value {ord(args[1])} ({ord(args[1]):#04x}) to byte at position {position} (modulo 256)'
+                if opcode == '3':
+                    return f'toggle the character after the {position + 1}th occurrence of {char} (zero-based index {position})'
         if opcode == 'N' and len(args) >= 3:
             occurrence = cls._rule_base36(args[0])
             if occurrence is not None:
-                return f'replace occurrence {occurrence + 1} of {args[1]!r} with {args[2]!r}'
+                ordinal = occurrence + 1
+                suffix = 'th' if 10 <= ordinal % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(ordinal % 10, 'th')
+                return (
+                    f'replace the {ordinal}{suffix} occurrence (zero-based index {occurrence}) '
+                    f'of {args[1]!r} with {args[2]!r}'
+                )
         if opcode == 'A' and len(args) >= 3:
-            position = 'end' if args[0] == 'z' else str(n if n is not None else args[0])
-            return f'insert a literal string at position {position}'
+            position_arg = args[0]
+            position_value = cls._rule_base36(position_arg) if position_arg != 'z' else None
+            delimiter = args[1]
+            raw_payload = args[2:]
+            # Parser signatures retain the source spelling of the string atom.
+            # Remove its closing delimiter (literal or escaped) before display.
+            if raw_payload.endswith(delimiter):
+                raw_payload = raw_payload[:-1]
+            elif len(raw_payload) >= 4 and re.search(r'\\x[0-9a-fA-F]{2}$', raw_payload):
+                escaped = raw_payload[-4:]
+                if int(escaped[2:], 16) == ord(delimiter):
+                    raw_payload = raw_payload[:-4]
+            # Keep escaped byte notation visible and unambiguous in the chart.
+            payload_display = repr(raw_payload.replace('\\x', r'\x'))
+            if position_arg == 'z':
+                return f'append string {payload_display}'
+            if position_value == 0:
+                return f'prepend string {payload_display}'
+            if position_value is not None:
+                return f'insert string {payload_display} at byte position {position_value}'
+        if opcode.startswith('~'):
+            class_op = opcode[1:] if len(opcode) > 1 else ''
+            class_name = args[:1]
+            class_names = {
+                'l': 'lowercase letters', 'u': 'uppercase letters', 'd': 'digits',
+                's': 'special characters', 'h': 'hexadecimal characters',
+                'H': 'uppercase hexadecimal characters', 'a': 'letters', 'b': 'space characters',
+            }
+            class_desc = class_names.get(class_name, f'character class {class_name!r}')
+            if class_op == 's' and len(args) >= 2:
+                return f'replace every byte in {class_desc} with {args[1]!r}'
+            if class_op == '@':
+                return f'remove every byte in {class_desc}'
+            if class_op == 'e':
+                return f'title-case the word using runs of {class_desc} as separators'
         if opcode:
-            raw_args = f' with arguments {args!r}' if args else ' (arguments required)'
-            return f'Hashcat operator {opcode!r}{raw_args}'
+            raw_args = f' with arguments {args!r}' if args else ''
+            return f'Hashcat operator {opcode!r}{raw_args} (description unavailable)'
         return 'unparsed rule operation'
 
     @classmethod
@@ -736,6 +816,14 @@ class VisualizationEngine:
         except Exception:
             pass
         return 'Hashcat rule command; see the exact source syntax'
+
+    @staticmethod
+    def _wrap_chart_description(value: str, width: int = 44) -> str:
+        """Wrap complete rule descriptions for compact chart labels without truncating them."""
+        return textwrap.fill(
+            str(value), width=max(16, int(width)),
+            break_long_words=False, break_on_hyphens=False,
+        )
 
     @staticmethod
     def _robust_color_limits(matrix, *, signed: bool = False, low_percentile: float = 2.0,
@@ -805,7 +893,7 @@ class VisualizationEngine:
 
         # Reserve a dedicated right-hand area for 20 complete rule commands.
         # A wider figure keeps the full Hashcat syntax readable without clipping.
-        fig, ax = plt.subplots(figsize=(20, 12), subplot_kw=dict(projection='polar'))
+        fig, ax = plt.subplots(figsize=(26, 24), subplot_kw=dict(projection='polar'))
         angles = np.linspace(0, 2*np.pi, len(categories), endpoint=False).tolist()
         angles += angles[:1]
         for rule, description, time_n, ops_n, cv_n in zip(rules, rule_descriptions, times_norm, ops_norm, cv_norm):
@@ -817,7 +905,9 @@ class VisualizationEngine:
             values = metric_scores + metric_scores[:1]
             ax.plot(
                 angles, values, 'o-', linewidth=2,
-                label=f'{rule} — {description[:72]}  [mean {mean_score:.0f}/100]',
+                label=(f'{self._wrap_chart_description(rule, 28)}\n'
+                       f'{self._wrap_chart_description(description, 54)}\n'
+                       f'[mean {mean_score:.0f}/100]'),
                 markersize=6, alpha=0.7,
             )
             ax.fill(angles, values, alpha=0.1)
@@ -842,8 +932,8 @@ class VisualizationEngine:
             bbox_to_anchor=(1.06, 1.0),
             loc='upper left',
             borderaxespad=0,
-            fontsize=7,
-            labelspacing=0.55,
+            fontsize=7.1,
+            labelspacing=0.48,
             handlelength=2.2,
             frameon=False,
         )
@@ -852,9 +942,9 @@ class VisualizationEngine:
         for label in legend.get_texts():
             label.set_parse_math(False)
             label.set_fontfamily('DejaVu Sans Mono')
-            label.set_fontsize(7)
+            label.set_fontsize(7.1)
 
-        fig.subplots_adjust(left=0.02, right=0.67, top=0.92, bottom=0.05)
+        fig.subplots_adjust(left=0.02, right=0.50, top=0.92, bottom=0.06)
         output_path = os.path.join(self.output_dir, f"{filename}_radar.png")
         fig.savefig(output_path, dpi=300, bbox_inches='tight')
         plt.close(fig)
@@ -1134,22 +1224,30 @@ class VisualizationEngine:
                     colorbar_label = 'Estimated useful payload throughput (GB/s)'
                     vmin, vmax = self._robust_color_limits(plot_matrix, signed=False, low_percentile=2.0, high_percentile=98.0)
 
-                figure_height = max(6.0, len(display_rows) * 0.36 + 3.2)
-                fig, ax = plt.subplots(figsize=(12.5, figure_height))
+                ylabels = []
+                max_label_lines = 1
+                for row in display_rows:
+                    if row.get('grouped_count'):
+                        label = f"{row['operator']}\n({int(row['grouped_count'])} variants grouped)"
+                    else:
+                        description = self._describe_operator_signature(row['operator'], '')
+                        label = f"{row['operator']} — {self._wrap_chart_description(description, 42)}"
+                    ylabels.append(label)
+                    max_label_lines = max(max_label_lines, label.count('\n') + 1)
+                # Give wrapped labels enough vertical room; reduce type size as
+                # operator rows grow, but never abbreviate the semantic text.
+                row_pitch = max(0.42, 0.16 + 0.19 * max_label_lines)
+                figure_height = max(6.5, len(display_rows) * row_pitch + 3.6)
+                fig, ax = plt.subplots(figsize=(14.5, figure_height))
                 im = ax.imshow(plot_matrix, cmap=cmap, aspect='auto', interpolation='nearest', vmin=vmin, vmax=vmax)
                 ax.set_xticks(range(len(word_lengths)))
                 ax.set_xticklabels([f'{length} B' for length in word_lengths])
                 ax.set_yticks(range(len(display_rows)))
-                ylabels = []
-                for row in display_rows:
-                    if row.get('grouped_count'):
-                        ylabels.append(row['operator'])
-                    else:
-                        description = self._describe_operator_signature(row['operator'], '')
-                        if len(description) > 42:
-                            description = description[:39] + '…'
-                        ylabels.append(f"{row['operator']} — {description}")
-                ax.set_yticklabels(ylabels, fontfamily='DejaVu Sans Mono', fontsize=7)
+                label_fontsize = 5.8 if len(display_rows) > 28 else 6.4
+                tick_labels = ax.set_yticklabels(ylabels, fontfamily='DejaVu Sans', fontsize=label_fontsize)
+                for tick_label in tick_labels or []:
+                    if hasattr(tick_label, 'set_parse_math'):
+                        tick_label.set_parse_math(False)
                 ax.set_xlabel('Input word length')
                 ax.set_ylabel('Hashcat opcode — operation meaning')
                 annotation_font = 6.2 if len(display_rows) > 28 else 7.0
@@ -1194,9 +1292,14 @@ class VisualizationEngine:
                     status_legend = (
                         'STATUS LEGEND  OK: resolved +Δ · NEG: faster than no-op · MIX: variant signs differ · NS: not significant · TR: timer threshold · UNC: uncertain. Diagnostic only for this raw metric.'
                     )
-                fig.text(0.5, 0.055, note, ha='center', va='bottom', fontsize=7.4, wrap=True)
-                fig.text(0.5, 0.014, status_legend, ha='center', va='bottom', fontsize=6.8, wrap=True)
-                fig.subplots_adjust(left=0.25, right=0.96, top=0.92, bottom=0.19)
+                semantics_note = (
+                    'OPCODE DESCRIPTIONS follow Hashcat rules.txt. Aether kernel parity still needs a separate fix/retest for L/R, ./,, e and E; '
+                    'their current Aether handlers do not fully match the documented Hashcat transforms.'
+                )
+                fig.text(0.5, 0.074, note, ha='center', va='bottom', fontsize=7.2, wrap=True)
+                fig.text(0.5, 0.039, status_legend, ha='center', va='bottom', fontsize=6.6, wrap=True)
+                fig.text(0.5, 0.008, semantics_note, ha='center', va='bottom', fontsize=6.2, wrap=True, color='#7a2020')
+                fig.subplots_adjust(left=0.36, right=0.95, top=0.92, bottom=0.24)
                 output_path = os.path.join(self.output_dir, output_name)
                 fig.savefig(output_path, dpi=300, bbox_inches='tight', pad_inches=0.05)
                 plt.close(fig)

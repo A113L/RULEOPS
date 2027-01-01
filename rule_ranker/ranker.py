@@ -1157,15 +1157,13 @@ static int apply_single_command(const unsigned char* in, int in_len,
                 break;
             case 'E':
                 *out_len = in_len;
-                int cap = 1;
+                int capitalize_next = 1;
                 for (int i = 0; i < in_len; i++) {{
-                    if (cap && is_lower(in[i]))
-                        out[i] = to_upper(in[i]);
-                    else
-                        out[i] = to_lower(in[i]);
-                    cap = (in[i] == ' ' || in[i] == '-' || in[i] == '_');
+                    out[i] = capitalize_next ? to_upper(in[i]) : to_lower(in[i]);
+                    if (out[i] != in[i]) changed = 1;
+                    /* Hashcat E uses ASCII space only as the title separator. */
+                    capitalize_next = (in[i] == ' ');
                 }}
-                changed = 1;
                 break;
             case '{{':
                 rotate_left(in, in_len, out, out_len, &changed, 1);
@@ -1223,15 +1221,17 @@ static int apply_single_command(const unsigned char* in, int in_len,
                 break;
             case 'L':
                 if (n >= 0 && n < in_len) {{
-                    *out_len = in_len - n;
-                    for (int i = n; i < in_len; i++) out[i-n] = in[i];
+                    *out_len = in_len;
+                    for (int i = 0; i < in_len; i++) out[i] = in[i];
+                    out[n] = (unsigned char)(in[n] << 1);
                     changed = 1;
                 }}
                 break;
             case 'R':
                 if (n >= 0 && n < in_len) {{
-                    *out_len = n + 1;
-                    for (int i = 0; i <= n; i++) out[i] = in[i];
+                    *out_len = in_len;
+                    for (int i = 0; i < in_len; i++) out[i] = in[i];
+                    out[n] = (unsigned char)(in[n] >> 1);
                     changed = 1;
                 }}
                 break;
@@ -1252,18 +1252,18 @@ static int apply_single_command(const unsigned char* in, int in_len,
                 }}
                 break;
             case '.':
-                if (n >= 0 && n < in_len) {{
+                if (n >= 0 && n + 1 < in_len) {{
                     *out_len = in_len;
                     for (int i = 0; i < in_len; i++) out[i] = in[i];
-                    out[n] = in[n] + 1;
+                    out[n] = in[n + 1];
                     changed = 1;
                 }}
                 break;
             case ',':
-                if (n >= 0 && n < in_len) {{
+                if (n > 0 && n < in_len) {{
                     *out_len = in_len;
                     for (int i = 0; i < in_len; i++) out[i] = in[i];
-                    out[n] = in[n] - 1;
+                    out[n] = in[n - 1];
                     changed = 1;
                 }}
                 break;
@@ -1384,15 +1384,22 @@ static int apply_single_command(const unsigned char* in, int in_len,
                 return 0;
             case 'e':
                 *out_len = in_len;
-                int cap_sep = 1;
+                int uppercase_next = 1;
                 for (int i = 0; i < in_len; i++) {{
-                    if (cap_sep && is_lower(in[i]))
-                        out[i] = to_upper(in[i]);
-                    else
-                        out[i] = to_lower(in[i]);
-                    cap_sep = (in[i] == arg);
+                    if (in[i] == arg) {{
+                        out[i] = in[i];
+                        uppercase_next = 1;
+                    }} else {{
+                        out[i] = uppercase_next ? to_upper(in[i]) : to_lower(in[i]);
+                        uppercase_next = 0;
+                    }}
+                    if (out[i] != in[i]) changed = 1;
                 }}
-                changed = 1;
+                /* Hashcat's title-separator operation also uppercases byte zero. */
+                if (in_len > 0) {{
+                    out[0] = to_upper(out[0]);
+                    if (out[0] != in[0]) changed = 1;
+                }}
                 break;
             default:
                 *out_len = in_len;

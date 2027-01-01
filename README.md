@@ -322,3 +322,9 @@ For help, bug reports, and feedback:
 - Discord: `a_1_1_3_1`
 
 If RULEOPS is useful to you, a voluntary PayPal donation helps support maintenance and future development — entirely optional, with a donation button available on the app's About page.
+
+---
+
+## Credits
+
+Special thanks to @Pengiunkeeper7 for sharing their expertise and providing valuable assistance with real-world Aether measurements in RULEOPS.
